@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { classifyRestLocally, classifyRestRecoveryMode, detectRestIntent } from '../../apps/host/src/runtime/conversation-rest.ts';
+import { classifyRestFallbackWithoutSol, classifyRestLocally, classifyRestRecoveryMode, detectRestIntent, onlyAddressedFarewellRest } from '../../apps/host/src/runtime/conversation-rest.ts';
 import { ConversationActivityService } from '../../apps/host/src/runtime/wake-activity.ts';
 import { bindMessageLifecycle } from '../../apps/host/src/application/message-lifecycle.ts';
 import { MessageService } from '../../apps/host/src/messages/service.ts';
@@ -72,6 +72,36 @@ test('T-A05 + R4：本地休息意图判定与 Sol 分流——明确表达、�
   assert.deepEqual(classifyRestRecoveryMode(Date.parse('2026-11-25T07:30:00+08:00'), 'sleep'), { mode: 'next_user_message', morningDate: null });
   assert.deepEqual(classifyRestRecoveryMode(Date.parse('2026-11-25T08:15:00+08:00'), 'sleep'), { mode: 'next_user_message', morningDate: null });
   assert.deepEqual(classifyRestRecoveryMode(Date.parse('2026-11-24T22:30:00+08:00'), 'nap_or_wait'), { mode: 'next_user_message', morningDate: null });
+});
+
+test('2026-11-27 晚间复盘：对char说的晚安/催他去睡不是她本人要睡——方向性屏蔽与采纳否决', () => {
+  // 真实事故原话（19:06 吵架收尾）与同类"对他说"的睡眠句：本地一律不构成 rest
+  for (const addressed of [
+    '我说的是不谈恋爱，不是谈话。算了和你讲不明白，早点睡吧，晚安',
+    '早点睡吧，晚安',
+    '你先睡，我还要忙一会',
+    '你快去睡吧，不用等我',
+    '不都一样，我不发消息了，你睡不睡不都是静默',
+  ]) {
+    assert.equal(detectRestIntent(addressed), null, addressed);
+    assert.equal(onlyAddressedFarewellRest(addressed), true, addressed);
+  }
+  // 她本人第一人称宣告不受方向屏蔽影响（含同时叮嘱他去睡的情况）
+  for (const hers of [
+    '我睡了，你早点睡吧，晚安',
+    '我也早点睡了，晚安',
+    '我睡了，你也早点休息',
+  ]) {
+    assert.equal(detectRestIntent(hers), 'rest', hers);
+    assert.equal(onlyAddressedFarewellRest(hers), false, hers);
+  }
+  // 无"对他说"睡眠句的消息不触发否决：纯晚安快路径保持，自述晚睡交 Sol 且不否决
+  assert.equal(onlyAddressedFarewellRest('晚安'), false);
+  assert.equal(onlyAddressedFarewellRest('今晚早点睡了'), false);
+  assert.equal(onlyAddressedFarewellRest(undefined), false);
+  // 分流不变：告别式消息有语义线索仍交 Sol 判断，本地无 Sol 兜底按未休息处理
+  assert.deepEqual(classifyRestLocally('早点睡吧，晚安'), { kind: 'needs_sol' });
+  assert.equal(classifyRestFallbackWithoutSol('算了和你讲不明白，早点睡吧，晚安'), 'not_rest');
 });
 
 test('T-A01：49 分 59 秒不到期，50 分钟按原锚点到期；新真实对话、有效维护回执照旧更新目标', (t) => {

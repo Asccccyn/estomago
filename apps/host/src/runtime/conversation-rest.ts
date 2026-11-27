@@ -29,6 +29,11 @@ const NAP_PAST_BLOCKED = /(?<!去|先|要|准备)午睡了|睡了(?:个)?午觉|
  *  （如"午睡了"命中"睡了"、"去睡个午觉"命中"去睡"）不再构成休息意图；
  *  纯正式睡眠（"晚安""去睡了"）不受影响。 */
 const NAP_INTENT_BLOCKED = /午睡|睡午觉|睡个午觉|眯一[会儿下]|小睡|打个?盹|补个?觉|等我(?:回来|找你)|待我回来/;
+/** 2026-11-27 晚间复盘（19:06"早点睡吧，晚安"被误判休息、心跳停到次日 08:00）：
+ *  对char说的晚安/催他去睡（叮嘱、告别、吵架收尾）不是她本人要去睡。
+ *  第二人称睡眠句、带"吧/呗"的祈使睡眠句按说话方向屏蔽；消息里出现这类句时，
+ *  孤立的"晚安"子句同样按对他的告别处理。她本人的第一人称宣告（"我睡了"）不受影响。 */
+const ADDRESSED_FAREWELL = /(?:你|您)[^，。！？\n]{0,3}去?(?:睡|睡觉|休息)|(?<!我)(?:早点|快|赶紧|先)去?(?:睡|睡觉|休息)(?:吧|呗|哈)/;
 const RESUME_PHRASE = /(?<![你您他她它梦])醒了|(?<![你您他她它梦])醒来|还醒着|醒着呢|(?<![你您他她它还没不])起床|(?<![你您他她它还没不])起来了|(?<![你您他她它还没])回来了|回来啦|我(?:又|来|已经)?上线了|早安|早上好|午安|(?<![你您])(?:继续聊|接着聊|接着说|继续说)|(?:我们|咱们)继续|good ?morning|i ?(?:am|m) ?(?:back|awake)/i;
 const QUESTION_CLAUSE = /\?$|吗|好不好|行不行|可不可以|要不要|能不能|会不会|是不是/;
 const FUTURE_TIME_MODIFIER = /明天|明早|改天|下次|等会|等下|待会|晚点|回头|醒了|睡醒|过会/;
@@ -128,8 +133,24 @@ export function detectRestIntent(text: unknown): RestIntent | null {
   };
   if (states(RESUME_PHRASE, RESUME_BLOCKED)) return 'resume';
   if (parts.some(isActiveChatNow)) return null;
-  if (states(REST_PHRASE, new RegExp(`${REST_BLOCKED.source}|${NAP_INTENT_BLOCKED.source}`))) return 'rest';
+  // 方向性屏蔽（2026-11-27 晚间复盘）：催他睡的祈使句永远不算她的睡眠宣告；
+  // 消息里存在这类句时，孤立的"晚安"子句一并按对他的告别屏蔽。
+  const restBlocked = new RegExp(
+    `${REST_BLOCKED.source}|${NAP_INTENT_BLOCKED.source}|${ADDRESSED_FAREWELL.source}${ADDRESSED_FAREWELL.test(text) ? '|晚安' : ''}`,
+  );
+  if (states(REST_PHRASE, restBlocked)) return 'rest';
   return null;
+}
+
+/** 采纳侧方向性否决（2026-11-27 晚间复盘）：消息里的睡眠句全是"对他说的话"
+ *  （催他去睡/告别晚安），且没有任何她本人的第一人称睡眠宣告时，本地信号与
+ *  Sol 的 rest 结论冲突——按 uncertain 处理（不采纳休息、不改现有状态），
+ *  防 Sol 误判把心跳关到次日早晨。Sol 判 not_rest/uncertain 时无需此否决。 */
+export function onlyAddressedFarewellRest(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  const normalized = text.normalize('NFKC').trim();
+  if (!normalized || !ADDRESSED_FAREWELL.test(normalized)) return false;
+  return detectRestIntent(normalized) !== 'rest';
 }
 
 /** 2026-11-27 裁定后新休息决定一律按正式睡眠处理（短暂打盹不再产生休息决定）；
