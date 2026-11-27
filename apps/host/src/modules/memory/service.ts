@@ -19,6 +19,7 @@ import { storedToolset } from '../../runtime/tool-discovery.ts';
 import { settleHeartbeatMemoryEffect, settleHeartbeatMemoryReceipt } from '../heartbeat/actions.ts';
 import { isVoiceCallActive } from '../voice/call-service.ts';
 import { memoryHoldOperationId } from './hold-operation-id.ts';
+import { originTriggerFromContext } from '../../runtime/origin-trigger.ts';
 
 type MatchedQuote = { messageId: string; revision: number; sequence: number; speaker: 'owner' | 'assistant'; content: string; fragment: string; start: number; end: number };
 
@@ -329,7 +330,7 @@ export class MemoryToolsService {
       return { ok: false, output: { error_code: 'TOOL_UNAVAILABLE_IN_CALL', detail: '通话结束后可保存这条新计划。通话中可使用真实 plan_id 关联已有计划。' } };
     }
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     // P04：全局 rawToolCallIdRef 不再随迁——新路径 tool_call_id 由执行外壳注入 args；
     // 宿主直调无 id 时与旧全局为 null 的行为一致（空串派生）。
     const toolCallId = String(ctx.toolCallId ?? ''); // S17b 批次4：身份只走可信 ctx
@@ -337,7 +338,7 @@ export class MemoryToolsService {
     const operationId = memoryHoldOperationId(ctx.turnId ?? ctx.requestId, toolCallId);
     const effectId = this.reviews.openEffect({ reviewId: ctx.activeReviewId, turnId: ctx.turnId, windowId: ctx.windowId, kind: 'hold', operationId, toolCallId, seenSequence: ctx.seenSequence });
     const holdPayload: Record<string, unknown> = { original_title: args.original_title, categories: args.categories, text: args.text };
-    for (const k of ['plan_ids', 'creation_mode', 'memory_date', 'date_confidence']) {
+    for (const k of ['plan_ids', 'plan_due_at', 'creation_mode', 'memory_date', 'date_confidence']) {
       if (args[k] !== undefined) holdPayload[k] = args[k];
     }
     // 心情（2026-10-05 词表终版接入）：任一给了才组 mood——都不给=不带
@@ -484,7 +485,7 @@ export class MemoryToolsService {
   async memoryRecall(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const toolCallId = String(ctx.toolCallId ?? ''); // S17b 批次4：身份只走可信 ctx
     const requestRef = `es-recall-${sha256Hex(`${ctx.turnId ?? ctx.requestId}:${toolCallId}`).slice(0, 40)}`;
     // R02（复审 2026-10-07）：续查=refine 回原 session（不是另起 start 冒充
@@ -662,7 +663,7 @@ export class MemoryToolsService {
   async memoryRecallNext(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const resultSetId = typeof args.result_set_id === 'string' ? args.result_set_id : '';
     if (!resultSetId) return { ok: false, output: { error_code: 'TOOL_ARG_REQUIRED', error: 'result_set_id 必填（上一页 pagination.result_set_id）' } };
     const cursor = typeof args.cursor === 'string' ? args.cursor : '';
@@ -727,7 +728,7 @@ export class MemoryToolsService {
   async memoryIRead(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const what = args.what === 'items' || args.what === 'item' || args.what === 'item_history' || args.what === 'doc_history' || args.what === 'emotion' ? args.what : 'current';
     const itemId = typeof args.item_id === 'string' ? args.item_id : '';
     if (what === 'emotion') {
@@ -764,7 +765,7 @@ export class MemoryToolsService {
   async plansRead(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const planId = typeof args.plan_id === 'string' ? args.plan_id : '';
     const states = Array.isArray(args.states) ? (args.states as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0) : undefined;
     let r: Awaited<ReturnType<MariposaClient['planList'] | MariposaClient['planGet']>>;
@@ -786,7 +787,7 @@ export class MemoryToolsService {
   async memoryOpenTool(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const actions = ['open', 'confirm', 'recollect', 'revise', 'recollections', 'keeps', 'unkeep'] as const;
     type OpenAction = typeof actions[number];
     const action = actions.includes(args.action as OpenAction) ? args.action as OpenAction : '';
@@ -834,7 +835,7 @@ export class MemoryToolsService {
   async memoryCorrect(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     // 包4（2026-11-18）：action=binding 退出——手工创建/替换/撤销原文绑定的同义写路径
     // 不再经 correct 开放（宿主用户管理与包2后台绑定保留在各自入口）。
     const actions = ['relation', 'word_source', 'plan_link', 'i_relation', 'link', 'relations', 'trace', 'corrections', 'word_add', 'word_revise'] as const;
@@ -946,7 +947,7 @@ export class MemoryToolsService {
   async deletionReview(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const actions = ['requests', 'get', 'decide'] as const;
     type DelAction = typeof actions[number];
     const action = actions.includes(args.action as DelAction) ? args.action as DelAction : '';
@@ -986,7 +987,7 @@ export class MemoryToolsService {
   async memoryIWrite(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const action = args.action === 'revise' || args.action === 'restore' ? args.action : (args.action === 'create' ? 'create' : '');
     if (!action) return { ok: false, output: { error_code: 'TOOL_ARG_INVALID', error: 'action 必须是 create/revise/restore' } };
     const text = args.text ?? args.content;
@@ -1058,7 +1059,7 @@ export class MemoryToolsService {
   async plansWrite(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const action = args.action === 'update' || args.action === 'complete' || args.action === 'cancel' ? args.action : (args.action === 'create' ? 'create' : '');
     if (!action) return { ok: false, output: { error_code: 'TOOL_ARG_INVALID', error: 'action 必须是 create/update/complete/cancel' } };
     const planId = typeof args.plan_id === 'string' ? args.plan_id : '';
@@ -1116,7 +1117,7 @@ export class MemoryToolsService {
   async episodeList(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const states = Array.isArray(args.states) ? (args.states as string[]) : undefined;
     const cursor = (args.cursor && typeof args.cursor === 'object' && !Array.isArray(args.cursor)) ? args.cursor as Record<string, unknown> : undefined;
     // R05（复审 2026-10-07）：续页游标透传——has_more 必须带可消费的 next_cursor，
@@ -1146,7 +1147,7 @@ export class MemoryToolsService {
   async episodeGet(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const eid = String(args.episode_id ?? '');
     if (!eid) return { ok: false, output: { error_code: 'TOOL_ARG_REQUIRED', field: 'episode_id' } };
     const r = await m.episodeGet(eid).catch(() => null);
@@ -1160,7 +1161,7 @@ export class MemoryToolsService {
   async episodeApply(args: Record<string, unknown>, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线' } };
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入
-    const m = this.mariposa.withSignal(ctx.signal);
+    const m = this.mariposa.withSignal(ctx.signal).withOriginTrigger(originTriggerFromContext(ctx));
     const toolCallId = String(ctx.toolCallId ?? ''); // S17b 批次4：身份只走可信 ctx
     const operationId = `es-ep-${sha256Hex(`${ctx.turnId ?? ctx.requestId}:${toolCallId}`).slice(0, 40)}`;
     const { __tool_call_id: _ignored, operation_id: _modelOp, scope_id: _modelScope, anchor_start: _as, anchor_end: _ae, terminal_anchor: _ta, decision_anchors: _da, ...modelArgs } = args;

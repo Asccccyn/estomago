@@ -1,0 +1,323 @@
+// 2026-11-27 日历统一映射裁定 · E + M + S 真实适配层隔离集成验证（§15）
+// 启动真实隔离 Mariposa + Superposition + Estomago 三进程（全部临时目录+独立端口+测试凭据），
+// 验证跨仓真实 HTTP 链：来源元数据透传、月/日聚合、退出来源 400、完整桶直读、Plan DDL/终态、
+// 匿名隐藏星占位与只读防误计数、特殊日期按月查询与深链、独立日记按作者读取。
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { tempRoot, writeApprovedIdentity, readyRuntimePatch } from '../helpers.ts';
+import { Host } from '../../apps/host/src/app-context.ts';
+import { buildConfig } from '../../apps/host/src/config/schema.ts';
+import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client.ts';
+import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
+
+const MARIPOSA_DIR = '/Users/owner/Projects/mariposa';
+const SUPERPOSITION_DIR = '/Users/owner/Projects/superposition';
+const MARIPOSA_PY = path.join(MARIPOSA_DIR, '.venv/bin/python');
+const SUPERPOSITION_PY = path.join(SUPERPOSITION_DIR, '.venv/bin/python');
+const CAN_RUN_CROSS_REPO = fs.existsSync(MARIPOSA_PY) && fs.existsSync(SUPERPOSITION_PY);
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') { srv.close(); reject(new Error('no port')); return; }
+      const p = addr.port;
+      srv.close(() => resolve(p));
+    });
+    srv.on('error', reject);
+  });
+}
+
+async function waitHealth(url: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) return;
+    } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+const M_TOKEN = 'mariposa_cross_test_token_1234567890abcdef';
+const S_QS_TOKEN = 'superposition_qs_test_token_1234567890abcd';
+const S_JM_TOKEN = 'superposition_jm_test_token_1234567890abcd';
+const S_RO_TOKEN = 'superposition_ro_test_token_1234567890abcd';
+
+let mProc: ChildProcess | null = null;
+let sProc: ChildProcess | null = null;
+let host: Host | undefined;
+let eRoot = '';
+let mRoot = '';
+let sRoot = '';
+let mBase = '';
+let sBase = '';
+let eBase = '';
+let cookie = '';
+
+before(async () => {
+  if (!CAN_RUN_CROSS_REPO) return;
+  eRoot = tempRoot('est-cross-e-');
+  mRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'est-cross-m-'));
+  sRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'est-cross-s-'));
+  const [mPort, sPort] = await Promise.all([freePort(), freePort()]);
+  mBase = `http://127.0.0.1:${mPort}`;
+  sBase = `http://127.0.0.1:${sPort}`;
+
+  // 1. Seed isolated Mariposa formal DB with estomago_builtin token using latest allowlist
+  const seedScript = `
+import json, hashlib, sys
+sys.path.insert(0, ${JSON.stringify(path.join(MARIPOSA_DIR, 'backend'))})
+sys.path.insert(0, ${JSON.stringify(path.join(MARIPOSA_DIR, 'scripts'))})
+from mariposa import schema, db, identity
+from update_estomago_builtin_allowlist import ALLOWLIST
+schema.migrate()
+schema.migrate_runtime()
+identity.service.seed({'qiaosheng': 'qs_web_unused_token_12345678901234567890', 'jiaming': 'jm_unused_token_1234567890123456789012'})
+h = hashlib.sha256(${JSON.stringify(M_TOKEN)}.encode()).hexdigest()
+with db.formal() as conn:
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("INSERT INTO client_bindings(binding_id, token_hash, principal_id, entry_source, capabilities_allowlist, created_at) VALUES('bdg_cross', ?, 'jiaming', 'estomago_builtin', ?, datetime('now'))", (h, json.dumps(ALLOWLIST)))
+    conn.execute("COMMIT")
+`;
+  await new Promise<void>((resolve, reject) => {
+    const p = spawn(MARIPOSA_PY, ['-c', seedScript], {
+      cwd: MARIPOSA_DIR,
+      env: { ...process.env, MARIPOSA_ROOT: mRoot, MARIPOSA_ALLOW_CREATE: '1', MARIPOSA_SEMANTIC_PROVIDER: 'disabled' },
+      stdio: 'pipe',
+    });
+    let err = '';
+    p.stderr.on('data', (d) => { err += String(d); });
+    p.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`M seed failed (${code}): ${err}`)));
+  });
+
+  // 2. Start isolated Mariposa uvicorn
+  mProc = spawn(MARIPOSA_PY, ['-m', 'uvicorn', 'mariposa.app:app', '--host', '127.0.0.1', '--port', String(mPort), '--log-level', 'error'], {
+    cwd: MARIPOSA_DIR,
+    env: {
+      ...process.env,
+      PYTHONPATH: path.join(MARIPOSA_DIR, 'backend'),
+      MARIPOSA_ROOT: mRoot,
+      MARIPOSA_ALLOW_CREATE: '1',
+      MARIPOSA_SEMANTIC_PROVIDER: 'disabled',
+    },
+    stdio: 'ignore',
+  });
+
+  // 3. Start isolated Superposition uvicorn
+  const sDbPath = path.join(sRoot, 'superposition.db');
+  sProc = spawn(SUPERPOSITION_PY, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(sPort), '--log-level', 'error'], {
+    cwd: SUPERPOSITION_DIR,
+    env: {
+      ...process.env,
+      SUPERPOSITION_DB_PATH: sDbPath,
+      SUPERPOSITION_TEST_INSTANCE: '1',
+      SUPERPOSITION_TOKEN_QIAOSHENG: S_QS_TOKEN,
+      SUPERPOSITION_TOKEN_JIAMING: S_JM_TOKEN,
+      SUPERPOSITION_TOKEN_SERVICE_READONLY: S_RO_TOKEN,
+    },
+    stdio: 'ignore',
+  });
+
+  await Promise.all([waitHealth(`${mBase}/health`), waitHealth(`${sBase}/api/health`)]);
+
+  // 4. Start isolated Estomago Host wired to real M & S
+  process.env.ESTOMAGO_HOME = eRoot;
+  process.env.ESTOMAGO_TEST_MODE = '1';
+  process.env.CROSS_M_TOKEN = M_TOKEN;
+  process.env.CROSS_S_QS_TOKEN = S_QS_TOKEN;
+  process.env.CROSS_S_JM_TOKEN = S_JM_TOKEN;
+  process.env.CROSS_S_RO_TOKEN = S_RO_TOKEN;
+  writeApprovedIdentity(eRoot);
+
+  const config = buildConfig({
+    deployment: { port: 0 },
+    ...readyRuntimePatch(),
+    runtime: { ...readyRuntimePatch().runtime, provider: 'mock' },
+    integrations: {
+      mariposa: { base_url: mBase, credential_ref: 'CROSS_M_TOKEN', archive_credential_ref: null, contract_version: null },
+      superposition: { base_url: sBase, credential_ref: null, archive_credential_ref: null, contract_version: null },
+      siren: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
+      zashidele: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
+    },
+    wishstar: {
+      enabled: true,
+      base_url: sBase,
+      web_url: sBase,
+      readonly_token_env: 'CROSS_S_RO_TOKEN',
+      jiaming_token_env: 'CROSS_S_JM_TOKEN',
+      qiaosheng_token_env: 'CROSS_S_QS_TOKEN',
+      upcoming_days: 3,
+    },
+  });
+  host = await Host.create({ stateRoot: eRoot, config, logDir: null, bind: '127.0.0.1', port: 0 });
+  await host.start();
+  eBase = `http://127.0.0.1:${host.port}`;
+  const authToken = fs.readFileSync(path.join(eRoot, 'config/auth.token'), 'utf8').trim();
+  const loginRes = await fetch(`${eBase}/api/v1/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: eBase },
+    body: JSON.stringify({ token: authToken }),
+  });
+  assert.equal(loginRes.status, 200);
+  cookie = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+});
+
+after(async () => {
+  await host?.stop();
+  for (const proc of [mProc, sProc]) {
+    if (proc && !proc.killed) {
+      proc.kill('SIGTERM');
+      await new Promise((r) => setTimeout(r, 250));
+      if (!proc.killed) proc.kill('SIGKILL');
+    }
+  }
+  for (const dir of [eRoot, mRoot, sRoot]) {
+    if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/计划操作、隐藏星匿名占位与独立日记', { skip: !CAN_RUN_CROSS_REPO }, async () => {
+  const mChat = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' }).withOriginTrigger('chat');
+  const mHb = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' }).withOriginTrigger('heartbeat');
+  const ws = new WishstarClient({
+    enabled: true, base_url: sBase, web_url: sBase,
+    readonly_token_env: 'CROSS_S_RO_TOKEN', jiaming_token_env: 'CROSS_S_JM_TOKEN', qiaosheng_token_env: 'CROSS_S_QS_TOKEN', upcoming_days: 3,
+  });
+
+  // 1. M 写入：普通记忆、日记、含 plan_due_at 的计划桶、心跳记忆
+  const memNormal = await mChat.memoryHold({
+    operationId: 'cross-op-mem-1',
+    holdPayload: {
+      original_title: '秋日看银杏', text: '11月20日去看银杏', categories: ['daily'],
+      creation_mode: 'retrospective', memory_date: '2026-11-20',
+    },
+  });
+  assert.equal(memNormal.ok, true);
+  const normalMemId = memNormal.receipt!.memory_id;
+
+  const memDiary = await mChat.memoryHold({
+    operationId: 'cross-op-diary-1',
+    holdPayload: {
+      original_title: 'char的一篇日记', text: '今天的日记正文', categories: ['diary'],
+      creation_mode: 'retrospective', memory_date: '2026-11-20',
+    },
+  });
+  assert.equal(memDiary.ok, true);
+
+  const memPlan = await mChat.memoryHold({
+    operationId: 'cross-op-plan-1',
+    holdPayload: {
+      original_title: '月底去海边', text: '28号去海边看日落', categories: ['plan'],
+      creation_mode: 'contemporaneous', memory_date: '2026-11-20', plan_due_at: '2026-11-28',
+    },
+  });
+  assert.equal(memPlan.ok, true);
+  const planId = memPlan.receipt!.plan_ids![0]!;
+
+  const memHb = await mHb.memoryHold({
+    operationId: 'cross-op-hb-1',
+    holdPayload: {
+      original_title: '心跳记忆应排除', text: '心跳轮记录', categories: ['daily'],
+      creation_mode: 'retrospective', memory_date: '2026-11-20',
+    },
+  });
+  assert.equal(memHb.ok, true);
+
+  // 2. S 写入：char在 chat 写隐藏星 + 心跳写隐藏星 + 宿主用户写私人星 + 新增 custom 特殊日期
+  const todaySh = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  const todayMonth = todaySh.slice(0, 7);
+  const sChatHid = await ws.forward('POST', '/api/stars', { content: '绝密星星正文', visibility: 'hidden' }, 'cross-star-1', undefined, 'chat');
+  assert.equal(sChatHid.status, 200);
+  const hiddenStarId = String(sChatHid.body.id);
+
+  const sHbHid = await ws.forward('POST', '/api/stars', { content: '心跳隐藏星排除', visibility: 'hidden' }, 'cross-star-2', undefined, 'heartbeat');
+  assert.equal(sHbHid.status, 200);
+
+  const sQsMine = await fetch(`${sBase}/api/stars`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${S_QS_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: '宿主用户自己的星', visibility: 'hidden' }),
+  });
+  assert.equal(sQsMine.status, 200);
+  const mineStarId = String((await sQsMine.json() as { id: string }).id);
+
+  const sSpec = await fetch(`${sBase}/api/special-dates`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${S_QS_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: '联合验收日', month: 11, day: 20, year: 2026, type: 'custom' }),
+  });
+  assert.equal(sSpec.status, 200);
+
+  // 3. E 月概要 + 日列表验证
+  const getJson = async (p: string, expected = 200) => {
+    const r = await fetch(`${eBase}${p}`, { headers: { Cookie: cookie } });
+    assert.equal(r.status, expected, `${p} expected ${expected} got ${r.status}`);
+    return r.json() as Promise<Record<string, unknown>>;
+  };
+
+  const monthNov = await getJson('/api/v1/calendar/month?month=2026-11');
+  assert.deepEqual(monthNov.order, ['special_dates', 'memory', 'plans', 'stars']);
+  const statusMap = monthNov.source_status as Record<string, string>;
+  assert.equal(statusMap.special_dates, 'ready');
+  assert.equal(statusMap.memory, 'ready');
+  assert.equal(statusMap.plans, 'ready');
+  assert.equal(statusMap.stars, 'ready');
+
+  const daysNov = monthNov.days as Array<{ date: string; counts: Record<string, number>; unbound_memories?: number }>;
+  const d20 = daysNov.find((d) => d.date === '2026-11-20')!;
+  assert.equal(d20.counts.memory, 1, '仅普通记忆，排除日记/计划桶/心跳');
+  assert.equal(d20.counts.special_dates, 1);
+  const d28 = daysNov.find((d) => d.date === '2026-11-28')!;
+  assert.equal(d28.counts.plans, 1);
+
+  // 退出来源 chat/reminders 必须明确返回 400 SOURCE_NOT_IN_CALENDAR
+  const retiredChat = await getJson('/api/v1/calendar/day/items?date=2026-11-20&source=chat', 400);
+  assert.equal((retiredChat.error as { code: string }).code, 'SOURCE_NOT_IN_CALENDAR');
+
+  // 4. E 完整记忆桶直读
+  const bucket = await getJson(`/api/v1/calendar/memory/${encodeURIComponent(normalMemId)}`);
+  assert.equal(bucket.memory_id, normalMemId);
+  assert.equal((bucket.sections as { memory: { text: string } }).memory.text, '11月20日去看银杏');
+
+  // 5. E Plan 完成 → 取消 → 仍留在 2026-11-28
+  const compRes = await fetch(`${eBase}/api/v1/calendar/plans/${encodeURIComponent(planId)}/complete`, {
+    method: 'POST',
+    headers: { Cookie: cookie, Origin: eBase, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: 1 }),
+  });
+  assert.equal(compRes.status, 200);
+  const planDet = await getJson(`/api/v1/calendar/plans/${encodeURIComponent(planId)}`);
+  assert.equal(planDet.state, 'done');
+  assert.equal(planDet.deadline_date, '2026-11-28');
+  assert.ok(planDet.completed_at);
+
+  const plans28 = await getJson('/api/v1/calendar/day/items?date=2026-11-28&source=plans');
+  assert.equal((plans28.items as unknown[]).length, 1);
+
+  // 6. E 星星日列表（今天）：隐藏星只回匿名数量 1（排除心跳星），绝不泄露 hiddenStarId / 绝密正文；宿主用户私人星可读且点击才计 view
+  const starsToday = await getJson(`/api/v1/calendar/day/items?date=${todaySh}&source=stars`);
+  const starsJson = JSON.stringify(starsToday);
+  assert.ok(!starsJson.includes(hiddenStarId), '不得泄露对方隐藏星 ID');
+  assert.ok(!starsJson.includes('绝密星星正文'), '不得泄露对方隐藏星正文');
+  assert.deepEqual(starsToday.hidden_written, { count: 1, display_text: '这颗星星当前不可见哦' });
+  assert.equal((starsToday.items as Array<{ target: { id: string } }>)[0]!.target.id, mineStarId);
+
+  const starMineDetail = await getJson(`/api/v1/calendar/stars/mine/${encodeURIComponent(mineStarId)}`);
+  assert.equal(starMineDetail.content, '宿主用户自己的星');
+  void todayMonth;
+
+  // 7. E 独立日记入口按作者可读
+  const diaryJm = await getJson('/api/v1/calendar/diary?author=jiaming');
+  assert.equal((diaryJm.items as Array<{ memory_id: string }>)[0]!.memory_id, memDiary.receipt!.memory_id);
+  const diaryFull = await getJson(`/api/v1/calendar/diary/${encodeURIComponent(memDiary.receipt!.memory_id)}`);
+  assert.equal(diaryFull.text, '今天的日记正文');
+  assert.equal(diaryFull.author, 'jiaming');
+});

@@ -240,7 +240,9 @@ char“独立上传重要照片”的完整链必须是：先通过既有媒体�
 
 ## 7. 日历：读聚合，不成为新的事实数据库
 
-### 7.1 哪些日期显示什么
+> **2026-11-27 裁定修订说明**：本节旧稿中将 `chat`、`reminders`、`future_notes`、`creations` 聚合进日历的条目已由 [CALENDAR_UNIFIED_MAPPING_20261127.md](../CALENDAR_UNIFIED_MAPPING_20261127.md) 正式替代（D01–D12）。现行日历仅收录四类业务正本投影：**纪念日/特殊日期**（Superposition `special_dates`）、**普通记忆**（Mariposa `memory_date`，排除 `diary` 与 `plan` 分类）、**计划**（Mariposa `plan_versions.due_at` DDL）以及**许愿星写入/正常拆开**（Superposition `written_at`/`opened_at`，他人隐藏星仅返回匿名占位）；聊天、提醒、未来留言、作品、相册、朋友圈与日记均保留在各自专项页面，不再进入日历聚合。
+
+### 7.1 哪些日期显示什么（历史草案，现行口径见上）
 
 | 来源 | 日历使用的日期 | 详情与跳转 |
 |---|---|---|

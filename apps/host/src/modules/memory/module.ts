@@ -27,6 +27,7 @@ export function memoryHoldDefinition(): HostToolSpec {
           categories: {type:HOLD_INPUT.properties.categories.type,items:HOLD_INPUT.properties.categories.items,minItems:1,description:HOLD_INPUT.properties.categories.description},
           text: { ...HOLD_INPUT.properties.text, description: HOLD_INPUT.properties.text.description },
           plan_ids: { ...HOLD_INPUT.properties.plan_ids },
+          plan_due_at: { ...HOLD_INPUT.properties.plan_due_at },
           creation_mode: { ...HOLD_INPUT.properties.creation_mode },
           memory_date: { type:'string', description:HOLD_INPUT.properties.memory_date.description },
           date_confidence: { ...HOLD_INPUT.properties.date_confidence },
@@ -218,7 +219,7 @@ export const PLANSWRITE_DEFINITION: HostToolSpec = {
     type: 'function',
     function: {
       name: 'plans_write',
-      description: '维护计划：create（新建，title 必填）、update（修改字段——必须带 plan_id + expected_version 乐观锁）、complete（标记完成）、cancel（放弃）。状态机 planned/active/waiting/blocked/done/cancelled；不物理删除。',
+      description: '维护计划：create（新建，title 和 due_at 必填；due_at 支持 YYYY-MM-DD 全天日期或带时区 ISO 时刻）、update（修改字段——必须带 plan_id + expected_version 乐观锁，不可清空 DDL）、complete（标记完成）、cancel（放弃）。状态机 planned/active/waiting/blocked/done/cancelled；不物理删除。',
       parameters: {
         type: 'object',
         properties: {
@@ -227,7 +228,7 @@ export const PLANSWRITE_DEFINITION: HostToolSpec = {
           text: { type: 'string', description: '可选：计划正文' },
           state: { type: 'string', enum: ['planned', 'active', 'waiting', 'blocked', 'done', 'cancelled'], description: 'update 可选：直接设状态（complete/cancel 动作更常用）' },
           starts_at: { type: 'string', description: '可选：开始时间（ISO 日期/时间）' },
-          due_at: { type: 'string', description: '可选：截止时间' },
+          due_at: { type: 'string', description: 'create 必填 / update 可选：明确截止日期 DDL（YYYY-MM-DD 或带时区 ISO 日期时间）' },
           plan_id: { type: 'string', minLength: 1, maxLength: 128, description: 'update/complete/cancel 必填：计划 ID' },
           expected_version: { type: 'integer', minimum: 1, description: 'update/complete/cancel 必填：plans_read(plan_id=…) 或成功写回执中的 version；冲突后读回，不能猜测 CAS' },
         },

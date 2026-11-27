@@ -255,10 +255,12 @@ export type Config = {
     port: number; // 同机工程初值；bind_host 固定 loopback（policy-constants）
   };
   wishstar: {
-    enabled: boolean; // 许愿星（superposition）接入：开窗临近纪念日提醒 + char工具面
+    enabled: boolean; // 许愿星（superposition）接入：开窗临近纪念日提醒 + char工具面 + 日历只读投影
     base_url: string; // 同机 loopback
-    readonly_token_env: string; // 只读服务凭据（仅 /special-dates/upcoming）
+    web_url: string | null; // 浏览器跳转用公开/本机地址（缺省回退 base_url）
+    readonly_token_env: string; // 只读服务凭据（仅特殊日期只读端点）
     jiaming_token_env: string; // char身份凭据（HTTP Bearer，服务端按 token 反推 actor）
+    qiaosheng_token_env: string; // 宿主用户身份凭据（仅日历星投影与显式点击详情，绝不用 jiaming 替代）
     upcoming_days: number; // 临近提醒窗口天数（含当天；她裁定：快到了才提醒）
   };
   system_alerts: {
@@ -530,8 +532,10 @@ export const CONFIG_DEFAULTS: Config = {
   wishstar: {
     enabled: false,
     base_url: 'http://127.0.0.1:8321',
+    web_url: null,
     readonly_token_env: 'WISHSTAR_READONLY_TOKEN',
     jiaming_token_env: 'WISHSTAR_JIAMING_TOKEN',
+    qiaosheng_token_env: 'WISHSTAR_QIAOSHENG_TOKEN',
     upcoming_days: 3,
   },
   system_alerts: { usage_settlement_grace_ms: 60000, summary_refresh_debounce_ms: 1000 },
@@ -686,8 +690,8 @@ const SHAPE: SectionSpec = { section: {
   } },
   content: { section: { enabled: 'boolean', port: 'number' } },
   wishstar: { section: {
-    enabled: 'boolean', base_url: 'string',
-    readonly_token_env: 'string', jiaming_token_env: 'string',
+    enabled: 'boolean', base_url: 'string', web_url: 'string?',
+    readonly_token_env: 'string', jiaming_token_env: 'string', qiaosheng_token_env: 'string',
     upcoming_days: 'number',
   } },
   system_alerts: { section: { usage_settlement_grace_ms: 'number', summary_refresh_debounce_ms: 'number' } },

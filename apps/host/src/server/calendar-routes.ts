@@ -1,46 +1,135 @@
-// ESTOMAGO_CHAT_EXEC_V1 §06.7（WP6）：日历读聚合——est 统一前端内置页面。
-// 不是新的事实数据库：桶/计划正本 Mariposa、星星正本 Superposition、留言正文 content——
-// 日历只做只读聚合展示（月概要=计数/标记；日详情=分源分页）。
-// 北京时间自然日采用半开区间 [00:00, 次日00:00)——不用 23:59:59 拼上界。
-// 读取不触发 memory_open/view.confirm/拆星/取下一颗（§06.7.3/8）；单源故障如实降级。
-import type { Db } from '../db/connection.ts';
+// server/calendar-routes.ts（2026-11-27 日历统一映射裁定升级）：
+// 统一来源注册表 + 薄读聚合——不保存第二份正文、状态、作者或 DDL。
+// 已明确退役的旧日历聚合分支（chat / reminders / future_notes / creations）已全部删除：
+//   - 当天完整聊天留在聊天页日期查询；
+//   - 通用提醒与未来留言调度继续由既有任务系统运行；
+//   - 作品/相册/朋友圈/日记走各自专项入口。
+// 业务时区固定 Asia/Shanghai，半开区间 [00:00, 次日 00:00)。
 import type { Config } from '../config/schema.ts';
-import { POLICY_CONSTANTS } from '../config/policy-constants.ts';
+import type { MariposaClient } from '../integrations/mariposa/client.ts';
+import type { WishstarClient } from '../integrations/wishstar/client.ts';
+import type { SourceBindingService } from '../modules/sourcebinding/service.ts';
 
-export type CalendarSource = 'chat' | 'memory' | 'plans' | 'stars' | 'reminders' | 'future_notes' | 'creations';
+export type BuiltinCalendarSource = 'special_dates' | 'memory' | 'plans' | 'stars';
+export type CalendarSource = BuiltinCalendarSource | (string & {});
 export type SourceStatus = 'ready' | 'unavailable' | 'not_configured';
+export type OriginGroup = 'normal' | 'unverified';
+export type OccurrenceKind = 'special_date' | 'memory_event' | 'plan_due' | 'star_written' | 'star_opened' | (string & {});
 
-export type MonthDaySummary = {
-  date: string;
-  unbound_memories?: number;
-  counts: Partial<Record<CalendarSource, number>>;
+/** 明确移出日历的来源：旧调用方请求时必须得到明确拒绝，绝不假装 ready 零条（§3.4）。 */
+export const EXCLUDED_CALENDAR_SOURCES: Readonly<Record<string, string>> = Object.freeze({
+  chat: '日历未收录该来源（chat）：当天完整聊天请使用聊天页的日期查询。',
+  reminders: '日历未收录该来源（reminders）：通用提醒继续由调度器执行，不在日历铺开。',
+  future_notes: '日历未收录该来源（future_notes）：未来留言继续按原投递调度执行，不在日历铺开。',
+  creations: '日历未收录该来源（creations）：纪念作品归属各自专项入口，不在日历铺开。',
+  diary: '日历未收录该来源（diary）：日记请使用独立日记入口按作者翻阅。',
+  moments: '日历未收录该来源（moments）：朋友圈归属专项入口，不在日历铺开。',
+  albums: '日历未收录该来源（albums）：相册归属专项入口，不在日历铺开。',
+});
+
+export type CalendarDeps = {
+  config: Config;
+  mariposa?: MariposaClient | null;
+  wishstar?: WishstarClient | null;
+  sourceBinding?: SourceBindingService | null;
+  timeoutMs?: number;
 };
 
-export type CalendarMonthResult = {
-  memory_error?: string;
-  month: string;
-  timezone: 'Asia/Shanghai';
-  days: MonthDaySummary[];
-  source_status: Partial<Record<CalendarSource, SourceStatus>>;
+export type CalendarSourceMetadata = {
+  source_key: string;
+  display_name: string;
+  authority: string;
+  included: boolean;
+  occurrence_kinds: readonly OccurrenceKind[];
+  actions: readonly string[];
+  refresh_policy: string;
+};
+
+export type MonthSourceDayPatch = {
+  date: string;
+  count: number;
+  unverified?: number;
+  unbound_memories?: number;
+  hidden_written?: number;
+};
+
+export type MonthSourceFetchResult = {
+  status: SourceStatus;
+  error?: string;
+  days: MonthSourceDayPatch[];
+  extra?: Record<string, unknown>;
 };
 
 export type DayItem = {
   source_ref: { service: string; kind: string; id: string } | null;
   title: string;
   detail: string | null;
-  target: { kind: string; id: string } | null;
+  target: { kind: string; id: string; url?: string } | null;
+  [extra: string]: unknown;
 };
 
 export type CalendarDaySourceResult = {
   date: string;
-  source: CalendarSource;
+  source: string;
+  origin_group: OriginGroup;
   status: SourceStatus;
+  error?: string;
   items: DayItem[];
   next_cursor: string | null;
   has_more: boolean;
+  unverified_count?: number;
+  hidden_written?: { count: number; display_text: string };
+  unverified_hidden_written?: { count: number; display_text: string };
+  extra?: Record<string, unknown>;
+};
+
+export type CalendarSourceAdapter = CalendarSourceMetadata & {
+  fetchMonth(deps: CalendarDeps, month: string): Promise<MonthSourceFetchResult>;
+  fetchDay(
+    deps: CalendarDeps,
+    date: string,
+    opts: { cursor: string | null; limit: number; originGroup: OriginGroup },
+  ): Promise<CalendarDaySourceResult>;
+};
+
+export type MonthDaySummary = {
+  date: string;
+  counts: Record<string, number>;
+  unverified: Record<string, number>;
+  unbound_memories?: number;
+  hidden_written_stars?: number;
+};
+
+export type CalendarMonthResult = {
+  month: string;
+  timezone: 'Asia/Shanghai';
+  order: string[];
+  sources: CalendarSourceMetadata[];
+  days: MonthDaySummary[];
+  source_status: Record<string, SourceStatus>;
+  source_errors: Record<string, string>;
+  memory_error?: string;
+  plan_gaps?: { missing_due_count: number; unlinked_plan_buckets_count: number };
+};
+
+export type CalendarDaySummaryResult = {
+  date: string;
+  timezone: 'Asia/Shanghai';
+  order: string[];
+  sources: Record<string, {
+    display_name: string;
+    authority: string;
+    status: SourceStatus;
+    has_items: boolean;
+    count?: number;
+    unverified_count?: number;
+    hidden_written_count?: number;
+    error?: string;
+  }>;
 };
 
 const SHANGHAI_OFFSET_MS = 8 * 3_600_000;
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 /** 北京时间自然日半开区间 [00:00, 次日00:00) → UTC ISO 对。 */
 export function shanghaiDayRange(dateStr: string): { startUtc: string; endUtc: string } | null {
@@ -65,113 +154,541 @@ export function monthDays(monthStr: string): string[] | null {
   return out;
 }
 
-export function buildCalendarMonth(d: {
-  db: Db;
-  config: Config;
-  mariposaReady: boolean;
-  superpositionReady: boolean;
-  contentReady: boolean;
-}, month: string): CalendarMonthResult | null {
-  const days = monthDays(month);
-  if (!days) return null;
-  const sourceStatus: Partial<Record<CalendarSource, SourceStatus>> = {};
-  // chat 始终可用（est 自己的库）
-  sourceStatus.chat = 'ready';
-  // 外部源按配置与可达性如实标注
-  sourceStatus.memory = d.mariposaReady ? 'ready' : d.config.integrations.mariposa.base_url !== null ? 'unavailable' : 'not_configured';
-  sourceStatus.plans = sourceStatus.memory;
-  sourceStatus.stars = d.superpositionReady ? 'ready' : d.config.integrations.superposition.base_url !== null ? 'unavailable' : 'not_configured';
-  sourceStatus.reminders = 'ready'; // est 自己的调度器
-  sourceStatus.future_notes = d.contentReady ? 'ready' : 'not_configured';
-  sourceStatus.creations = d.contentReady ? 'ready' : 'not_configured';
+export class CalendarSourceRegistry {
+  private readonly adapters = new Map<string, CalendarSourceAdapter>();
 
-  const daySummaries: MonthDaySummary[] = [];
-  for (const day of days) {
-    const counts: Partial<Record<CalendarSource, number>> = {};
-    // chat：按北京时间自然日查消息（半开区间）
-    const range = shanghaiDayRange(day);
-    if (range) {
-      const n = (d.db.prepare("SELECT COUNT(*) n FROM messages WHERE created_at >= ? AND created_at < ?").get(range.startUtc, range.endUtc) as { n: number }).n;
-      if (n > 0) counts.chat = n;
-      // reminders：按 next_due_at 的上海日匹配
-      const rn = (d.db.prepare("SELECT COUNT(*) n FROM background_tasks WHERE kind = 'reminder' AND enabled = 1 AND next_due_at >= ? AND next_due_at < ?").get(range.startUtc, range.endUtc) as { n: number }).n;
-      if (rn > 0) counts.reminders = rn;
+  register(adapter: CalendarSourceAdapter): this {
+    if (!adapter.source_key || !/^[a-z0-9_]+$/.test(adapter.source_key)) {
+      throw new Error(`Invalid calendar source_key: ${adapter.source_key}`);
     }
-    // 外部源（memory/plans/stars/future_notes/creations）首版不预加载月计数——
-    // 日详情选中后按需读取（§06.7.2：首版可显示"有内容/数量待加载"，不伪造精确数量）
-    daySummaries.push({ date: day, counts });
+    this.adapters.set(adapter.source_key, adapter);
+    return this;
   }
-  return { month, timezone: 'Asia/Shanghai', days: daySummaries, source_status: sourceStatus };
+
+  get(sourceKey: string): CalendarSourceAdapter | undefined {
+    return this.adapters.get(sourceKey);
+  }
+
+  keys(): string[] {
+    return [...this.adapters.keys()];
+  }
+
+  list(): CalendarSourceAdapter[] {
+    return [...this.adapters.values()];
+  }
+
+  metadata(): CalendarSourceMetadata[] {
+    return this.list().map((a) => ({
+      source_key: a.source_key,
+      display_name: a.display_name,
+      authority: a.authority,
+      included: a.included,
+      occurrence_kinds: a.occurrence_kinds,
+      actions: a.actions,
+      refresh_policy: a.refresh_policy,
+    }));
+  }
 }
 
-export function buildCalendarDayItems(d: {
-  db: Db;
-  config: Config;
-  mariposaReady: boolean;
-  superpositionReady: boolean;
-  contentReady: boolean;
-  contentClient: { baseUrl: string; token: string } | null;
-}, date: string, source: CalendarSource, cursor: string | null, limit: number): CalendarDaySourceResult | null {
-  const range = shanghaiDayRange(date);
-  if (!range) return null;
-  const afterId = cursor ? Buffer.from(cursor, 'base64url').toString('utf8') : null;
-  const base: CalendarDaySourceResult = { date, source, status: 'ready', items: [], next_cursor: null, has_more: false };
+function timeoutSignal(deps: CalendarDeps): AbortSignal {
+  return AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+}
 
-  if (source === 'chat') {
-    // 当天全部聊天（§06.7.3：半开区间；含未 hold/内部窗口切换——不依赖模型上下文）
-    const rows = d.db.prepare('SELECT id, conversation_id, sequence, speaker, kind, created_at FROM messages WHERE created_at >= ? AND created_at < ? AND speaker != ? ORDER BY created_at ASC, id ASC')
-      .all(range.startUtc, range.endUtc, 'system') as Array<{ id: string; conversation_id: string; sequence: number; speaker: string; kind: string; created_at: string }>;
-    const filtered = afterId !== null ? rows.filter((r) => r.id > afterId!) : rows; // AUD-23 已在排序键统一 (created_at,id)
-    const page = filtered.slice(0, limit);
-    base.items = page.map((r) => ({
-      source_ref: { service: 'estomago', kind: 'message', id: r.id },
-      title: r.speaker === 'owner' ? '我' : 'char',
-      detail: r.kind,
-      target: { kind: 'message', id: r.id },
-    }));
-    base.has_more = filtered.length > limit;
-    base.next_cursor = base.has_more && page.length > 0 ? Buffer.from(page[page.length - 1]!.id).toString('base64url') : null;
+function mariposaStatusWhenMissing(deps: CalendarDeps): SourceStatus {
+  return deps.config.integrations.mariposa.base_url ? 'unavailable' : 'not_configured';
+}
+
+function wishstarStatusWhenMissing(deps: CalendarDeps): SourceStatus {
+  return deps.config.wishstar.enabled || deps.config.integrations.superposition.base_url
+    ? 'unavailable'
+    : 'not_configured';
+}
+
+const specialDatesAdapter: CalendarSourceAdapter = {
+  source_key: 'special_dates',
+  display_name: '纪念日与特殊日期',
+  authority: 'superposition',
+  included: true,
+  occurrence_kinds: ['special_date'],
+  actions: ['open_exchange'],
+  refresh_policy: '修改特殊日期规则后刷新受影响月份',
+  async fetchMonth(deps, month) {
+    if (!deps.wishstar) return { status: wishstarStatusWhenMissing(deps), days: [] };
+    if (!deps.wishstar.hasDateReaderToken()) return { status: 'not_configured', error: 'WISHSTAR_READONLY_TOKEN_MISSING', days: [] };
+    const r = await deps.wishstar.specialDatesMonth(month, timeoutSignal(deps));
+    if (r.status < 200 || r.status >= 300) {
+      return { status: 'unavailable', error: String(r.body.error_code ?? `WISHSTAR_${r.status}`), days: [] };
+    }
+    const rawDays = Array.isArray(r.body.days) ? r.body.days as Array<{ date: string; total: number }> : [];
+    return {
+      status: 'ready',
+      days: rawDays.map((row) => ({ date: row.date, count: Number(row.total ?? 0) })),
+    };
+  },
+  async fetchDay(deps, date, opts) {
+    const base: CalendarDaySourceResult = {
+      date, source: 'special_dates', origin_group: opts.originGroup,
+      status: 'ready', items: [], next_cursor: null, has_more: false,
+    };
+    if (!deps.wishstar) { base.status = wishstarStatusWhenMissing(deps); return base; }
+    if (!deps.wishstar.hasDateReaderToken()) { base.status = 'not_configured'; base.error = 'WISHSTAR_READONLY_TOKEN_MISSING'; return base; }
+    const r = await deps.wishstar.specialDatesDay(date, timeoutSignal(deps));
+    if (r.status < 200 || r.status >= 300) {
+      base.status = 'unavailable';
+      base.error = String(r.body.error_code ?? `WISHSTAR_${r.status}`);
+      return base;
+    }
+    const webBase = deps.wishstar.webBaseUrl();
+    const rawItems = Array.isArray(r.body.items) ? r.body.items as Array<Record<string, unknown>> : [];
+    base.items = rawItems.map((row) => {
+      const id = String(row.id ?? '');
+      return {
+        source_ref: { service: 'superposition', kind: 'special_date', id },
+        target: {
+          kind: 'wishstar_exchange',
+          id,
+          url: `${webBase}/?view=flows&special_date_id=${encodeURIComponent(id)}`,
+        },
+        title: String(row.name ?? ''),
+        detail: String(row.label ?? (row.type === 'anniversary' ? '纪念日' : '特殊日期')),
+        date_type: row.type,
+        label: row.label,
+        recurring: Boolean(row.recurring),
+        can_start_today: Boolean(row.can_start_today),
+      };
+    });
     return base;
+  },
+};
+
+const memoryAdapter: CalendarSourceAdapter = {
+  source_key: 'memory',
+  display_name: '记忆',
+  authority: 'mariposa',
+  included: true,
+  occurrence_kinds: ['memory_event'],
+  actions: ['open_detail', 'recalculate_source'],
+  refresh_policy: '修订正文/补原文刷新原 memory_date；改 memory_date 刷新旧日与新日',
+  async fetchMonth(deps, month) {
+    if (!deps.mariposa?.isConfigured()) {
+      return { status: mariposaStatusWhenMissing(deps), error: 'MARIPOSA_NOT_CONFIGURED', days: [] };
+    }
+    try {
+      const r = await deps.mariposa.withSignal(timeoutSignal(deps)).memoryCalendar(month);
+      if (!r.ok) return { status: 'unavailable', error: r.code, days: [] };
+      const rawDays = Array.isArray(r.result.days)
+        ? r.result.days as Array<{ date: string; total?: number; unbound?: number; unverified_total?: number }>
+        : [];
+      return {
+        status: 'ready',
+        days: rawDays.map((row) => ({
+          date: row.date,
+          count: Number(row.total ?? 0),
+          unbound_memories: Number(row.unbound ?? 0),
+          unverified: Number(row.unverified_total ?? 0),
+        })),
+      };
+    } catch {
+      return { status: 'unavailable', error: 'MARIPOSA_UNREACHABLE', days: [] };
+    }
+  },
+  async fetchDay(deps, date, opts) {
+    const base: CalendarDaySourceResult = {
+      date, source: 'memory', origin_group: opts.originGroup,
+      status: 'ready', items: [], next_cursor: null, has_more: false,
+    };
+    if (!deps.mariposa?.isConfigured()) {
+      base.status = mariposaStatusWhenMissing(deps);
+      base.error = 'MARIPOSA_NOT_CONFIGURED';
+      return base;
+    }
+    try {
+      const r = await deps.mariposa
+        .withSignal(timeoutSignal(deps))
+        .memoryCalendar(date, opts.cursor ?? undefined, opts.limit, opts.originGroup);
+      if (!r.ok) {
+        base.status = 'unavailable';
+        base.error = r.code;
+        return base;
+      }
+      const rows = Array.isArray(r.result.items)
+        ? r.result.items as Array<{ memory_id: string; title: string | null; source_count: number; origin_trigger?: string }>
+        : [];
+      base.items = rows.map((row) => {
+        const job = deps.sourceBinding?.job(row.memory_id);
+        return {
+          source_ref: { service: 'mariposa', kind: 'memory', id: row.memory_id },
+          target: { kind: 'bucket_detail', id: row.memory_id },
+          title: row.title || row.memory_id,
+          detail: null,
+          source_count: Number(row.source_count ?? 0),
+          origin_trigger: row.origin_trigger ?? 'unknown',
+          status: job?.status ?? null,
+          reason: job?.detail ?? null,
+          revision: job?.revision ?? null,
+        };
+      });
+      base.next_cursor = typeof r.result.next_cursor === 'string' ? r.result.next_cursor : null;
+      base.has_more = Boolean(r.result.has_more ?? base.next_cursor);
+      base.unverified_count = Number(r.result.unverified_count ?? 0);
+      return base;
+    } catch {
+      base.status = 'unavailable';
+      base.error = 'MARIPOSA_UNREACHABLE';
+      return base;
+    }
+  },
+};
+
+const plansAdapter: CalendarSourceAdapter = {
+  source_key: 'plans',
+  display_name: '计划',
+  authority: 'mariposa',
+  included: true,
+  occurrence_kinds: ['plan_due'],
+  actions: ['open_detail', 'complete', 'cancel', 'update_due'],
+  refresh_policy: '完成/取消刷新原 DDL 日；改 DDL 刷新旧 DDL 日与新 DDL 日',
+  async fetchMonth(deps, month) {
+    if (!deps.mariposa?.isConfigured()) {
+      return { status: mariposaStatusWhenMissing(deps), error: 'MARIPOSA_NOT_CONFIGURED', days: [] };
+    }
+    try {
+      const r = await deps.mariposa.withSignal(timeoutSignal(deps)).planCalendar(month);
+      if (!r.ok) return { status: 'unavailable', error: r.code, days: [] };
+      const rawDays = Array.isArray(r.result.days)
+        ? r.result.days as Array<{ date: string; total?: number; unverified?: number }>
+        : [];
+      return {
+        status: 'ready',
+        days: rawDays.map((row) => ({
+          date: row.date,
+          count: Number(row.total ?? 0),
+          unverified: Number(row.unverified ?? 0),
+        })),
+        extra: {
+          missing_due_count: Number(r.result.missing_due_count ?? 0),
+          unlinked_plan_buckets_count: Number(r.result.unlinked_plan_buckets_count ?? 0),
+        },
+      };
+    } catch {
+      return { status: 'unavailable', error: 'MARIPOSA_UNREACHABLE', days: [] };
+    }
+  },
+  async fetchDay(deps, date, opts) {
+    const base: CalendarDaySourceResult = {
+      date, source: 'plans', origin_group: opts.originGroup,
+      status: 'ready', items: [], next_cursor: null, has_more: false,
+    };
+    if (!deps.mariposa?.isConfigured()) {
+      base.status = mariposaStatusWhenMissing(deps);
+      base.error = 'MARIPOSA_NOT_CONFIGURED';
+      return base;
+    }
+    try {
+      const r = await deps.mariposa
+        .withSignal(timeoutSignal(deps))
+        .planCalendar(date, opts.cursor ?? undefined, opts.limit, opts.originGroup);
+      if (!r.ok) {
+        base.status = 'unavailable';
+        base.error = r.code;
+        return base;
+      }
+      const rows = Array.isArray(r.result.items) ? r.result.items as Array<Record<string, unknown>> : [];
+      base.items = rows.map((p) => {
+        const id = String(p.plan_id ?? '');
+        return {
+          source_ref: { service: 'mariposa', kind: 'plan', id },
+          target: { kind: 'plan_detail', id },
+          title: String(p.title ?? id),
+          detail: typeof p.content === 'string' ? p.content : null,
+          version: p.version,
+          state: p.state,
+          created_at: p.created_at ?? null,
+          due_at: p.due_at ?? null,
+          deadline_date: p.deadline_date ?? null,
+          due_precision: p.due_precision ?? null,
+          overdue: Boolean(p.overdue),
+          completion_timing: p.completion_timing ?? null,
+          completed_at: p.completed_at ?? null,
+          abandoned_at: p.abandoned_at ?? null,
+          origin_trigger: p.origin_trigger ?? 'unknown',
+          links: Array.isArray(p.links) ? p.links : [],
+        };
+      });
+      base.next_cursor = typeof r.result.next_cursor === 'string' ? r.result.next_cursor : null;
+      base.has_more = Boolean(r.result.has_more ?? base.next_cursor);
+      base.unverified_count = Number(r.result.unverified_count ?? 0);
+      base.extra = {
+        missing_due_count: Number(r.result.missing_due_count ?? 0),
+        unlinked_plan_buckets_count: Number(r.result.unlinked_plan_buckets_count ?? 0),
+      };
+      return base;
+    } catch {
+      base.status = 'unavailable';
+      base.error = 'MARIPOSA_UNREACHABLE';
+      return base;
+    }
+  },
+};
+
+const starsAdapter: CalendarSourceAdapter = {
+  source_key: 'stars',
+  display_name: '许愿星',
+  authority: 'superposition',
+  included: true,
+  occurrence_kinds: ['star_written', 'star_opened'],
+  actions: ['open_detail'],
+  refresh_policy: '拆星刷新原写入日与拆开日；回复只刷新当前原星详情',
+  async fetchMonth(deps, month) {
+    if (!deps.wishstar) return { status: wishstarStatusWhenMissing(deps), days: [] };
+    if (!deps.wishstar.hasOwnerToken()) {
+      return { status: 'not_configured', error: 'WISHSTAR_OWNER_TOKEN_NOT_CONFIGURED', days: [] };
+    }
+    const r = await deps.wishstar.starsCalendarMonth(month, timeoutSignal(deps));
+    if (r.status < 200 || r.status >= 300) {
+      return { status: 'unavailable', error: String(r.body.error_code ?? `WISHSTAR_${r.status}`), days: [] };
+    }
+    const rawDays = Array.isArray(r.body.days)
+      ? r.body.days as Array<{ date: string; total?: number; hidden_written_count?: number; unverified_total?: number }>
+      : [];
+    return {
+      status: 'ready',
+      days: rawDays.map((row) => ({
+        date: row.date,
+        count: Number(row.total ?? 0),
+        hidden_written: Number(row.hidden_written_count ?? 0),
+        unverified: Number(row.unverified_total ?? 0),
+      })),
+    };
+  },
+  async fetchDay(deps, date, opts) {
+    const base: CalendarDaySourceResult = {
+      date, source: 'stars', origin_group: opts.originGroup,
+      status: 'ready', items: [], next_cursor: null, has_more: false,
+    };
+    if (!deps.wishstar) { base.status = wishstarStatusWhenMissing(deps); return base; }
+    if (!deps.wishstar.hasOwnerToken()) {
+      base.status = 'not_configured';
+      base.error = 'WISHSTAR_OWNER_TOKEN_NOT_CONFIGURED';
+      return base;
+    }
+    const r = await deps.wishstar.starsCalendarDay(
+      date,
+      { cursor: opts.cursor ?? undefined, limit: opts.limit, originGroup: opts.originGroup },
+      timeoutSignal(deps),
+    );
+    if (r.status < 200 || r.status >= 300) {
+      base.status = 'unavailable';
+      base.error = String(r.body.error_code ?? `WISHSTAR_${r.status}`);
+      return base;
+    }
+    const rows = Array.isArray(r.body.items) ? r.body.items as Array<Record<string, unknown>> : [];
+    base.items = rows.map((row) => {
+      const id = String(row.star_id ?? '');
+      const targetKind = String(row.target_kind ?? (row.visibility_kind === 'mine_private' ? 'star_mine' : 'star_shared'));
+      return {
+        source_ref: { service: 'superposition', kind: 'star', id },
+        target: { kind: targetKind, id },
+        title: String(row.preview || (row.visibility_kind === 'mine_private' ? '我的私人星' : '我们的星星')),
+        detail: typeof row.note === 'string' ? row.note : null,
+        visibility_kind: row.visibility_kind,
+        author_id: row.author_id,
+        author_name: row.author_name,
+        opened_by: row.opened_by ?? null,
+        opened_by_name: row.opened_by_name ?? null,
+        written_date: row.written_date ?? null,
+        opened_date: row.opened_date ?? null,
+        matched_events: Array.isArray(row.matched_events) ? row.matched_events : [],
+        event_origins: row.event_origins ?? {},
+        source_label: row.source_label ?? null,
+        mood_type: row.mood_type ?? null,
+      };
+    });
+    base.next_cursor = typeof r.body.next_cursor === 'string' ? r.body.next_cursor : null;
+    base.has_more = Boolean(r.body.has_more ?? base.next_cursor);
+    if (r.body.hidden_written && typeof r.body.hidden_written === 'object') {
+      const hw = r.body.hidden_written as { count?: unknown; display_text?: unknown };
+      base.hidden_written = {
+        count: Number(hw.count ?? 0),
+        display_text: String(hw.display_text ?? '这颗星星当前不可见哦'),
+      };
+    }
+    if (r.body.unverified_hidden_written && typeof r.body.unverified_hidden_written === 'object') {
+      const uhw = r.body.unverified_hidden_written as { count?: unknown; display_text?: unknown };
+      base.unverified_hidden_written = {
+        count: Number(uhw.count ?? 0),
+        display_text: String(uhw.display_text ?? '这颗星星当前不可见哦'),
+      };
+    }
+    base.unverified_count = Number(r.body.unverified_count ?? 0);
+    return base;
+  },
+};
+
+export function createDefaultCalendarRegistry(): CalendarSourceRegistry {
+  return new CalendarSourceRegistry()
+    .register(specialDatesAdapter)
+    .register(memoryAdapter)
+    .register(plansAdapter)
+    .register(starsAdapter);
+}
+
+export const DEFAULT_CALENDAR_REGISTRY = createDefaultCalendarRegistry();
+
+export async function buildCalendarMonth(
+  deps: CalendarDeps,
+  month: string,
+  registry: CalendarSourceRegistry = DEFAULT_CALENDAR_REGISTRY,
+): Promise<CalendarMonthResult | null> {
+  const days = monthDays(month);
+  if (!days) return null;
+
+  const adapters = registry.list();
+  const dayMap = new Map<string, MonthDaySummary>();
+  const daySummaries: MonthDaySummary[] = [];
+  for (const d of days) {
+    const entry: MonthDaySummary = { date: d, counts: {}, unverified: {} };
+    dayMap.set(d, entry);
+    daySummaries.push(entry);
   }
 
-  if (source === 'reminders') {
-    const rows = d.db.prepare("SELECT id, kind, payload_json, next_due_at FROM background_tasks WHERE kind = 'reminder' AND enabled = 1 AND next_due_at >= ? AND next_due_at < ? ORDER BY next_due_at ASC")
-      .all(range.startUtc, range.endUtc) as Array<{ id: string; kind: string; payload_json: string; next_due_at: string }>;
-    base.items = rows.map((r) => ({
-      source_ref: { service: 'estomago', kind: 'reminder_task', id: r.id },
-      title: (() => { try { return String((JSON.parse(r.payload_json) as { text?: string }).text ?? '提醒').slice(0, 60); } catch { return '提醒'; } })(),
-      detail: null,
-      target: { kind: 'reminder_task', id: r.id },
-    }));
-    return base;
+  const sourceStatus: Record<string, SourceStatus> = {};
+  const sourceErrors: Record<string, string> = {};
+  let planGaps: { missing_due_count: number; unlinked_plan_buckets_count: number } | undefined;
+
+  const results = await Promise.all(
+    adapters.map(async (adapter) => {
+      try {
+        return { adapter, res: await adapter.fetchMonth(deps, month) };
+      } catch (err) {
+        return {
+          adapter,
+          res: {
+            status: 'unavailable' as SourceStatus,
+            error: err instanceof Error ? err.message.slice(0, 120) : 'SOURCE_ERROR',
+            days: [],
+          },
+        };
+      }
+    }),
+  );
+
+  for (const { adapter, res } of results) {
+    sourceStatus[adapter.source_key] = res.status;
+    if (res.error) sourceErrors[adapter.source_key] = res.error;
+    if (res.status === 'ready') {
+      for (const patch of res.days) {
+        const slot = dayMap.get(patch.date);
+        if (!slot) continue;
+        if (patch.count > 0) slot.counts[adapter.source_key] = patch.count;
+        if (patch.unverified && patch.unverified > 0) slot.unverified[adapter.source_key] = patch.unverified;
+        if (adapter.source_key === 'memory' && patch.unbound_memories && patch.unbound_memories > 0) {
+          slot.unbound_memories = patch.unbound_memories;
+        }
+        if (adapter.source_key === 'stars' && patch.hidden_written && patch.hidden_written > 0) {
+          slot.hidden_written_stars = patch.hidden_written;
+        }
+      }
+      if (adapter.source_key === 'plans' && res.extra) {
+        planGaps = {
+          missing_due_count: Number(res.extra.missing_due_count ?? 0),
+          unlinked_plan_buckets_count: Number(res.extra.unlinked_plan_buckets_count ?? 0),
+        };
+      }
+    }
   }
 
-  // 外部源——未配置/不可达如实标注（§06.7.4：单源 503 不影响其他源 200）
-  if (source === 'memory' || source === 'plans') {
-    base.status = d.mariposaReady ? 'ready' : (d.config.integrations.mariposa.base_url !== null ? 'unavailable' : 'not_configured');
-    if (base.status !== 'ready') { base.items = []; return base; }
-    // Mariposa 桶/计划的真实 HTTP 合同尚未核实——返回空列表+ready（不伪造条目）；
-    // 合同核实在 WP7 外部合同批落地后补齐
-    base.items = [];
-    base.status = 'unavailable'; // 降级为不可用（合同未核，不冒充有数据）
-    return base;
+  return {
+    month,
+    timezone: 'Asia/Shanghai',
+    order: registry.keys(),
+    sources: registry.metadata(),
+    days: daySummaries,
+    source_status: sourceStatus,
+    source_errors: sourceErrors,
+    ...(sourceErrors.memory ? { memory_error: sourceErrors.memory } : {}),
+    ...(planGaps ? { plan_gaps: planGaps } : {}),
+  };
+}
+
+export async function buildCalendarDaySummary(
+  deps: CalendarDeps,
+  date: string,
+  registry: CalendarSourceRegistry = DEFAULT_CALENDAR_REGISTRY,
+): Promise<CalendarDaySummaryResult | null> {
+  if (!shanghaiDayRange(date)) return null;
+  const adapters = registry.list();
+  const sources: CalendarDaySummaryResult['sources'] = {};
+  const results = await Promise.all(
+    adapters.map(async (adapter) => {
+      try {
+        return {
+          adapter,
+          res: await adapter.fetchDay(deps, date, { cursor: null, limit: 1, originGroup: 'normal' }),
+        };
+      } catch {
+        return {
+          adapter,
+          res: {
+            date, source: adapter.source_key, origin_group: 'normal' as OriginGroup,
+            status: 'unavailable' as SourceStatus, error: 'SOURCE_ERROR',
+            items: [], next_cursor: null, has_more: false,
+          },
+        };
+      }
+    }),
+  );
+  for (const { adapter, res } of results) {
+    const hiddenCount = res.hidden_written?.count ?? 0;
+    const unverifiedCount = res.unverified_count ?? 0;
+    sources[adapter.source_key] = {
+      display_name: adapter.display_name,
+      authority: adapter.authority,
+      status: res.status,
+      has_items: res.items.length > 0 || res.has_more || hiddenCount > 0 || unverifiedCount > 0,
+      ...(hiddenCount > 0 ? { hidden_written_count: hiddenCount } : {}),
+      ...(unverifiedCount > 0 ? { unverified_count: unverifiedCount } : {}),
+      ...(res.error ? { error: res.error } : {}),
+    };
   }
-  if (source === 'stars') {
-    base.status = d.superpositionReady ? 'ready' : (d.config.integrations.superposition.base_url !== null ? 'unavailable' : 'not_configured');
-    if (base.status !== 'ready') return base;
-    // Superposition 合同未核实——同上
-    base.items = [];
-    base.status = 'unavailable';
-    return base;
+  return { date, timezone: 'Asia/Shanghai', order: registry.keys(), sources };
+}
+
+export type DayItemsLookupResult =
+  | { ok: true; data: CalendarDaySourceResult }
+  | { ok: false; httpStatus: number; code: string; message: string };
+
+export async function buildCalendarDayItems(
+  deps: CalendarDeps,
+  date: string,
+  source: string,
+  opts: { cursor?: string | null; limit?: number; originGroup?: OriginGroup } = {},
+  registry: CalendarSourceRegistry = DEFAULT_CALENDAR_REGISTRY,
+): Promise<DayItemsLookupResult> {
+  if (!shanghaiDayRange(date)) {
+    return { ok: false, httpStatus: 400, code: 'bad_date', message: '日期非法' };
   }
-  if (source === 'future_notes' || source === 'creations') {
-    base.status = d.contentReady ? 'ready' : 'not_configured';
-    if (base.status !== 'ready' || !d.contentClient) return base;
-    // content 服务可用——按引用筛选（留言/作品按创建日只做粗查；精确事件日=桶正本）
-    // 首版：日历显示 content 条目的"创建于该日"标记（§06.7.1：朋友圈和相册上传不自动扩张为日历事件）
-    // 真正的事件日/投递日来自 Mariposa 桶/est 任务——content 自身不拥有调度日期
-    base.items = [];
-    return base;
+  if (Object.prototype.hasOwnProperty.call(EXCLUDED_CALENDAR_SOURCES, source)) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      code: 'SOURCE_NOT_IN_CALENDAR',
+      message: EXCLUDED_CALENDAR_SOURCES[source]!,
+    };
   }
-  return null;
+  const adapter = registry.get(source);
+  if (!adapter) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      code: 'bad_source',
+      message: `source 必须是 ${registry.keys().join('|')}`,
+    };
+  }
+  const data = await adapter.fetchDay(deps, date, {
+    cursor: opts.cursor ?? null,
+    limit: opts.limit ?? 50,
+    originGroup: opts.originGroup ?? 'normal',
+  });
+  return { ok: true, data };
 }

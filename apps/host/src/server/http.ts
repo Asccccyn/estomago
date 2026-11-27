@@ -31,7 +31,6 @@ import type { SystemAlertService } from '../observability/system-alerts.ts';
 import type { MediaService, IngestPurpose } from '../media/assets.ts';
 import { MediaError } from '../media/assets.ts';
 import { POLICY_CONSTANTS } from '../config/policy-constants.ts';
-import { buildCalendarMonth, buildCalendarDayItems, shanghaiDayRange, type CalendarSource } from './calendar-routes.ts';
 import { fetchOrModelMeta, effortsForModel } from '../runtime/runtime-settings.ts';
 import { orModelIdIssue } from '../config/schema.ts';
 import type { AuthService } from '../auth/tokens.ts';
@@ -50,6 +49,7 @@ import { ZASHIDELE_MOMENTS_PATH, type ZashideleMoments } from '../integrations/z
 export type RequestDeps = {
   sourceBinding?: import('../modules/sourcebinding/service.ts').SourceBindingService;
   calendarMariposa?: import('../integrations/mariposa/client.ts').MariposaClient;
+  calendarWishstar?: import('../integrations/wishstar/client.ts').WishstarClient | null;
   config: Config;
   paths: EstomagoPaths;
   db: Db;
@@ -288,8 +288,8 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     }
 
 
-    // —— 日历读聚合组——P07.2 迁 server/routes/calendar.ts（逐字）。
-    if (route === 'POST /api/v1/calendar/memory/recalculate' || route === 'GET /api/v1/calendar/month' || route === 'GET /api/v1/calendar/day' || route === 'GET /api/v1/calendar/day/items') {
+    // —— 日历统一映射组（§3.1）：全部 /api/v1/calendar/* 路由交由 server/routes/calendar.ts。
+    if (url.pathname.startsWith('/api/v1/calendar/')) {
       return await handleCalendarRoutes(req, res, d, route, url);
     }
 

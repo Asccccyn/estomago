@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "a40245e07593605d9a69afd7bebad92ed4737e78",
+  "baselineCommit": "3519527768fffb06bbf882886de544d4b01469f6",
   "order": [
     "memory_hold",
     "memory_recall",
@@ -65,7 +65,7 @@
     "tool_invoke"
   ],
   "definitionIds": {
-    "memory_hold": "td_1eeb52372cbd0fe36ee6e10e",
+    "memory_hold": "td_52b972d898b03c460e77c348",
     "memory_recall": "td_ea6f9c6f554625fd46dcd5fc",
     "memory_recall_next": "td_c159234fa8bf8cd32fcd9ad7",
     "memory_read_full": "td_5aa135ad50bcff5c497c94bf",
@@ -74,7 +74,7 @@
     "memory_i_read": "td_e03196020265b1f6be48af6d",
     "plans_read": "td_9158f2ea64e5ae39de023c22",
     "memory_i_write": "td_242b43d13ca426645b9d1d74",
-    "plans_write": "td_589e558bdadaadae2bfb718a",
+    "plans_write": "td_cf14745c4e99afbbb1cf88a5",
     "memory_open": "td_6f65eb0c5f16a403a5007c39",
     "memory_correct": "td_8d6c957775e66318f1b27de4",
     "deletion_review": "td_1a184b61b7e8219ea84dc25d",
@@ -123,7 +123,7 @@
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
     "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78"
   },
-  "toolsSha256": "e1bf7dcb8a6bde45aaf5d736321e1f3af4fbcbe0d2376e25937f553c0c5f16e3",
+  "toolsSha256": "ca6a3d09326734959713692e5c0a80cc8550ff2d5ad907ca8537409d35da555a",
   "tools": [
     {
       "type": "function",
@@ -171,6 +171,11 @@
                 "minLength": 1
               },
               "description": "关联已有计划时填写真实 plan_id。记录新计划时选 plan 分类并省略此字段，由服务端在保存记忆的同一事务创建并关联计划，需要 plan.create 权限。"
+            },
+            "plan_due_at": {
+              "type": "string",
+              "minLength": 1,
+              "description": "自动新建计划的明确 DDL（YYYY-MM-DD 或带时区 ISO 日期时间）；仅当 categories 含 plan 且未绑定已有 plan_ids 时必填"
             },
             "creation_mode": {
               "type": "string",
@@ -801,7 +806,7 @@
       "type": "function",
       "function": {
         "name": "plans_write",
-        "description": "维护计划：create（新建，title 必填）、update（修改字段——必须带 plan_id + expected_version 乐观锁）、complete（标记完成）、cancel（放弃）。状态机 planned/active/waiting/blocked/done/cancelled；不物理删除。",
+        "description": "维护计划：create（新建，title 和 due_at 必填；due_at 支持 YYYY-MM-DD 全天日期或带时区 ISO 时刻）、update（修改字段——必须带 plan_id + expected_version 乐观锁，不可清空 DDL）、complete（标记完成）、cancel（放弃）。状态机 planned/active/waiting/blocked/done/cancelled；不物理删除。",
         "parameters": {
           "type": "object",
           "properties": {
@@ -843,7 +848,7 @@
             },
             "due_at": {
               "type": "string",
-              "description": "可选：截止时间"
+              "description": "create 必填 / update 可选：明确截止日期 DDL（YYYY-MM-DD 或带时区 ISO 日期时间）"
             },
             "plan_id": {
               "type": "string",

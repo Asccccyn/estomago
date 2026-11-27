@@ -7,6 +7,7 @@ import { sha256Hex } from '../../util/id.ts';
 import { validateAbsoluteIso } from '../../util/time.ts';
 import { coveredRangesForMariposa } from '../../memory-surfacing/window-coverage.ts';
 import type { CoverageRange } from '../../capabilities/contracts.ts';
+import { ORIGIN_TRIGGER_HEADER, type OriginTrigger } from '../../runtime/origin-trigger.ts';
 
 export type MariposaCallResult =
   | { ok: true; result: Record<string, unknown> }
@@ -14,10 +15,12 @@ export type MariposaCallResult =
   // 随码透传——上层薄转译要用，不再只读 code 丢详情
   | { ok: false; code: string; httpStatus: number; detail?: Record<string, unknown> };
 
+export type MariposaTransportMeta = { originTrigger?: OriginTrigger };
+
 // G2-F07（裁定 2026-11-03）：可选信封扩展——与 arguments 平级的顶层
 // 字段（如 idempotency_key），由 M 端 HTTP 入口读取驱动通用传输幂等
 // （claim/终态重放/崩溃恢复；见 mariposa app.py 的 idempotency_key）。
-export type MariposaTransport = (capability: string, payload: Record<string, unknown>, signal?: AbortSignal, envelope?: Record<string, unknown>) => Promise<MariposaCallResult>;
+export type MariposaTransport = (capability: string, payload: Record<string, unknown>, signal?: AbortSignal, envelope?: Record<string, unknown>, meta?: MariposaTransportMeta) => Promise<MariposaCallResult>;
 
 export type BootstrapSection = 'memory_days' | 'plans' | 'plan_content' | 'i' | 'memory_item';
 /** Text offsets are Unicode code points, not JavaScript UTF-16 indices. */
@@ -126,11 +129,14 @@ function defaultTransport(baseUrl: string, credentialEnv: string | null): Maripo
   //  /api/capability/X（无 v1 前缀）、请求 {arguments:{...}} 信封、成功响应
   //  {ok,data} 取 data、错误读 error.code。离线 fake transport 不经过此处；
   //  端到端仍待真实凭据与联调授权。
-  return async (capability, payload, signal, envelope) => {
+  return async (capability, payload, signal, envelope, meta) => {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (credentialEnv) {
       const v = process.env[credentialEnv];
       if (typeof v === 'string' && v.length > 0) headers.authorization = `Bearer ${v}`;
+    }
+    if (meta?.originTrigger) {
+      headers[ORIGIN_TRIGGER_HEADER] = meta.originTrigger;
     }
     // R10（复审 2026-10-07）：取消信号传递到 socket——准备阶段可取消，
     // bootstrap 有受控截止时间
@@ -234,10 +240,19 @@ export class MariposaClient {
   withSignal(signal?: AbortSignal): MariposaClient {
     if (!signal) return this;
     const base = this.transport;
-    const bound: MariposaTransport = async (cap, payload, _ignored, envelope) => {
+    const bound: MariposaTransport = async (cap, payload, _ignored, envelope, meta) => {
       signal.throwIfAborted();
-      return base(cap, payload, signal, envelope);
+      return base(cap, payload, signal, envelope, meta);
     };
+    return new MariposaClient({ transport: bound });
+  }
+
+  /** 2026-11-27 日历裁定 §11.4：将宿主可信触发来源通过内部请求头透传给 M（不进模型参数）。 */
+  withOriginTrigger(originTrigger?: OriginTrigger): MariposaClient {
+    if (!originTrigger) return this;
+    const base = this.transport;
+    const bound: MariposaTransport = async (cap, payload, signal, envelope, meta) =>
+      base(cap, payload, signal, envelope, { ...meta, originTrigger: meta?.originTrigger ?? originTrigger });
     return new MariposaClient({ transport: bound });
   }
 
@@ -556,8 +571,47 @@ export class MariposaClient {
       expected_binding_ids:existing, event_source_ranges:ranges, operation_id:operationId});
   }
 
-  async memoryCalendar(period: string, after?: string, limit?: number) {
-    return this.transport('memory.calendar', {period, ...(after ? {after} : {}), ...(limit ? {limit} : {})});
+  async memoryCalendar(period: string, after?: string, limit?: number, originGroup?: 'normal' | 'unverified') {
+    return this.transport('memory.calendar', {
+      period,
+      ...(after ? { after } : {}),
+      ...(limit ? { limit } : {}),
+      ...(originGroup ? { origin_group: originGroup } : {}),
+    });
+  }
+
+  async memoryBucketRead(args: { memoryId: string; cursor?: string; section?: 'memory' | 'relations' | 'source'; pageBytes?: number }): Promise<MariposaCallResult> {
+    return this.transport('memory.bucket.read', {
+      memory_id: args.memoryId,
+      ...(args.cursor ? { cursor: args.cursor } : {}),
+      ...(args.section ? { section: args.section } : {}),
+      ...(args.pageBytes ? { page_bytes: args.pageBytes } : {}),
+    });
+  }
+
+  async planCalendar(period: string, after?: string, limit?: number, originGroup?: 'normal' | 'unverified'): Promise<MariposaCallResult> {
+    return this.transport('plan.calendar', {
+      period,
+      ...(after ? { after } : {}),
+      ...(limit ? { limit } : {}),
+      ...(originGroup ? { origin_group: originGroup } : {}),
+    });
+  }
+
+  async planUnlinkedBuckets(limit?: number): Promise<MariposaCallResult> {
+    return this.transport('plan.unlinked_buckets', { ...(limit ? { limit } : {}) });
+  }
+
+  async diaryList(args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; limit?: number; cursor?: { memory_date: string | null; memory_id: string } } = {}): Promise<MariposaCallResult> {
+    return this.transport('memory.diary.list', {
+      ...(args.author ? { author: args.author } : {}),
+      ...(args.limit ? { limit: args.limit } : {}),
+      ...(args.cursor ? { cursor: args.cursor } : {}),
+    });
+  }
+
+  async diaryGet(memoryId: string): Promise<MariposaCallResult> {
+    return this.transport('memory.diary.get', { memory_id: memoryId });
   }
 
   // 包4（2026-11-18）：sourceBindingBind / sourceBindingCorrect 随模型面手工绑定退役移除——

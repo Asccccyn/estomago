@@ -594,6 +594,7 @@ export class Host {
       settings,
       sourceBinding,
       calendarMariposa: modelMariposaClient,
+      calendarWishstar: wishstar,
       alerts,
       media,
       bgSettings,

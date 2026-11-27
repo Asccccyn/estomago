@@ -3,6 +3,7 @@
 import type { HeartbeatReceipt, ToolExecContext, ToolExecResult } from '../../capabilities/contracts.ts';
 import { starReplyOperationId, starWriteOperationId } from './operation-ids.ts';
 import type { HeartbeatSource } from '../../../../../packages/contracts/src/heartbeat.ts';
+import { originTriggerFromContext, type OriginTrigger } from '../../runtime/origin-trigger.ts';
 
 export const WISHSTAR_READ_ACTIONS = {
   hidden:'wishstar_hidden_stars', dates:'wishstar_special_dates',
@@ -51,11 +52,11 @@ function starWriteReceipt(name: string, args: Record<string, unknown>, body: Rec
 }
 
 export class WishstarService {
-  private readonly wishstar: { forward(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>, idempotencyKey?: string, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> } | null;
+  private readonly wishstar: { forward(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>, idempotencyKey?: string, signal?: AbortSignal, originTrigger?: OriginTrigger): Promise<{ status: number; body: Record<string, unknown> }> } | null;
 
   private readonly replyTarget?: (ref: string, ctx: ToolExecContext) => Promise<HeartbeatSource | null>;
 
-  constructor(deps: { wishstar: { forward(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>, idempotencyKey?: string, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> } | null;
+  constructor(deps: { wishstar: { forward(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>, idempotencyKey?: string, signal?: AbortSignal, originTrigger?: OriginTrigger): Promise<{ status: number; body: Record<string, unknown> }> } | null;
     replyTarget?: (ref: string, ctx: ToolExecContext) => Promise<HeartbeatSource | null> }) {
     this.wishstar = deps.wishstar;
     this.replyTarget = deps.replyTarget;
@@ -106,7 +107,8 @@ export class WishstarService {
     const opKey = isStarCreate
       ? starWriteOperationId(args.idempotency_key)
       : `ws:${ctx.turnId ?? 'noturn'}:${ctx.requestId}:ro`;
-    const r = await this.wishstar.forward(call.method, call.path, call.body, call.write ? opKey : undefined, ctx.signal);
+    const trigger = call.write ? originTriggerFromContext(ctx) : undefined;
+    const r = await this.wishstar.forward(call.method, call.path, call.body, call.write ? opKey : undefined, ctx.signal, trigger);
     if (call.write && r.body.error_code === 'WISHSTAR_CANCELLED') return { ok: false, output: { error_code: 'CANCELLED' } };
     if (call.write && (r.status === 0 || r.status >= 500) && r.body.error_code !== 'WISHSTAR_NOT_CONFIGURED' && r.body.error_code !== 'WISHSTAR_CANCELLED') {
       const detail = isStarCreate
