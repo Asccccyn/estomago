@@ -20,7 +20,7 @@ import { chatRows, replyContent } from './chat-rows'
 import type { ChatMessage as Msg, WorkItem, ActivityItem, EstomagoClient } from './chat-client'
 import {
   Phone, AudioLines, MoreHorizontal, ChevronDown, ChevronLeft, Check, Heart, ListChecks, Copy, Pencil,
-  Plus, Image, Camera, FileText, Archive, Mic, ArrowUp, Wrench, Sparkle, Play, Pause, LayoutGrid, Footprints, RotateCcw, X, AlarmClock, Square, Star,
+  Plus, Image, Camera, FileText, Archive, Mic, ArrowUp, Wrench, Sparkle, Play, Pause, LayoutGrid, Footprints, RotateCcw, X, AlarmClock, Square, Star, Download,
 } from 'lucide-react'
 
 function DotSpinner() {
@@ -352,7 +352,64 @@ function Sheet({ kind, onClose, workbench, activity, note }: { kind: 'bench' | '
   )
 }
 
+/** 微信式图片查看器（2026-11-27 裁定）：点开大图、工具条保存、移动端长按原图也可存。
+ *  保存走同源 fetch→blob→download（资产路由 Cookie 鉴权，同源可用），文件名带说话人前缀。 */
+function ImageViewer({ src, alt, fromAssistant, onClose }: { src: string; alt: string; fromAssistant: boolean; onClose: () => void }) {
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+  const save = async () => {
+    if (saveState === 'saving') return
+    setSaveState('saving')
+    try {
+      const res = await fetch(src)
+      if (!res.ok) throw new Error(String(res.status))
+      const blob = await res.blob()
+      const ext = (blob.type.split('/')[1] ?? 'png').replace(/[^a-z0-9]/gi, '') || 'png'
+      const now = new Date()
+      const pad = (n: number) => String(n).padStart(2, '0')
+      const name = `${fromAssistant ? 'char的画' : 'estomago'}-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.${ext}`
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 30_000)
+      setSaveState('saved')
+    } catch {
+      // 下载失败兜底：新开原图页，移动端长按仍可保存
+      setSaveState('error')
+      window.open(src, '_blank', 'noopener')
+    }
+  }
+  return (
+    <div role="dialog" aria-label="图片查看" className="fixed inset-0 z-50 flex flex-col bg-black/92" onClick={onClose}>
+      <div className="flex items-center justify-between px-3 py-2 text-white" onClick={e => e.stopPropagation()}>
+        <span className="truncate pl-1 text-[13px] text-white/70">{saveState === 'saving' ? '正在保存…' : saveState === 'saved' ? '已保存' : saveState === 'error' ? '浏览器拦截了下载，已打开原图，长按可保存' : ''}</span>
+        <div className="flex items-center">
+          <button type="button" onClick={() => void save()} aria-label="保存到本地" className="rounded-md p-2 text-white/85 transition hover:bg-white/10 hover:text-white">
+            <Download size={18} />
+          </button>
+          <button type="button" onClick={onClose} aria-label="关闭" className="rounded-md p-2 text-white/85 transition hover:bg-white/10 hover:text-white">
+            <X size={18} />
+          </button>
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 items-center justify-center px-3 pb-3">
+        <img src={src} alt={alt} className="max-h-full max-w-full select-none object-contain" onClick={e => e.stopPropagation()} />
+      </div>
+      <p className="pb-3 text-center text-[12px] text-white/45">长按图片也可以保存 · 点空白处关闭</p>
+    </div>
+  )
+}
+
 function Media({ m, ai, showText = true, onFavorite }: { m: Msg; ai?: boolean; showText?: boolean; onFavorite?: (assetId: string) => void }) {
+  const [zoom, setZoom] = useState(false)
   if (m.media && m.media.length > 1) return <div className="flex flex-col gap-1.5">{m.media.map((item, i) => <Media key={item.src} ai={ai} showText={showText} onFavorite={onFavorite} m={{...m, media: [item], kind: item.kind, src: item.src, text: i === 0 ? m.text : item.text || ''}} />)}</div>
   const imageAssetId = m.media?.[0]?.assetId
   const voiceAssetId = m.src?.startsWith('/api/v1/assets/') ? decodeURIComponent(m.src.split('/')[4] ?? '') : ''
@@ -368,7 +425,10 @@ function Media({ m, ai, showText = true, onFavorite }: { m: Msg; ai?: boolean; s
   )
   return (
     <div className={`flex max-w-full flex-col gap-1.5 ${ai ? 'items-start' : 'items-end'}`}>
-      <img src={m.src} alt={m.text || '图片'} className="max-h-64 w-full max-w-60 rounded-2xl object-cover ring-1 ring-black/5" />
+      <button type="button" onClick={() => setZoom(true)} aria-label="查看大图" title="点开查看大图" className="max-w-60 cursor-zoom-in rounded-2xl transition hover:brightness-[.97]">
+        <img src={m.src} alt={m.text || '图片'} className="max-h-64 w-full max-w-60 rounded-2xl object-cover ring-1 ring-black/5" />
+      </button>
+      {zoom && <ImageViewer src={m.src!} alt={m.text || '图片'} fromAssistant={Boolean(ai)} onClose={() => setZoom(false)} />}
       {onFavorite && imageAssetId && <IconBtn title="收藏到我们的相册" onClick={() => onFavorite(imageAssetId)}><Star size={15} /></IconBtn>}
       {showText && m.text && <p className={`text-[15px] leading-[1.6] text-[#1f1e1d] ${ai ? 'font-claude' : ''}`}>{m.text}</p>}
     </div>
