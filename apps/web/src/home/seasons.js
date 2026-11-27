@@ -8,7 +8,7 @@
   const veil = document.getElementById('season-veil');
   const canvas = document.getElementById('atmosphere');
   const ctx = canvas.getContext('2d');
-  const desktopQuery = matchMedia('(min-width: 900px)');
+  const desktopQuery = matchMedia('(min-width: 900px) and (min-height: 520px) and (min-aspect-ratio: 6/5)');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const pageParams = new URLSearchParams(location.search);
   if (pageParams.get('preview') === 'phone') viewport.classList.add('editor-phone');
@@ -35,11 +35,11 @@
     raccoon: [.735, .738, .751, .754, .738, .746],
   };
   const POSE_SHEETS = {
-    prone: { image: '/home/assets/seasons/characters.png', columns: 4, column: 0 },
-    sit: { image: '/home/assets/seasons/characters.png', columns: 4, column: 1 },
-    awake: { image: '/home/assets/seasons/season-poses.png', columns: 2, column: 0 },
-    peek: { image: '/home/assets/seasons/autumn-peek.png', columns: 1, column: 0 },
-    walk: { image: '/home/assets/seasons/walk-cycle.png', columns: 6 },
+    prone: { image: '/home/assets/seasons/v1/characters.webp', columns: 4, column: 0 },
+    sit: { image: '/home/assets/seasons/v1/characters.webp', columns: 4, column: 1 },
+    awake: { image: '/home/assets/seasons/v1/season-poses.webp', columns: 2, column: 0 },
+    peek: { image: '/home/assets/seasons/v1/autumn-peek.webp', columns: 1, column: 0 },
+    walk: { image: '/home/assets/seasons/v1/walk-cycle.webp', columns: 6 },
   };
   const AUTUMN_PATH = [
     { x: .08, y: .465, offset: .30, scale: .27 },
@@ -91,6 +91,54 @@
   let elapsed = 0;
   const scenes = [];
   const pairs = [];
+  const catNav = document.getElementById('cat-nav');
+  const catEntries = [
+    [['chat', 'chat', '聊天'], ['calendar', 'calendar', '日历'], ['operation', 'heartbeat', '心跳保温']],
+    [['universe', 'moments', '朋友圈'], ['constellation', 'album', '相册'], ['antinomy', 'reading', '共读']],
+    [['wishing', 'wishes', '许愿星'], ['daily', 'diary', '日记'], ['oido', 'radio', '电台']],
+    [['cinema', 'cinema', '观影'], ['else', 'else', '其他'], ['engine', 'admin', '后台']],
+  ];
+
+  function bindAction(button, season, detail) {
+    button.dataset.action = detail.action;
+    button.dataset.target = detail.target;
+    button.setAttribute('aria-label', detail.label);
+    button.addEventListener('click', () => {
+      if (adjusting) return;
+      const payload = { action: detail.action, season: seasonNames[season], target: detail.target };
+      if (detail.subject) payload.subject = detail.subject;
+      document.dispatchEvent(new CustomEvent('home:action', { detail: payload, bubbles: true, cancelable: true }));
+    });
+  }
+
+  function addCatGroup(season) {
+    const group = document.createElement('div');
+    group.className = 'cat-nav-season';
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', seasonLabels[season]);
+    for (const [name, action, label] of catEntries[season]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cat-nav-button';
+      bindAction(button, season, { action, target: name, label });
+      const picture = document.createElement('picture');
+      const still = document.createElement('source');
+      still.media = '(prefers-reduced-motion: reduce)';
+      const asset = '/home/assets/cat-nav/v1/' + name;
+      still.srcset = asset + '.webp';
+      const image = document.createElement('img');
+      image.width = 200;
+      image.height = 158;
+      image.alt = '';
+      image.loading = 'lazy';
+      image.draggable = false;
+      picture.append(still, image);
+      image.src = asset + '.svg';
+      button.append(picture);
+      group.append(button);
+    }
+    catNav.append(group);
+  }
 
   function poseStyle(kind, pose, frame = 0) {
     const sheet = POSE_SHEETS[pose];
@@ -123,24 +171,18 @@
   for (let season = 0; season < 4; season++) {
     const scene = document.createElement('section');
     scene.className = 'season-scene';
+    scene.hidden = !adjusting && !isDesktop() && season !== current;
     scene.dataset.season = seasonNames[season];
     scene.setAttribute('aria-label', seasonLabels[season]);
     scene.style.left = `${season * 25}%`;
+    addCatGroup(season);
     for (const detail of actions[season]) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = detail.guide ? 'scene-hotspot guide-hotspot' : detail.point ? 'scene-hotspot point-hotspot' : 'scene-hotspot';
       if (detail.guide) button.dataset.guide = detail.guide;
-      button.dataset.action = detail.action;
-      button.dataset.target = detail.target;
-      button.setAttribute('aria-label', detail.label);
+      bindAction(button, season, detail);
       Object.assign(button.style, { left: `${detail.x * 100}%`, top: `${detail.y * 100}%`, width: (detail.guide || detail.point) ? '44px' : `${detail.w * 100}%`, height: (detail.guide || detail.point) ? '44px' : `${detail.h * 100}%` });
-      button.addEventListener('click', () => {
-        if (busy || adjusting) return;
-        const payload = { action: detail.action, season: seasonNames[season], target: detail.target };
-        if (detail.subject) payload.subject = detail.subject;
-        document.dispatchEvent(new CustomEvent('home:action', { detail: payload, bubbles: true, cancelable: true }));
-      });
       scene.append(button);
     }
     const pair = document.createElement('button');
@@ -163,7 +205,13 @@
     return `translate3d(${cameraX(season)}px, ${cameraY}px, 0)`;
   }
   function updateAccessibleScenes() {
-    for (let i = 0; i < 4; i++) scenes[i].inert = busy || (!isDesktop() && i !== current);
+    for (let i = 0; i < scenes.length; i++) {
+      const hidden = !isDesktop() && i !== current;
+      scenes[i].inert = busy || hidden;
+      scenes[i].hidden = hidden && !adjusting && i !== destination;
+      catNav.children[i].hidden = !isDesktop() && i !== (destination ?? current);
+    }
+    catNav.inert = adjusting;
     viewport.dataset.season = seasonNames[current];
     viewport.dataset.busy = String(busy);
   }
@@ -207,6 +255,13 @@
       pairs[current].hidden = false;
       world.style.transform = cameraTransform(current);
     }
+    // Match the three buttons to each visible slice of the cover-cropped panorama.
+    const worldLeft = cameraX(current);
+    Array.from(catNav.children).forEach((group, i) => {
+      const left = worldLeft + i * panelWidth;
+      const visibleWidth = Math.min(viewport.clientWidth, left + panelWidth) - Math.max(0, left);
+      group.style.flexGrow = isDesktop() ? String(Math.max(0, visibleWidth)) : '1';
+    });
     const density = Math.min(devicePixelRatio || 1, 1.5);
     canvas.width = Math.round(width * density);
     canvas.height = Math.round(height * density);
@@ -266,7 +321,7 @@
       const shift = FOOT_ANCHOR - (.75 + (ROLLING_FEET[kind][frame] - .75) * .93);
       return {
         offset: index / 6,
-        backgroundImage: "url('/home/assets/seasons/rolling.png')",
+        backgroundImage: "url('/home/assets/seasons/v1/rolling.webp')",
         backgroundSize: '600% 200%',
         backgroundPosition: `${frame * 20}% ${kind === 'raccoon' ? '100%' : '0%'}`,
         transform: `translateY(${shift * 100}%) scale(.93)`,

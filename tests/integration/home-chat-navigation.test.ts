@@ -45,6 +45,7 @@ test('登录后四季主页直接加载全屏画布，聊天与许愿星页面�
   assert.match(html, /\/home\/seasons\.js/);
   assert.match(html, /\/home\/home-navigation\.js/);
   assert.doesNotMatch(html, /<iframe\b/);
+  assert.match(html, /<nav id="cat-nav"/);
   assert.match(html, /href="\/home\/heartbeat"/);
   const chat = await fetch(base + '/chat', { headers: { Cookie: cookie } });
   assert.equal(chat.status, 200, '/chat');
@@ -91,6 +92,13 @@ test('所有主页入口通过真实导航脚本跳转，宿主仍可提前接�
     { action: 'album', season: 'summer', target: 'fireflies' },
     { action: 'voice', season: 'winter', target: 'snow-window' },
     { action: 'upstairs', season: 'winter' },
+    { action: 'heartbeat', season: 'spring' },
+    { action: 'reading', season: 'summer' },
+    { action: 'diary', season: 'autumn' },
+    { action: 'radio', season: 'autumn' },
+    { action: 'cinema', season: 'winter' },
+    { action: 'else', season: 'winter' },
+    { action: 'admin', season: 'winter' },
   ];
   const received: unknown[] = [];
   document.addEventListener('home:action', event => received.push((event as CustomEvent).detail));
@@ -108,6 +116,13 @@ test('所有主页入口通过真实导航脚本跳转，宿主仍可提前接�
     '/home/album',
     '/home/feature.html?feature=voice',
     '/home/feature.html?feature=upstairs',
+    '/home/heartbeat',
+    '/home/feature.html?feature=reading&season=summer',
+    '/home/feature.html?feature=calendar&tab=diary&season=autumn',
+    '/home/feature.html?feature=radio',
+    '/home/feature.html?feature=cinema',
+    '/home/feature.html?feature=else',
+    '/home/feature.html?feature=admin',
   ];
   assert.deepEqual(routes, expectedRoutes);
 

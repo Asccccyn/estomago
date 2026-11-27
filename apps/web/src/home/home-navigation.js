@@ -1,5 +1,5 @@
 (() => {
-  const previews = ['calendar', 'reading', 'anniversaries', 'voice', 'upstairs'];
+  const previews = ['calendar', 'reading', 'anniversaries', 'voice', 'upstairs', 'radio', 'cinema', 'else', 'admin'];
   document.addEventListener('home:action', event => {
     if (event.defaultPrevented) return;
     const { action, season } = event.detail ?? {};
@@ -8,9 +8,11 @@
     else if (action === 'wishes') route = '/wishstar';
     else if (action === 'album') route = '/home/album';
     else if (action === 'moments') route = '/home/moments';
+    else if (action === 'heartbeat') route = '/home/heartbeat';
+    else if (action === 'diary') route = '/home/feature.html?feature=calendar&tab=diary&season=autumn';
     else if (previews.includes(action)) {
       route = `/home/feature.html?feature=${action}`;
-      if (action === 'calendar' && season === 'summer') route += '&season=summer';
+      if ((action === 'calendar' || action === 'reading') && season === 'summer') route += '&season=summer';
     }
     if (route) {
       event.preventDefault();
