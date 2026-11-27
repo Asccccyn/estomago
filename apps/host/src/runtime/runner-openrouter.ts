@@ -55,6 +55,9 @@ export function orSessionId(conversationId: string, model: string, profileRef: s
   return `es-${sha256Hex(`estomago:or:session:${conversationId}:${model}:${profileRef ?? 'default'}`).slice(0, 40)}`;
 }
 
+// 她 2026-11-27 裁定（永久）：OR 的 API key 用处仅限于和她聊天——本文件是它在宿主内的
+// 唯一读取点，服务的也只应是会话模型车道（chat 轮、心跳保温、预约/主动说话）。
+// 任何其他用途（判断/嵌入/图像/绑定/同步等）一律自配钥匙，永远不得复用 OR key。
 export function openRouterSelection(config: Config, transport?: OrTransport): RunnerSelection {
   const reasons: string[] = [];
   const or = config.openrouter;

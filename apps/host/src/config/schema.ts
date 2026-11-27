@@ -377,6 +377,8 @@ export const CONFIG_DEFAULTS: Config = {
   openrouter: {
     base_url: 'https://openrouter.ai/api/v1',
     model: null,
+    // 她 2026-11-27 裁定（永久）：OR key 仅用于和她聊天（chat/心跳/主动说话）；
+    // 判断/嵌入/图像/绑定等一切其他用途自配钥匙，永远不得复用。
     api_key_env: 'OPENROUTER_API_KEY',
     max_output_tokens: 8192,
     provider_only: ['anthropic'], // 规范默认（§6.2）；非 anthropic 族可配置，型号门随上游族放宽
