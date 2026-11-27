@@ -230,6 +230,8 @@ const specialDatesAdapter: CalendarSourceAdapter = {
       date, source: 'special_dates', origin_group: opts.originGroup,
       status: 'ready', items: [], next_cursor: null, has_more: false,
     };
+    // 特殊日期规则恒为已确认正常来源，unverified 分组严格返回空集（P1-7）
+    if (opts.originGroup === 'unverified') return base;
     if (!deps.wishstar) { base.status = wishstarStatusWhenMissing(deps); return base; }
     if (!deps.wishstar.hasDateReaderToken()) { base.status = 'not_configured'; base.error = 'WISHSTAR_READONLY_TOKEN_MISSING'; return base; }
     const r = await deps.wishstar.specialDatesDay(date, timeoutSignal(deps));
@@ -240,7 +242,13 @@ const specialDatesAdapter: CalendarSourceAdapter = {
     }
     const webBase = deps.wishstar.webBaseUrl();
     const rawItems = Array.isArray(r.body.items) ? r.body.items as Array<Record<string, unknown>> : [];
-    base.items = rawItems.map((row) => {
+    const sorted = [...rawItems].sort((a, b) => String(a.id ?? '').localeCompare(String(b.id ?? '')));
+    const after = opts.cursor ?? null;
+    const filtered = after ? sorted.filter((row) => String(row.id ?? '') > after) : sorted;
+    const limit = Math.max(1, Math.min(opts.limit || 50, 200));
+    const page = filtered.slice(0, limit);
+    const hasMore = filtered.length > limit;
+    base.items = page.map((row) => {
       const id = String(row.id ?? '');
       return {
         source_ref: { service: 'superposition', kind: 'special_date', id },
@@ -257,6 +265,8 @@ const specialDatesAdapter: CalendarSourceAdapter = {
         can_start_today: Boolean(row.can_start_today),
       };
     });
+    base.has_more = hasMore;
+    base.next_cursor = hasMore && page.length > 0 ? String(page[page.length - 1]!.id ?? '') : null;
     return base;
   },
 };
@@ -312,16 +322,18 @@ const memoryAdapter: CalendarSourceAdapter = {
         return base;
       }
       const rows = Array.isArray(r.result.items)
-        ? r.result.items as Array<{ memory_id: string; title: string | null; source_count: number; origin_trigger?: string }>
+        ? r.result.items as Array<{ memory_id: string; title: string | null; source_count: number; event_source_status?: string; origin_trigger?: string }>
         : [];
       base.items = rows.map((row) => {
         const job = deps.sourceBinding?.job(row.memory_id);
+        const sourceCount = Number(row.source_count ?? 0);
         return {
           source_ref: { service: 'mariposa', kind: 'memory', id: row.memory_id },
           target: { kind: 'bucket_detail', id: row.memory_id },
           title: row.title || row.memory_id,
           detail: null,
-          source_count: Number(row.source_count ?? 0),
+          source_count: sourceCount,
+          event_source_status: row.event_source_status ?? (sourceCount > 0 ? 'bound' : 'unbound'),
           origin_trigger: row.origin_trigger ?? 'unknown',
           status: job?.status ?? null,
           reason: job?.detail ?? null,
@@ -500,6 +512,7 @@ const starsAdapter: CalendarSourceAdapter = {
         opened_date: row.opened_date ?? null,
         matched_events: Array.isArray(row.matched_events) ? row.matched_events : [],
         event_origins: row.event_origins ?? {},
+        occurrences: Array.isArray(row.occurrences) ? row.occurrences : [],
         source_label: row.source_label ?? null,
         mood_type: row.mood_type ?? null,
       };

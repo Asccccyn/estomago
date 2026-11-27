@@ -255,6 +255,12 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
     body: JSON.stringify({ name: '联合验收日', month: 11, day: 20, year: 2026, type: 'custom' }),
   });
   assert.equal(sSpec.status, 200);
+  const sSpec2 = await fetch(`${sBase}/api/special-dates`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${S_QS_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: '联合验收日之二', month: 11, day: 20, year: 2026, type: 'custom' }),
+  });
+  assert.equal(sSpec2.status, 200);
 
   // 3. E 月概要 + 日列表验证
   const getJson = async (p: string, expected = 200) => {
@@ -274,7 +280,17 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   const daysNov = monthNov.days as Array<{ date: string; counts: Record<string, number>; unbound_memories?: number }>;
   const d20 = daysNov.find((d) => d.date === '2026-11-20')!;
   assert.equal(d20.counts.memory, 1, '仅普通记忆，排除日记/计划桶/心跳');
-  assert.equal(d20.counts.special_dates, 1);
+  assert.equal(d20.counts.special_dates, 2);
+  // P1-7：特殊日期支持 limit=1 分页与 origin_group=unverified 返回空集
+  const spPage1 = await getJson('/api/v1/calendar/day/items?date=2026-11-20&source=special_dates&limit=1');
+  assert.equal((spPage1.items as unknown[]).length, 1);
+  assert.equal(spPage1.has_more, true);
+  assert.ok(typeof spPage1.next_cursor === 'string' && spPage1.next_cursor.length > 0);
+  const spPage2 = await getJson(`/api/v1/calendar/day/items?date=2026-11-20&source=special_dates&limit=1&cursor=${encodeURIComponent(String(spPage1.next_cursor))}`);
+  assert.equal((spPage2.items as unknown[]).length, 1);
+  assert.equal(spPage2.has_more, false);
+  const spUnv = await getJson('/api/v1/calendar/day/items?date=2026-11-20&source=special_dates&origin_group=unverified');
+  assert.deepEqual(spUnv.items, []);
   const d28 = daysNov.find((d) => d.date === '2026-11-28')!;
   assert.equal(d28.counts.plans, 1);
 
@@ -287,7 +303,19 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   assert.equal(bucket.memory_id, normalMemId);
   assert.equal((bucket.sections as { memory: { text: string } }).memory.text, '11月20日去看银杏');
 
-  // 5. E Plan 完成 → 取消 → 仍留在 2026-11-28
+  // 5. P1-5：显式传 due_at: null 必须返回 400 DUE_AT_REQUIRED 且不推高计划版本
+  const nullDueRes = await fetch(`${eBase}/api/v1/calendar/plans/${encodeURIComponent(planId)}/update`, {
+    method: 'POST',
+    headers: { Cookie: cookie, Origin: eBase, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: 1, due_at: null }),
+  });
+  assert.equal(nullDueRes.status, 400);
+  const nullDueBody = await nullDueRes.json() as { error: { code: string } };
+  assert.equal(nullDueBody.error.code, 'DUE_AT_REQUIRED');
+  const planStillV1 = await getJson(`/api/v1/calendar/plans/${encodeURIComponent(planId)}`);
+  assert.equal(planStillV1.version, 1);
+
+  // 5b. E Plan 完成 → 取消 → 仍留在 2026-11-28
   const compRes = await fetch(`${eBase}/api/v1/calendar/plans/${encodeURIComponent(planId)}/complete`, {
     method: 'POST',
     headers: { Cookie: cookie, Origin: eBase, 'Content-Type': 'application/json' },

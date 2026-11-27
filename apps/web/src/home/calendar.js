@@ -6,8 +6,20 @@ let date = today
 let month = date.slice(0, 7)
 let dayLoad = 0
 let monthLoad = 0
+let diaryLoad = 0
+let activeTab = "calendar"
 let currentDiaryAuthor = ""
+let diaryCursor = null
+let lastRefreshAt = Date.now()
 const working = new Set()
+
+const DEFAULT_SOURCES = [
+  { source_key: "special_dates", display_name: "纪念日与特殊日期" },
+  { source_key: "memory", display_name: "记忆" },
+  { source_key: "plans", display_name: "计划" },
+  { source_key: "stars", display_name: "许愿星" },
+]
+let registeredSources = DEFAULT_SOURCES.slice()
 
 const PLAN_STATE_LABELS = {
   planned: "计划中",
@@ -28,9 +40,16 @@ const AUTHOR_LABELS = {
   jiaming: "char",
   unknown: "作者待核实",
 }
+const RELATION_DOMAIN_LABELS = {
+  plan_link: "关联计划",
+  memory_relation: "关联记忆",
+  i_revision_relation: "关联 I",
+}
 
-if (new URLSearchParams(location.search).get("season") === "summer")
-  element("back").href = "/home/index.html?season=summer"
+if (new URLSearchParams(location.search).get("season") === "summer") {
+  const backEl = element("back")
+  if (backEl) backEl.href = "/home/index.html?season=summer"
+}
 
 function fmtLocalDay(iso) {
   if (!iso) return ""
@@ -39,6 +58,34 @@ function fmtLocalDay(iso) {
   } catch {
     return String(iso).slice(0, 10)
   }
+}
+
+function shanghaiDueParts(p) {
+  const isDatetime =
+    p?.due_precision === "datetime" || (typeof p?.due_at === "string" && p.due_at.includes("T"))
+  if (isDatetime && p?.due_at) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Shanghai",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(new Date(p.due_at))
+      const get = (t) => parts.find((x) => x.type === t)?.value || ""
+      const d = `${get("year")}-${get("month")}-${get("day")}`
+      const tm = `${get("hour")}:${get("minute")}`
+      const sec = get("second") || "00"
+      return { date: d, time: tm, second: sec, allDay: false, initialDueAt: p.due_at }
+    } catch {
+      /* fallback below */
+    }
+  }
+  const d = p?.deadline_date || (typeof p?.due_at === "string" ? p.due_at.slice(0, 10) : date)
+  return { date: d, time: "", second: "00", allDay: true, initialDueAt: p?.due_at ?? null }
 }
 
 async function request(url, options) {
@@ -83,6 +130,11 @@ function drawDays(days) {
     else if (day.counts?.memory) parts.push(day.counts.memory + "记")
     if (day.counts?.plans) parts.push(day.counts.plans + "计")
     if (day.counts?.stars) parts.push(day.counts.stars + "星")
+    for (const src of registeredSources) {
+      if (["special_dates", "memory", "plans", "stars"].includes(src.source_key)) continue
+      const c = day.counts?.[src.source_key]
+      if (c) parts.push(`${c}${src.display_name || src.source_key}`)
+    }
     if (parts.length) {
       const m = document.createElement("small")
       m.textContent = parts.join(" ")
@@ -100,14 +152,116 @@ function drawDays(days) {
   }
 }
 
+function renderPlanGapsBar(planGaps) {
+  const host = element("plan-gaps")
+  if (!host) return
+  host.replaceChildren()
+  if (!planGaps) return
+  const missingCnt = Number(planGaps.missing_due_count || 0)
+  const unlinkedCnt = Number(planGaps.unlinked_plan_buckets_count || 0)
+  if (!missingCnt && !unlinkedCnt) return
+
+  const summaryBits = []
+  if (missingCnt > 0) summaryBits.push(`${missingCnt} 项历史计划待补日期`)
+  if (unlinkedCnt > 0) summaryBits.push(`${unlinkedCnt} 只计划桶待补关联`)
+  const det = document.createElement("details")
+  const sum = document.createElement("summary")
+  sum.textContent = summaryBits.join(" · ") + "（展开核对）"
+  const box = document.createElement("div")
+  let loaded = false
+  let unlinkedAfter = null
+
+  async function appendUnlinkedPage(listEl, moreBtn) {
+    moreBtn.disabled = true
+    try {
+      const qs = new URLSearchParams({ limit: "50" })
+      if (unlinkedAfter) qs.set("after", unlinkedAfter)
+      const data = await request("plans/unlinked-buckets?" + qs)
+      for (const b of data.items || []) {
+        const p = document.createElement("p")
+        p.className = "muted"
+        p.textContent = `计划桶 ${b.memory_id} · ${b.title || "无标题"}${b.memory_date ? "（" + b.memory_date + "）" : ""}`
+        listEl.append(p)
+      }
+      unlinkedAfter = data.next_cursor || null
+      moreBtn.hidden = !data.has_more || !unlinkedAfter
+      moreBtn.disabled = false
+    } catch (err) {
+      const p = document.createElement("p")
+      p.className = "warn"
+      p.textContent = err.message
+      listEl.append(p)
+      moreBtn.disabled = false
+    }
+  }
+
+  det.addEventListener("toggle", async () => {
+    if (!det.open || loaded) return
+    loaded = true
+    box.textContent = "正在读取待补列表…"
+    try {
+      const [missRes, unlRes] = await Promise.all([
+        missingCnt > 0 ? request("plans/missing-due").catch((e) => ({ error: e.message })) : Promise.resolve(null),
+        unlinkedCnt > 0 ? request("plans/unlinked-buckets?limit=50").catch((e) => ({ error: e.message })) : Promise.resolve(null),
+      ])
+      box.replaceChildren()
+      if (missRes) {
+        if (missRes.error) {
+          const p = document.createElement("p"); p.className = "warn"; p.textContent = "待补日期计划读取失败：" + missRes.error
+          box.append(p)
+        } else {
+          for (const pl of missRes.plans || []) {
+            const p = document.createElement("p")
+            p.className = "muted"
+            p.textContent = `待补日期计划 ${pl.plan_id} · ${pl.title}（${PLAN_STATE_LABELS[pl.state] || pl.state}）`
+            box.append(p)
+          }
+        }
+      }
+      if (unlRes) {
+        if (unlRes.error) {
+          const p = document.createElement("p"); p.className = "warn"; p.textContent = "待补关联桶读取失败：" + unlRes.error
+          box.append(p)
+        } else {
+          const listEl = document.createElement("div")
+          for (const b of unlRes.items || []) {
+            const p = document.createElement("p")
+            p.className = "muted"
+            p.textContent = `计划桶 ${b.memory_id} · ${b.title || "无标题"}${b.memory_date ? "（" + b.memory_date + "）" : ""}`
+            listEl.append(p)
+          }
+          box.append(listEl)
+          unlinkedAfter = unlRes.next_cursor || null
+          if (unlRes.has_more && unlinkedAfter) {
+            const moreBtn = document.createElement("button")
+            moreBtn.textContent = "加载更多待补关联桶"
+            moreBtn.onclick = () => void appendUnlinkedPage(listEl, moreBtn)
+            box.append(moreBtn)
+          }
+        }
+      }
+    } catch (err) {
+      box.textContent = err.message
+    }
+  })
+  det.append(sum, box)
+  host.append(det)
+}
+
 async function loadMonth() {
   const epoch = ++monthLoad
   element("month").textContent = month.replace("-", " 年 ") + " 月"
   element("month-error").textContent = ""
-  element("plan-gaps").textContent = ""
+  element("plan-gaps").replaceChildren()
   try {
     const res = await request("month?" + new URLSearchParams({ month }))
     if (epoch !== monthLoad) return
+    if (Array.isArray(res.sources) && res.sources.length) {
+      registeredSources = res.sources.map((s) => ({
+        source_key: s.source_key,
+        display_name: s.display_name || s.source_key,
+      }))
+    }
     drawDays(res.days)
     const problems = Object.entries(res.source_status || {})
       .filter(([, st]) => st !== "ready")
@@ -115,12 +269,7 @@ async function loadMonth() {
     if (problems.length) {
       element("month-error").textContent = "部分来源暂不可用或未配置：" + problems.join("；")
     }
-    if (res.plan_gaps) {
-      const gp = []
-      if (res.plan_gaps.missing_due_count > 0) gp.push(`${res.plan_gaps.missing_due_count} 项历史计划待补日期`)
-      if (res.plan_gaps.unlinked_plan_buckets_count > 0) gp.push(`${res.plan_gaps.unlinked_plan_buckets_count} 只计划桶待补关联`)
-      element("plan-gaps").textContent = gp.join(" · ")
-    }
+    renderPlanGapsBar(res.plan_gaps)
   } catch (err) {
     if (epoch === monthLoad) element("month-error").textContent = err.message
   }
@@ -135,48 +284,53 @@ function makeGroup(title) {
   return section
 }
 
-function renderSpecialDates(container, res) {
-  if (!res.ok) {
-    const g = makeGroup("纪念日与特殊日期")
-    const p = document.createElement("p")
-    p.className = "warn"
-    p.textContent = res.error
-    g.append(p)
-    container.append(g)
-    return
+function renderSpecialDateCard(row) {
+  const card = document.createElement("article")
+  card.className = "card"
+  const copy = document.createElement("div")
+  const tag = document.createElement("span")
+  tag.className = "tag special"
+  tag.textContent = row.label || "特殊日期"
+  const title = document.createElement("strong")
+  title.textContent = row.title
+  const sub = document.createElement("p")
+  sub.className = "muted"
+  sub.textContent = row.date_type === "anniversary"
+    ? (row.can_start_today ? "今天可进入一起拆星交换流程" : "纪念日交换仅限现实当天发起")
+    : "自定义特殊日期，可前往交换页面查看"
+  copy.append(tag, title, sub)
+  const actions = document.createElement("div")
+  actions.className = "actions"
+  if (row.target?.url) {
+    const link = document.createElement("a")
+    link.className = "btn-link"
+    link.href = row.target.url
+    link.target = "_blank"
+    link.rel = "noopener"
+    link.textContent = "前往交换"
+    actions.append(link)
   }
-  if (!res.data.items.length) return
-  const g = makeGroup("纪念日与特殊日期")
-  for (const row of res.data.items) {
-    const card = document.createElement("article")
-    card.className = "card"
-    const copy = document.createElement("div")
-    const tag = document.createElement("span")
-    tag.className = "tag special"
-    tag.textContent = row.label || "特殊日期"
-    const title = document.createElement("strong")
-    title.textContent = row.title
-    const sub = document.createElement("p")
-    sub.className = "muted"
-    sub.textContent = row.date_type === "anniversary"
-      ? (row.can_start_today ? "今天可进入一起拆星交换流程" : "纪念日交换仅限现实当天发起")
-      : "自定义特殊日期，可前往交换页面查看"
-    copy.append(tag, title, sub)
-    const actions = document.createElement("div")
-    actions.className = "actions"
-    if (row.target?.url) {
-      const link = document.createElement("a")
-      link.className = "btn-link"
-      link.href = row.target.url
-      link.target = "_blank"
-      link.rel = "noopener"
-      link.textContent = "前往交换"
-      actions.append(link)
-    }
-    card.append(copy, actions)
-    g.append(card)
+  card.append(copy, actions)
+  return card
+}
+
+function formatRelationItem(r) {
+  const domLabel = RELATION_DOMAIN_LABELS[r.domain] || r.domain || "关联"
+  const other = r.other || {}
+  if (r.domain === "plan_link" && other.plan_id) {
+    const st = PLAN_STATE_LABELS[other.state] || other.state || ""
+    const dd = other.deadline_date ? " · " + other.deadline_date : ""
+    return `${domLabel}：${other.title || other.plan_id}${st || dd ? `（${st}${dd}）` : ""}`
   }
-  container.append(g)
+  if (other.memory_id) {
+    const relType = r.custom_label || r.relation_type || ""
+    const dt = other.date ? `（${other.date}）` : ""
+    return `${domLabel}${relType ? "[" + relType + "]" : ""}：${other.title || other.memory_id}${dt}`
+  }
+  if (other.item_id) {
+    return `${domLabel}：${other.item_id}${other.revision ? " v" + other.revision : ""}${r.text ? " · " + r.text : ""}`
+  }
+  return `${domLabel}：${r.relation_type || r.relation_id || JSON.stringify(other)}`
 }
 
 async function openMemoryDetail(mid, hostBox, fallbackRevision) {
@@ -190,31 +344,59 @@ async function openMemoryDetail(mid, hostBox, fallbackRevision) {
   try {
     let cur = await request("memory/" + encodeURIComponent(mid))
     const merged = {
-      memory: cur.sections?.memory || {},
-      categories: cur.sections?.categories || [],
-      mood: cur.sections?.mood || {},
-      our_words: [...(cur.sections?.our_words || [])],
-      recollections: [...(cur.sections?.recollections || [])],
-      relations: [...(cur.sections?.relations || [])],
-      source: [...(cur.sections?.source || [])],
-      textParts: [cur.sections?.memory?.text || ""],
+      memory: { ...(cur.sections?.memory || {}) },
+      categories: new Set(Array.isArray(cur.sections?.categories) ? cur.sections.categories : []),
+      mood: {
+        tags: new Set(Array.isArray(cur.sections?.mood?.tags) ? cur.sections.mood.tags : []),
+        textParts: cur.sections?.mood?.text ? [cur.sections.mood.text] : [],
+      },
+      our_words: [...(Array.isArray(cur.sections?.our_words) ? cur.sections.our_words : [])],
+      recollections: [...(Array.isArray(cur.sections?.recollections) ? cur.sections.recollections : [])],
+      relations: [...(Array.isArray(cur.sections?.relations) ? cur.sections.relations : [])],
+      source: [...(Array.isArray(cur.sections?.source) ? cur.sections.source : [])],
+      keeps: [...(Array.isArray(cur.sections?.keeps) ? cur.sections.keeps : [])],
+      retention: cur.sections?.retention ?? null,
+      textParts: cur.sections?.memory?.text ? [cur.sections.memory.text] : [],
+      sectionStatus: { ...(cur.section_status || {}) },
+      sourceCount: Number(cur.source_count ?? 0),
+      eventSourceStatus: cur.event_source_status ?? null,
+      job: cur.source_binding_job ?? null,
     }
     while (!cur.complete && cur.next_cursor) {
       cur = await request(
         "memory/" + encodeURIComponent(mid) + "?" + new URLSearchParams({ cursor: cur.next_cursor }),
       )
-      if (cur.sections?.memory?.text) merged.textParts.push(cur.sections.memory.text)
-      if (Array.isArray(cur.sections?.our_words)) merged.our_words.push(...cur.sections.our_words)
-      if (Array.isArray(cur.sections?.recollections)) merged.recollections.push(...cur.sections.recollections)
-      if (Array.isArray(cur.sections?.relations)) merged.relations.push(...cur.sections.relations)
-      if (Array.isArray(cur.sections?.source)) merged.source.push(...cur.sections.source)
+      const sec = cur.sections || {}
+      if (sec.memory) {
+        if (sec.memory.text) merged.textParts.push(sec.memory.text)
+        for (const [k, v] of Object.entries(sec.memory)) {
+          if (k !== "text" && v != null && merged.memory[k] == null) merged.memory[k] = v
+        }
+      }
+      if (Array.isArray(sec.categories)) {
+        for (const c of sec.categories) merged.categories.add(c)
+      }
+      if (sec.mood) {
+        if (Array.isArray(sec.mood.tags)) {
+          for (const t of sec.mood.tags) merged.mood.tags.add(t)
+        }
+        if (sec.mood.text) merged.mood.textParts.push(sec.mood.text)
+      }
+      if (Array.isArray(sec.our_words)) merged.our_words.push(...sec.our_words)
+      if (Array.isArray(sec.recollections)) merged.recollections.push(...sec.recollections)
+      if (Array.isArray(sec.relations)) merged.relations.push(...sec.relations)
+      if (Array.isArray(sec.source)) merged.source.push(...sec.source)
+      if (Array.isArray(sec.keeps)) merged.keeps.push(...sec.keeps)
+      if (sec.retention != null) merged.retention = sec.retention
+      if (cur.section_status) Object.assign(merged.sectionStatus, cur.section_status)
+      if (cur.event_source_status) merged.eventSourceStatus = cur.event_source_status
     }
 
     hostBox.replaceChildren()
     const meta = document.createElement("p")
     meta.className = "muted"
-    const cats = merged.categories.join(" / ") || "无分类"
-    const moodTags = (merged.mood?.tags || []).join("、")
+    const cats = [...merged.categories].join(" / ") || "无分类"
+    const moodTags = [...merged.mood.tags].join("、")
     meta.textContent = `发生日：${merged.memory.memory_date || "未定"} · 分类：${cats}${moodTags ? " · 心情：" + moodTags : ""}`
     hostBox.append(meta)
 
@@ -223,10 +405,11 @@ async function openMemoryDetail(mid, hostBox, fallbackRevision) {
     body.textContent = merged.textParts.join("") || "（无正文）"
     hostBox.append(body)
 
-    if (merged.mood?.text) {
+    const moodText = merged.mood.textParts.join("")
+    if (moodText) {
       const mp = document.createElement("p")
       mp.className = "muted"
-      mp.textContent = "当时心情：" + merged.mood.text
+      mp.textContent = "当时心情：" + moodText
       hostBox.append(mp)
     }
     if (merged.our_words.length) {
@@ -236,31 +419,72 @@ async function openMemoryDetail(mid, hostBox, fallbackRevision) {
     }
     if (merged.recollections.length) {
       const rp = document.createElement("p")
-      rp.textContent = "回忆：" + merged.recollections.map((r) => r.text).filter(Boolean).join(" / ")
+      rp.textContent = "回忆：" + merged.recollections.map((r) => {
+        const who = r.author || r.authored_by ? `${r.author || r.authored_by}：` : ""
+        return who + (r.text || "")
+      }).filter(Boolean).join(" / ")
       hostBox.append(rp)
     }
-    const planLinks = merged.relations.filter((r) => r.domain === "plan_link" && r.other?.plan_id)
-    if (planLinks.length) {
-      const pp = document.createElement("p")
-      pp.textContent = "关联计划：" + planLinks.map((r) =>
-        `${r.other.title || r.other.plan_id}（${PLAN_STATE_LABELS[r.other.state] || r.other.state || ""}${r.other.deadline_date ? " · " + r.other.deadline_date : ""}）`,
-      ).join("；")
-      hostBox.append(pp)
+    if (merged.keeps.length || merged.retention) {
+      const kp = document.createElement("p")
+      kp.className = "muted"
+      const keepText = merged.keeps.length
+        ? merged.keeps.map((k) => k.note || k.reason || k.kind || k.created_at || "已留存").join("；")
+        : (typeof merged.retention === "string" ? merged.retention : JSON.stringify(merged.retention))
+      kp.textContent = "留存标记：" + keepText
+      hostBox.append(kp)
     }
-    const realSources = merged.source.filter((s) => !s.unavailable && s.text)
-    if (realSources.length) {
-      const sp = document.createElement("p")
-      sp.className = "muted"
-      sp.textContent = `已绑定原文（${realSources.length} 条消息）：` + realSources.slice(0, 4).map((s) => s.text.slice(0, 60)).join(" / ")
-      hostBox.append(sp)
-    } else if (cur.source_count === 0) {
+    if (merged.relations.length) {
+      const relBox = document.createElement("div")
+      relBox.className = "relations-list"
+      const relHead = document.createElement("p")
+      relHead.className = "muted"
+      relHead.textContent = `关联（${merged.relations.length} 条）：`
+      relBox.append(relHead)
+      for (const r of merged.relations) {
+        const item = document.createElement("p")
+        item.textContent = formatRelationItem(r)
+        relBox.append(item)
+      }
+      hostBox.append(relBox)
+    }
+
+    const readableSources = merged.source.filter((s) => !s.unavailable && s.status !== "unresolvable" && s.text)
+    const unreadableSources = merged.source.filter((s) => s.unavailable || s.status === "unresolvable")
+    if (readableSources.length || unreadableSources.length) {
+      const srcBox = document.createElement("div")
+      srcBox.className = "sources-list"
+      const head = document.createElement("p")
+      head.className = "muted"
+      head.textContent = `已绑定原文（共 ${readableSources.length} 条可读${unreadableSources.length ? `，${unreadableSources.length} 条暂不可读` : ""}）：`
+      srcBox.append(head)
+      for (const s of readableSources) {
+        const sp = document.createElement("p")
+        sp.className = "source-entry"
+        const who = s.sender ? `${s.sender}：` : ""
+        sp.textContent = who + s.text
+        srcBox.append(sp)
+      }
+      for (const u of unreadableSources) {
+        const up = document.createElement("p")
+        up.className = "warn"
+        up.textContent = `原文段暂不可读：${u.reason || u.status || "UNAVAILABLE"}`
+        srcBox.append(up)
+      }
+      hostBox.append(srcBox)
+    } else if (merged.eventSourceStatus === "unbound" || merged.sourceCount === 0) {
       const sp = document.createElement("p")
       sp.className = "warn"
       sp.textContent = "缺少原文"
       const btn = document.createElement("button")
       btn.textContent = "DS 一键匹配"
-      btn.onclick = () => runRecalculate(mid, cur.source_binding_job?.revision ?? fallbackRevision, btn)
+      btn.onclick = () => runRecalculate(mid, merged.job?.revision ?? fallbackRevision, btn)
       hostBox.append(sp, btn)
+    } else if (merged.sectionStatus.source && merged.sectionStatus.source !== "complete" && merged.sectionStatus.source !== "empty") {
+      const sp = document.createElement("p")
+      sp.className = "warn"
+      sp.textContent = `原文状态：${merged.sectionStatus.source}`
+      hostBox.append(sp)
     }
   } catch (err) {
     hostBox.replaceChildren()
@@ -304,7 +528,7 @@ function renderMemoryCard(row) {
   const title = document.createElement("strong")
   title.textContent = row.title === mid ? "记忆桶 " + mid : mid + " · " + row.title
   const failed = ["failed", "source_unavailable", "version_conflict", "credential_blocked"].includes(row.status)
-  const missing = row.source_count === 0
+  const missing = row.event_source_status === "unbound" || row.source_count === 0
   const details = document.createElement("p")
   details.textContent = missing ? "缺少原文" : "已绑定 " + row.source_count + " 段原文"
   if (missing || failed) details.className = "warn"
@@ -356,8 +580,13 @@ function renderPlanCard(row) {
   const meta = document.createElement("p")
   meta.className = "muted"
   const bits = []
+  const rowDueParts = shanghaiDueParts(row)
   if (row.created_at) bits.push("写入：" + fmtLocalDay(row.created_at))
-  if (row.deadline_date) bits.push("计划日期：" + row.deadline_date + (row.due_precision === "datetime" ? "（含时刻）" : ""))
+  if (row.deadline_date) {
+    bits.push(
+      "计划日期：" + rowDueParts.date + (!rowDueParts.allDay && rowDueParts.time ? " " + rowDueParts.time : ""),
+    )
+  }
   if (row.completed_at) bits.push("完成于：" + fmtLocalDay(row.completed_at) + (row.completion_timing ? "（" + (TIMING_LABELS[row.completion_timing] || row.completion_timing) + "）" : ""))
   if (row.abandoned_at) bits.push("取消于：" + fmtLocalDay(row.abandoned_at))
   meta.textContent = bits.join(" · ")
@@ -390,30 +619,68 @@ function renderPlanCard(row) {
         lp.textContent = "关联记忆：" + p.links.map((l) => `${l.memory_title || l.memory_id}${l.memory_date ? "（" + l.memory_date + "）" : ""}`).join("、")
         detailBox.append(lp)
       }
+
+      // P0-1：保留原有 DDL 精度（全天日期 vs 精确上海时刻），未改值时不写版本
+      const initial = shanghaiDueParts(p)
       const dueRow = document.createElement("div")
       dueRow.className = "row"
       const dueInput = document.createElement("input")
       dueInput.type = "date"
-      dueInput.value = p.deadline_date || date
+      dueInput.value = initial.date
+      const timeInput = document.createElement("input")
+      timeInput.type = "time"
+      timeInput.value = initial.allDay ? "" : initial.time
+      timeInput.hidden = initial.allDay
+      const allDayLabel = document.createElement("label")
+      const allDayBox = document.createElement("input")
+      allDayBox.type = "checkbox"
+      allDayBox.checked = initial.allDay
+      allDayBox.onchange = () => {
+        timeInput.hidden = allDayBox.checked
+        if (!allDayBox.checked && !timeInput.value) {
+          timeInput.value = initial.time || "23:59"
+        }
+      }
+      allDayLabel.append(allDayBox, document.createTextNode("全天"))
+
       const saveBtn = document.createElement("button")
       saveBtn.textContent = "改计划日期"
       saveBtn.onclick = async () => {
         if (!dueInput.value) return
+        const isAllDay = allDayBox.checked
+        const timeVal = timeInput.value
+        const unchanged =
+          initial.initialDueAt !== null &&
+          isAllDay === initial.allDay &&
+          dueInput.value === initial.date &&
+          (isAllDay || timeVal === initial.time)
+        if (unchanged) {
+          element("feedback").textContent = "计划日期与时刻未变化"
+          return
+        }
+        if (!isAllDay && !timeVal) {
+          element("feedback").textContent = "请填写截止时刻，或勾选“全天”"
+          return
+        }
+        const sec = timeVal === initial.time ? initial.second : "00"
+        const nextDueAt = isAllDay
+          ? dueInput.value
+          : `${dueInput.value}T${timeVal}:${sec}+08:00`
         saveBtn.disabled = true
         try {
           await request(`plans/${encodeURIComponent(pid)}/update`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ expected_version: p.version, due_at: dueInput.value }),
+            body: JSON.stringify({ expected_version: p.version, due_at: nextDueAt }),
           })
           await Promise.all([loadDay(), loadMonth()])
-          element("feedback").textContent = "已更新计划日期至 " + dueInput.value
+          element("feedback").textContent = "已更新计划日期至 " + nextDueAt
         } catch (err) {
           element("feedback").textContent = err.message
           saveBtn.disabled = false
         }
       }
-      dueRow.append(dueInput, saveBtn)
+      dueRow.append(dueInput, timeInput, allDayLabel, saveBtn)
       detailBox.append(dueRow)
     } catch (err) {
       detailBox.textContent = err.message
@@ -464,15 +731,41 @@ function renderPlanCard(row) {
   return card
 }
 
+function starOccurrenceTags(row) {
+  // P1-8：展示 S 保留的全部发生项（含混合来源时的待核实项标签）
+  if (Array.isArray(row.occurrences) && row.occurrences.length) {
+    return row.occurrences.map((occ) => {
+      const base = occ.event === "star_written" ? "写下" : occ.event === "star_opened" ? "拆开" : occ.event
+      return {
+        label: occ.origin_status === "unverified" ? `${base}（来源待核实）` : base,
+        unverified: occ.origin_status === "unverified",
+      }
+    })
+  }
+  const origins = row.event_origins && typeof row.event_origins === "object"
+    ? Object.entries(row.event_origins)
+    : []
+  if (origins.length) {
+    return origins.map(([ev, info]) => {
+      const base = ev === "star_written" ? "写下" : ev === "star_opened" ? "拆开" : ev
+      const unv = info?.origin_status === "unverified"
+      return { label: unv ? `${base}（来源待核实）` : base, unverified: unv }
+    })
+  }
+  return (row.matched_events || []).map((ev) => ({
+    label: ev === "star_written" ? "写下" : ev === "star_opened" ? "拆开" : ev,
+    unverified: false,
+  }))
+}
+
 function renderStarCard(row) {
   const card = document.createElement("article")
   card.className = "card"
   const copy = document.createElement("div")
-  const evLabels = (row.matched_events || []).map((e) => e === "star_written" ? "写下" : e === "star_opened" ? "拆开" : e)
-  for (const label of evLabels) {
+  for (const tagInfo of starOccurrenceTags(row)) {
     const t = document.createElement("span")
-    t.className = "tag"
-    t.textContent = label
+    t.className = "tag" + (tagInfo.unverified ? " muted" : "")
+    t.textContent = tagInfo.label
     copy.append(t)
   }
   const title = document.createElement("strong")
@@ -527,6 +820,31 @@ function renderStarCard(row) {
   return card
 }
 
+function renderGenericCard(row) {
+  const card = document.createElement("article")
+  card.className = "card"
+  const copy = document.createElement("div")
+  const title = document.createElement("strong")
+  title.textContent = row.title || row.source_ref?.id || "条目"
+  copy.append(title)
+  if (row.detail) {
+    const p = document.createElement("p")
+    p.className = "muted"
+    p.textContent = row.detail
+    copy.append(p)
+  }
+  card.append(copy)
+  return card
+}
+
+function renderCardForSource(sourceKey, row) {
+  if (sourceKey === "special_dates") return renderSpecialDateCard(row)
+  if (sourceKey === "memory") return renderMemoryCard(row)
+  if (sourceKey === "plans") return renderPlanCard(row)
+  if (sourceKey === "stars") return renderStarCard(row)
+  return renderGenericCard(row)
+}
+
 function renderHiddenStarPlaceholders(container, hw) {
   if (!hw || !hw.count) return
   const card = document.createElement("article")
@@ -542,168 +860,279 @@ function renderHiddenStarPlaceholders(container, hw) {
   container.append(card)
 }
 
-async function fetchSourceSafe(source, originGroup = "normal") {
+async function fetchSourceSafe(source, originGroup = "normal", cursor = null, targetDate = date) {
   try {
-    const data = await request(
-      "day/items?" + new URLSearchParams({ date, source, limit: "50", origin_group: originGroup }),
-    )
+    const qs = new URLSearchParams({
+      date: targetDate,
+      source,
+      limit: "50",
+      origin_group: originGroup,
+    })
+    if (cursor) qs.set("cursor", cursor)
+    const data = await request("day/items?" + qs)
     return { ok: true, data }
   } catch (err) {
     return { ok: false, error: err.message }
   }
 }
 
+function attachLoadMoreButton(groupEl, sourceKey, originGroup, initialCursor, targetDate, epoch) {
+  let nextCursor = initialCursor
+  if (!nextCursor) return
+  const btn = document.createElement("button")
+  btn.className = "load-more"
+  btn.textContent = "加载更多"
+  btn.onclick = async () => {
+    if (!nextCursor || btn.disabled) return
+    btn.disabled = true
+    btn.textContent = "加载中…"
+    const res = await fetchSourceSafe(sourceKey, originGroup, nextCursor, targetDate)
+    if (epoch !== dayLoad) return
+    if (!res.ok) {
+      btn.disabled = false
+      btn.textContent = `加载失败（${res.error}），点击重试`
+      return
+    }
+    for (const row of res.data.items || []) {
+      groupEl.insertBefore(renderCardForSource(sourceKey, row), btn)
+    }
+    nextCursor = res.data.has_more && res.data.next_cursor ? res.data.next_cursor : null
+    if (!nextCursor) {
+      btn.remove()
+    } else {
+      btn.disabled = false
+      btn.textContent = "加载更多"
+    }
+  }
+  groupEl.append(btn)
+}
+
 async function loadDay() {
   const epoch = ++dayLoad
-  element("day").textContent = date
+  const targetDate = date
+  element("day").textContent = targetDate
   element("feedback").textContent = "正在读取…"
   element("sections").replaceChildren()
 
-  // §13.1 固定顺序：纪念日/特殊日期 → 记忆 → DDL 计划 → 写下或拆开的星
-  const [spRes, memRes, planRes, starRes] = await Promise.all([
-    fetchSourceSafe("special_dates"),
-    fetchSourceSafe("memory"),
-    fetchSourceSafe("plans"),
-    fetchSourceSafe("stars"),
-  ])
+  // P1-7：优先读取后端注册表顺序，自动适配新增来源；先拉取 /day 概要同步最新注册顺序
+  let sourcesToFetch = registeredSources
+  try {
+    const daySummary = await request("day?" + new URLSearchParams({ date: targetDate }))
+    if (epoch !== dayLoad) return
+    if (Array.isArray(daySummary.order) && daySummary.order.length) {
+      sourcesToFetch = daySummary.order.map((key) => ({
+        source_key: key,
+        display_name: daySummary.sources?.[key]?.display_name || key,
+      }))
+      registeredSources = sourcesToFetch
+    }
+  } catch {
+    /* 若概要失败仍按已知注册来源逐源读取并如实暴露单源错误 */
+  }
+
+  const results = await Promise.all(
+    sourcesToFetch.map(async (src) => ({
+      src,
+      res: await fetchSourceSafe(src.source_key, "normal", null, targetDate),
+    })),
+  )
   if (epoch !== dayLoad) return
 
   const sections = element("sections")
-  renderSpecialDates(sections, spRes)
+  let unvTotal = 0
+  const unvSources = []
 
-  if (!memRes.ok) {
-    const g = makeGroup("记忆")
-    const p = document.createElement("p"); p.className = "warn"; p.textContent = memRes.error
-    g.append(p); sections.append(g)
-  } else if (memRes.data.items.length) {
-    const g = makeGroup("记忆")
-    for (const row of memRes.data.items) g.append(renderMemoryCard(row))
-    sections.append(g)
+  for (const { src, res } of results) {
+    const key = src.source_key
+    const label = src.display_name || key
+    if (!res.ok) {
+      const g = makeGroup(label)
+      const p = document.createElement("p")
+      p.className = "warn"
+      p.textContent = res.error
+      g.append(p)
+      sections.append(g)
+      continue
+    }
+    const items = res.data.items || []
+    const hiddenCount = key === "stars" ? (res.data.hidden_written?.count ?? 0) : 0
+    if (items.length || hiddenCount > 0) {
+      const g = makeGroup(label)
+      for (const row of items) g.append(renderCardForSource(key, row))
+      if (key === "stars") renderHiddenStarPlaceholders(g, res.data.hidden_written)
+      if (res.data.has_more && res.data.next_cursor) {
+        attachLoadMoreButton(g, key, "normal", res.data.next_cursor, targetDate, epoch)
+      }
+      sections.append(g)
+    }
+    const uCnt = Number(res.data.unverified_count || 0)
+    if (uCnt > 0) {
+      unvTotal += uCnt
+      unvSources.push(src)
+    }
   }
 
-  if (!planRes.ok) {
-    const g = makeGroup("计划")
-    const p = document.createElement("p"); p.className = "warn"; p.textContent = planRes.error
-    g.append(p); sections.append(g)
-  } else if (planRes.data.items.length) {
-    const g = makeGroup("计划")
-    for (const row of planRes.data.items) g.append(renderPlanCard(row))
-    sections.append(g)
-  }
-
-  if (!starRes.ok) {
-    const g = makeGroup("许愿星")
-    const p = document.createElement("p"); p.className = "warn"; p.textContent = starRes.error
-    g.append(p); sections.append(g)
-  } else if (starRes.data.items.length || (starRes.data.hidden_written?.count ?? 0) > 0) {
-    const g = makeGroup("许愿星")
-    for (const row of starRes.data.items) g.append(renderStarCard(row))
-    renderHiddenStarPlaceholders(g, starRes.data.hidden_written)
-    sections.append(g)
-  }
-
-  // §11.7 历史来源待核实可折叠区（不默认铺满汇总页，保留可读入口）
-  const unvTotal =
-    (memRes.ok ? memRes.data.unverified_count || 0 : 0) +
-    (planRes.ok ? planRes.data.unverified_count || 0 : 0) +
-    (starRes.ok ? starRes.data.unverified_count || 0 : 0)
+  // §11.7 & P1-6：历史来源待核实可折叠区——支持续页与失败重试
   if (unvTotal > 0) {
     const det = document.createElement("details")
     det.className = "unverified"
     const sum = document.createElement("summary")
     sum.textContent = `历史来源待核实（${unvTotal} 项，展开查看）`
     const body = document.createElement("div")
-    let loaded = false
-    det.addEventListener("toggle", async () => {
-      if (!det.open || loaded) return
-      loaded = true
-      body.textContent = "正在读取待核实项…"
-      const [um, up, us] = await Promise.all([
-        fetchSourceSafe("memory", "unverified"),
-        fetchSourceSafe("plans", "unverified"),
-        fetchSourceSafe("stars", "unverified"),
-      ])
+    let loadedOk = false
+
+    const loadUnverified = async () => {
       body.replaceChildren()
-      if (um.ok) for (const r of um.data.items) body.append(renderMemoryCard(r))
-      if (up.ok) for (const r of up.data.items) body.append(renderPlanCard(r))
-      if (us.ok) {
-        for (const r of us.data.items) body.append(renderStarCard(r))
-        renderHiddenStarPlaceholders(body, us.data.hidden_written)
+      const loading = document.createElement("p")
+      loading.className = "muted"
+      loading.textContent = "正在读取待核实项…"
+      body.append(loading)
+      const targets = unvSources.length ? unvSources : sourcesToFetch.filter((s) => s.source_key !== "special_dates")
+      const unvResults = await Promise.all(
+        targets.map(async (src) => ({
+          src,
+          res: await fetchSourceSafe(src.source_key, "unverified", null, targetDate),
+        })),
+      )
+      if (epoch !== dayLoad) return
+      body.replaceChildren()
+      let anyFailed = false
+      for (const { src, res } of unvResults) {
+        const key = src.source_key
+        if (!res.ok) {
+          anyFailed = true
+          const errRow = document.createElement("div")
+          const p = document.createElement("p")
+          p.className = "warn"
+          p.textContent = `${src.display_name}待核实项读取失败：${res.error}`
+          const retryBtn = document.createElement("button")
+          retryBtn.textContent = "重试"
+          retryBtn.onclick = () => void loadUnverified()
+          errRow.append(p, retryBtn)
+          body.append(errRow)
+          continue
+        }
+        const items = res.data.items || []
+        const hw = key === "stars" ? res.data.hidden_written : null
+        if (!items.length && !(hw?.count > 0)) continue
+        const subBox = makeGroup(`${src.display_name}（待核实）`)
+        for (const r of items) subBox.append(renderCardForSource(key, r))
+        if (key === "stars") renderHiddenStarPlaceholders(subBox, hw)
+        if (res.data.has_more && res.data.next_cursor) {
+          attachLoadMoreButton(subBox, key, "unverified", res.data.next_cursor, targetDate, epoch)
+        }
+        body.append(subBox)
       }
+      loadedOk = !anyFailed
+    }
+
+    det.addEventListener("toggle", () => {
+      if (det.open && !loadedOk) void loadUnverified()
     })
     det.append(sum, body)
     sections.append(det)
   }
 
   element("feedback").textContent = sections.children.length ? "" : "当天暂无记录。"
+  lastRefreshAt = Date.now()
 }
 
-async function loadDiary(author = currentDiaryAuthor) {
-  currentDiaryAuthor = author
-  for (const btn of document.querySelectorAll("[data-diary-author]")) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.diaryAuthor === author))
+function renderDiaryCard(item) {
+  const card = document.createElement("article")
+  card.className = "card"
+  const copy = document.createElement("div")
+  const tag = document.createElement("span")
+  tag.className = "tag"
+  tag.textContent = AUTHOR_LABELS[item.author] || item.author
+  const title = document.createElement("strong")
+  title.textContent = item.original_title
+  const meta = document.createElement("p")
+  meta.className = "muted"
+  meta.textContent = `日期：${item.memory_date || fmtLocalDay(item.created_at) || "未定"} · 创建于 ${fmtLocalDay(item.created_at)}`
+  const excerpt = document.createElement("p")
+  excerpt.textContent = item.excerpt || ""
+  copy.append(tag, title, meta, excerpt)
+
+  const detailBox = document.createElement("div")
+  detailBox.className = "detail-box"
+  detailBox.hidden = true
+
+  const btn = document.createElement("button")
+  btn.textContent = "阅读全文"
+  btn.onclick = async () => {
+    if (!detailBox.hidden) { detailBox.hidden = true; btn.textContent = "阅读全文"; return }
+    btn.textContent = "收起"
+    detailBox.hidden = false
+    detailBox.textContent = "正在读取…"
+    try {
+      const full = await request("diary/" + encodeURIComponent(item.memory_id))
+      detailBox.replaceChildren()
+      const body = document.createElement("div")
+      body.className = "body-text"
+      body.textContent = full.text || ""
+      detailBox.append(body)
+    } catch (err) {
+      detailBox.textContent = err.message
+    }
   }
-  element("diary-feedback").textContent = "正在读取日记…"
-  element("diary-items").replaceChildren()
+  card.append(copy, btn, detailBox)
+  return card
+}
+
+async function loadDiary(author = currentDiaryAuthor, append = false) {
+  const reqId = append ? diaryLoad : ++diaryLoad
+  if (!append) {
+    currentDiaryAuthor = author
+    diaryCursor = null
+    for (const btn of document.querySelectorAll("[data-diary-author]")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.diaryAuthor === author))
+    }
+    element("diary-feedback").textContent = "正在读取日记…"
+    element("diary-items").replaceChildren()
+  }
   try {
     const qs = new URLSearchParams({ limit: "50" })
     if (author) qs.set("author", author)
-    const res = await request("diary?" + qs)
-    const box = element("diary-items")
-    for (const item of res.items || []) {
-      const card = document.createElement("article")
-      card.className = "card"
-      const copy = document.createElement("div")
-      const tag = document.createElement("span")
-      tag.className = "tag"
-      tag.textContent = AUTHOR_LABELS[item.author] || item.author
-      const title = document.createElement("strong")
-      title.textContent = item.original_title
-      const meta = document.createElement("p")
-      meta.className = "muted"
-      meta.textContent = `日期：${item.memory_date || fmtLocalDay(item.created_at) || "未定"} · 创建于 ${fmtLocalDay(item.created_at)}`
-      const excerpt = document.createElement("p")
-      excerpt.textContent = item.excerpt || ""
-      copy.append(tag, title, meta, excerpt)
-
-      const detailBox = document.createElement("div")
-      detailBox.className = "detail-box"
-      detailBox.hidden = true
-
-      const btn = document.createElement("button")
-      btn.textContent = "阅读全文"
-      btn.onclick = async () => {
-        if (!detailBox.hidden) { detailBox.hidden = true; btn.textContent = "阅读全文"; return }
-        btn.textContent = "收起"
-        detailBox.hidden = false
-        detailBox.textContent = "正在读取…"
-        try {
-          const full = await request("diary/" + encodeURIComponent(item.memory_id))
-          detailBox.replaceChildren()
-          const body = document.createElement("div")
-          body.className = "body-text"
-          body.textContent = full.text || ""
-          detailBox.append(body)
-        } catch (err) {
-          detailBox.textContent = err.message
-        }
-      }
-      card.append(copy, btn, detailBox)
-      box.append(card)
+    if (append && diaryCursor) {
+      if (diaryCursor.memory_date) qs.set("cursor_date", diaryCursor.memory_date)
+      if (diaryCursor.memory_id) qs.set("cursor_id", diaryCursor.memory_id)
     }
-    element("diary-feedback").textContent = (res.items || []).length ? "" : "暂无日记。"
+    const res = await request("diary?" + qs)
+    // P1-6：过期作者请求不落屏，杜绝快速切换作者串列表
+    if (reqId !== diaryLoad || author !== currentDiaryAuthor) return
+    const box = element("diary-items")
+    const oldMore = box.querySelector("button.diary-load-more")
+    if (oldMore) oldMore.remove()
+    for (const item of res.items || []) {
+      box.append(renderDiaryCard(item))
+    }
+    diaryCursor = res.next_cursor || null
+    if (diaryCursor) {
+      const moreBtn = document.createElement("button")
+      moreBtn.className = "diary-load-more load-more"
+      moreBtn.textContent = "加载更多日记"
+      moreBtn.onclick = () => {
+        moreBtn.disabled = true
+        moreBtn.textContent = "加载中…"
+        void loadDiary(author, true)
+      }
+      box.append(moreBtn)
+    }
+    element("diary-feedback").textContent = box.children.length ? "" : "暂无日记。"
   } catch (err) {
+    if (reqId !== diaryLoad || author !== currentDiaryAuthor) return
     element("diary-feedback").textContent = err.message
   }
 }
 
 function setTab(which) {
+  activeTab = which
   const isCal = which === "calendar"
   element("view-calendar").hidden = !isCal
   element("view-diary").hidden = isCal
   element("tab-calendar").setAttribute("aria-pressed", String(isCal))
   element("tab-diary").setAttribute("aria-pressed", String(!isCal))
-  if (!isCal) void loadDiary(currentDiaryAuthor)
+  if (!isCal) void loadDiary(currentDiaryAuthor, false)
 }
 
 function changeMonth(delta) {
@@ -716,13 +1145,31 @@ function changeMonth(delta) {
   void loadDay()
 }
 
+// P1-8：跨页切回（如从 S 拆星页 / M 计划页切回日历）自动刷新受影响月份与当天
+function refreshOnReturn() {
+  if (activeTab !== "calendar") return
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+  if (Date.now() - lastRefreshAt < 1500) return
+  lastRefreshAt = Date.now()
+  void Promise.all([loadMonth(), loadDay()])
+}
+
+if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") refreshOnReturn()
+  })
+}
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("focus", () => refreshOnReturn())
+}
+
 element("prev").onclick = () => changeMonth(-1)
 element("next").onclick = () => changeMonth(1)
 element("refresh").onclick = () => Promise.all([loadMonth(), loadDay()])
 element("tab-calendar").onclick = () => setTab("calendar")
 element("tab-diary").onclick = () => setTab("diary")
 for (const btn of document.querySelectorAll("[data-diary-author]")) {
-  btn.onclick = () => void loadDiary(btn.dataset.diaryAuthor)
+  btn.onclick = () => void loadDiary(btn.dataset.diaryAuthor, false)
 }
 
 void loadMonth()

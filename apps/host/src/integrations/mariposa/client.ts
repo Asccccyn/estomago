@@ -598,8 +598,11 @@ export class MariposaClient {
     });
   }
 
-  async planUnlinkedBuckets(limit?: number): Promise<MariposaCallResult> {
-    return this.transport('plan.unlinked_buckets', { ...(limit ? { limit } : {}) });
+  async planUnlinkedBuckets(limit?: number, after?: string): Promise<MariposaCallResult> {
+    return this.transport('plan.unlinked_buckets', {
+      ...(limit ? { limit } : {}),
+      ...(after ? { after } : {}),
+    });
   }
 
   async diaryList(args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; limit?: number; cursor?: { memory_date: string | null; memory_id: string } } = {}): Promise<MariposaCallResult> {

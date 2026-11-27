@@ -389,7 +389,7 @@ export class MemoryToolsService {
       // 不静默丢弃 plan_ids、E 不做第二套存在性校验（M 是唯一真实性判断者）
       if (r.code === 'PLAN_NOT_FOUND') {
         const invalidIds = Array.isArray(r.detail?.invalid_ids) ? r.detail.invalid_ids.filter((x): x is string => typeof x === 'string') : [];
-        return { ok: false, output: { error_code: 'PLAN_NOT_FOUND', invalid_ids: invalidIds, fix: 'Read the existing plan and retry with its real plan_id. If recording a new plan, keep the plan category and omit plan_ids.' } };
+        return { ok: false, output: { error_code: 'PLAN_NOT_FOUND', invalid_ids: invalidIds, fix: 'Read the existing plan and retry with its real plan_id. If recording a new plan, keep the plan category, omit plan_ids, and provide plan_due_at (YYYY-MM-DD or timezone-aware ISO datetime).' } };
       }
       return { ok: false, output: { error_code: unknown ? 'HOLD_OUTCOME_UNKNOWN' : `HOLD_${r.code}`, ...(unknown ? { detail: '结果未知；不要自行重复提交。宿主沿既有 holdStatus 机制核对。' } : {}) } };
     }

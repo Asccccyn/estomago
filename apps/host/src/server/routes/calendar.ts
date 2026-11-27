@@ -171,8 +171,14 @@ export async function handleCalendarRoutes(
     if (!d.calendarMariposa?.isConfigured()) {
       return json(res, 503, { error: { code: 'MARIPOSA_NOT_CONFIGURED', message: 'Mariposa 未配置' } });
     }
+    const after = url.searchParams.get('after') || undefined;
+    const rawLim = url.searchParams.get('limit');
+    const lim = rawLim === null ? 50 : Number(rawLim);
+    if (!Number.isInteger(lim) || lim < 1 || lim > 200) {
+      return json(res, 400, { error: { code: 'bad_limit', message: 'limit 必须是 1..200 的整数' } });
+    }
     try {
-      const r = await d.calendarMariposa.withSignal(AbortSignal.timeout(10_000)).planUnlinkedBuckets(100);
+      const r = await d.calendarMariposa.withSignal(AbortSignal.timeout(10_000)).planUnlinkedBuckets(lim, after);
       if (!r.ok) return json(res, 503, { error: { code: r.code, message: `读取待补关联桶失败（${r.code}）` } });
       return json(res, 200, r.result);
     } catch {
@@ -222,6 +228,17 @@ export async function handleCalendarRoutes(
       if (action === 'complete' || action === 'cancel') {
         r = await m.planSetState(action === 'complete' ? 'plan.complete' : 'plan.cancel', planId, expectedVersion);
       } else {
+        // P1-5：保留字段是否出现的语义——显式传 due_at: null / 空串 / 非字符串时明确拒绝，绝不静默丢弃并推版本号
+        if (body && Object.prototype.hasOwnProperty.call(body, 'due_at')) {
+          if (body.due_at === null || typeof body.due_at !== 'string' || !body.due_at.trim()) {
+            return json(res, 400, { error: { code: 'DUE_AT_REQUIRED', message: '计划截止日期 due_at 不能为空，且不允许清空' } });
+          }
+        }
+        if (body && Object.prototype.hasOwnProperty.call(body, 'date_end')) {
+          if (body.date_end === null || typeof body.date_end !== 'string' || !body.date_end.trim()) {
+            return json(res, 400, { error: { code: 'DUE_AT_REQUIRED', message: '计划截止日期 date_end 不能为空，且不允许清空' } });
+          }
+        }
         const opId = typeof body?.operation_id === 'string' && body.operation_id
           ? body.operation_id
           : `cal-plan-${planId}-v${expectedVersion}-${Date.now()}`;

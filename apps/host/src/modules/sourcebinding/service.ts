@@ -317,9 +317,13 @@ export class SourceBindingService {
       )
     if (!Array.isArray(state.result.bindings))
       throw new BindError("Mariposa 未返回来源清单。")
-    const active = state.result.bindings.map(
-      (b: { binding_id: string }) => b.binding_id,
-    )
+    // P1-2（D09/D11）：优先消费 M 派生的正式事件原文列表 event_bindings，
+    // 兼容旧版返回时仅排除明确标记 is_event_source===false 的旧引语绑定。
+    const eventRows = Array.isArray(state.result.event_bindings)
+      ? (state.result.event_bindings as Array<{ binding_id: string }>)
+      : (state.result.bindings as Array<{ binding_id: string; is_event_source?: boolean }>)
+          .filter((b) => b.is_event_source !== false)
+    const active = eventRows.map((b) => b.binding_id)
     const receipt = state.result.receipt as { binding_ids: string[] } | null
     if (
       receipt &&

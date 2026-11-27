@@ -815,6 +815,8 @@ function checkHardRules(c: Config, issues: ValidationIssue[]): void {
     [c.reasoning.stop_transcript_main_capture === false, 'reasoning.stop_transcript_main_capture 必须为 false（主采集走 SDK 实时流）'],
     [c.safety.allow_unrestricted_shell === false, 'safety.allow_unrestricted_shell 必须为 false'],
     [c.identity.allow_unverified_fallback === false, 'identity.allow_unverified_fallback 必须为 false（缺身份即阻断）'],
+    [c.wishstar.qiaosheng_token_env.trim() !== '' && c.wishstar.qiaosheng_token_env.trim() !== c.wishstar.jiaming_token_env.trim(), 'wishstar.qiaosheng_token_env 不得与 jiaming_token_env 指向同一环境变量（D06/D07 身份隔离）'],
+    [c.wishstar.readonly_token_env.trim() !== '' && c.wishstar.readonly_token_env.trim() !== c.wishstar.jiaming_token_env.trim(), 'wishstar.readonly_token_env 不得与 jiaming_token_env 指向同一环境变量'],
     // ESTOMAGO_OR_SELF_HOLD §6.2/§7：OR 控制字段硬规则（缓存 1h、禁 fallback、禁隐藏压缩）
     [c.openrouter.cache_ttl === '1h', 'openrouter.cache_ttl 必须为 1h（一小时显式缓存是产品合同，不降 5m）'],
     [c.openrouter.allow_fallbacks === false, 'openrouter.allow_fallbacks 必须为 false'],
