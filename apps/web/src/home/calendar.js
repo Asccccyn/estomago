@@ -495,9 +495,16 @@ async function openMemoryDetail(mid, hostBox, fallbackRevision) {
         bits.push(
           merged.keepMarks
             .map((k) => {
-              const who = k.keeper || k.principal_id || k.authored_by
+              const who = k.owner || k.keeper || k.principal_id || k.authored_by
               const whoLabel = who ? (AUTHOR_LABELS[who] || who) + "：" : ""
-              return whoLabel + (k.note || k.reason || k.kind || (k.active === false ? "已取消留存" : "留存") + (k.created_at ? `（${fmtLocalDay(k.created_at)}）` : ""))
+              const isRevoked = Boolean(k.revoked_at) || k.active === false || k.revoked === true
+              const detail = k.note || k.reason || k.kind || ""
+              if (isRevoked) {
+                const datePart = k.revoked_at ? `（${fmtLocalDay(k.revoked_at)}）` : ""
+                return whoLabel + "已撤销" + (detail ? `·${detail}` : "") + datePart
+              }
+              const datePart = k.created_at ? `（${fmtLocalDay(k.created_at)}）` : ""
+              return whoLabel + (detail || "留存") + datePart
             })
             .join("；"),
         )

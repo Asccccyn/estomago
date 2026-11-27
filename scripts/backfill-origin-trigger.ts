@@ -5,14 +5,18 @@
  * 默认只读 --dry-run，绝不触碰任何默认生产路径；必须显式传入 DB 路径。
  * 严格取证规则（保守原则，只采信“创建/实际拆开”发生项本身的可验证证据）：
  * - Plan 创建人读 plan_versions(version_no=1).created_by，绝不用 current_version_no 的修订者冒充创建者；
- * - memory.hold 回执仅在明确证明同事务自动新建计划（args_json 不含非空 plan_ids 且 plans.created_at === memories.created_at）时
- *   才向新建 Plan 传递来源；关联已有 plan_ids 绝不回填该已有 Plan；
+ * - memory.hold 回执沿 tool_side_effects.args_json 或真实轨迹（window_trajectories / provider_requests 的
+ *   window_id + tool_call_id）取原始工具调用参数，按 M 领域指纹（hold_domain_payload + canonical sha256）
+ *   交叉核对 idempotency_records(op:<operation_id>)，并核实同事务 plans.created_at === memories.created_at
+ *   （及 plan_memory_links），仅在证明 categories 含 plan 且未传非空 plan_ids 时才向新建 Plan 传递来源；
+ *   关联已有 plan_ids 或指纹不匹配/材料缺失时绝不回填该 Plan；
  * - heartbeat_actions 严格按发生项动作类型采信：
  *   * mariposa:memory 仅接受 kind === 'memory_hold'（绝不接受 memory_update 等编辑回执）；
  *   * mariposa:plan 仅接受 kind === 'plan_write' 且 revision === 1（或 kind === 'plan_create'）；
  *   * superposition:star 写入仅接受 kind === 'star_write'；
  *   * superposition:star 拆开接受 E 真实拆开/接星动作（star_accept / star_open / star_request_open / star_offer_accept / star_session_take）；
- * - Superposition idempotency_keys 严格按 endpoint 精确匹配（stars.create → 写入，sessions.take → 拆开，绝不采信 stars.respond）；
+ * - Superposition idempotency_keys 严格按真实 endpoint 精确匹配（stars.create → 写入，sessions.take_next → 拆开，
+ *   绝不采信 stars.respond），并支持将 E 发出的 ws:<turn_id>:<request_id>:ro 与 turns / provider_requests 唯一交叉核对；
  * - 唯一可证明（证据集合恰好 1 种来源）→ 可回填（仅更新当前为 unknown / NULL 的行）；
  * - 冲突证据（>1 种来源）或无证据（0 种来源）→ 严格保留 unknown，绝不猜测。
  *
@@ -23,6 +27,7 @@
  *     --superposition-db /path/to/superposition.sqlite3 \
  *     [--apply] [--json-out /tmp/origin-coverage-report.json]
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -112,11 +117,11 @@ function classifyPurpose(purpose: string | null | undefined): OriginTrigger | nu
 
 function classifyTurnTrigger(trigger: string | null | undefined): OriginTrigger | null {
   if (!trigger) return null;
-  if (trigger === 'keepwarm' || trigger === 'heartbeat') return 'heartbeat';
-  if (trigger === 'autonomous' || trigger === 'background' || trigger === 'reminder' || trigger === 'scheduled' || trigger === 'proactive') {
+  if (trigger === 'keepwarm' || trigger === 'heartbeat' || trigger === 'cache_keepalive') return 'heartbeat';
+  if (trigger === 'autonomous' || trigger === 'background' || trigger === 'reminder' || trigger === 'scheduled' || trigger === 'proactive' || trigger === 'proactive_turn') {
     return 'autonomous';
   }
-  if (trigger === 'user' || trigger === 'user_message' || trigger === 'chat' || trigger === 'manual' || trigger === 'program_fact' || trigger === 'continuation') {
+  if (trigger === 'user' || trigger === 'user_message' || trigger === 'user_input' || trigger === 'chat' || trigger === 'manual' || trigger === 'program_fact' || trigger === 'continuation') {
     return 'chat';
   }
   return null;
@@ -130,14 +135,155 @@ const STAR_OPEN_ACTION_KINDS = new Set([
   'star_session_take',
 ]);
 
+const HOLD_TOOL_NAMES = new Set(['memory_hold', 'mariposa_memory_hold']);
+
+/** 与 Python json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str) 逐字节一致。 */
+export function pythonCanonicalJson(v: unknown): string {
+  if (v === null || v === undefined) return 'null';
+  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(pythonCanonicalJson).join(', ') + ']';
+  if (typeof v === 'object') {
+    const rec = v as Record<string, unknown>;
+    const keys = Object.keys(rec).sort();
+    return '{' + keys.map((k) => JSON.stringify(k) + ': ' + pythonCanonicalJson(rec[k])).join(', ') + '}';
+  }
+  return JSON.stringify(String(v));
+}
+
+/** 复现 E MemoryToolsService.memoryHold 构造的 holdPayload。 */
+export function holdPayloadFromToolArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const holdPayload: Record<string, unknown> = {
+    original_title: args.original_title,
+    categories: args.categories,
+    text: args.text,
+  };
+  for (const k of ['plan_ids', 'plan_due_at', 'creation_mode', 'memory_date', 'date_confidence', 'occurred_start', 'occurred_end', 'our_words', 'raw_pending', 'source_selections', 'event_source_ranges']) {
+    if (args[k] !== undefined) holdPayload[k] = args[k];
+  }
+  if (args.mood !== undefined) {
+    holdPayload.mood = args.mood;
+  } else if (args.mood_tags !== undefined || args.mood_note !== undefined) {
+    holdPayload.mood = {
+      tags: Array.isArray(args.mood_tags) ? args.mood_tags : [],
+      ...(typeof args.mood_note === 'string' ? { text: args.mood_note } : {}),
+    };
+  }
+  return holdPayload;
+}
+
+/** 复现 M transport.hold_domain_payload(a) + corrections.atomic_write 的领域指纹算法。 */
+export function computeHoldDomainPayloadHash(holdPayload: Record<string, unknown>): string {
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(holdPayload, k) && holdPayload[k] !== undefined;
+  const domain: Record<string, unknown> = {
+    text: has('text') ? holdPayload.text : null,
+    memory_date: has('memory_date') ? holdPayload.memory_date : null,
+    date_confidence: has('date_confidence') ? holdPayload.date_confidence : 'unknown',
+    raw_pending: has('raw_pending') ? Boolean(holdPayload.raw_pending) : true,
+    original_title: has('original_title') ? holdPayload.original_title : null,
+    categories: has('categories') ? holdPayload.categories : null,
+    plan_ids: has('plan_ids') ? holdPayload.plan_ids : null,
+    mood: has('mood') ? holdPayload.mood : null,
+    our_words: has('our_words') ? holdPayload.our_words : null,
+    creation_mode: has('creation_mode') ? holdPayload.creation_mode : null,
+    occurred_start: has('occurred_start') ? holdPayload.occurred_start : null,
+    occurred_end: has('occurred_end') ? holdPayload.occurred_end : null,
+    source_selections: has('source_selections') ? holdPayload.source_selections : null,
+  };
+  if (has('plan_due_at')) domain.plan_due_at = holdPayload.plan_due_at;
+  if (has('event_source_ranges')) domain.event_source_ranges = holdPayload.event_source_ranges;
+  return crypto.createHash('sha256').update(pythonCanonicalJson(domain), 'utf8').digest('hex');
+}
+
+function isAutoCreatePlanArgs(args: Record<string, unknown>): boolean {
+  const cats = Array.isArray(args.categories) ? args.categories : [];
+  const passedPlanIds = Array.isArray(args.plan_ids) && args.plan_ids.length > 0;
+  return cats.includes('plan') && !passedPlanIds;
+}
+
+function parseJsonObject(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function normalizeToolName(raw: unknown): string {
+  return typeof raw === 'string' ? raw.replace(/^mcp__est__/, '') : '';
+}
+
+function extractHoldArgsFromMessageList(messages: unknown, outByCallId: Map<string, Record<string, unknown>[]>): void {
+  if (!Array.isArray(messages)) return;
+  const push = (callId: string, argsObj: Record<string, unknown>) => {
+    let list = outByCallId.get(callId);
+    if (!list) {
+      list = [];
+      outByCallId.set(callId, list);
+    }
+    const serialized = pythonCanonicalJson(argsObj);
+    if (!list.some((existing) => pythonCanonicalJson(existing) === serialized)) {
+      list.push(argsObj);
+    }
+  };
+  for (const item of messages) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const msg = rec.message && typeof rec.message === 'object' ? rec.message as Record<string, unknown> : rec;
+    // OpenAI / Estomago trajectory format: { role: 'assistant', tool_calls: [{ id, function: { name, arguments } }] }
+    if (Array.isArray(msg.tool_calls)) {
+      for (const tc of msg.tool_calls) {
+        if (!tc || typeof tc !== 'object') continue;
+        const call = tc as Record<string, unknown>;
+        const callId = typeof call.id === 'string' ? call.id : null;
+        if (!callId) continue;
+        const fn = call.function && typeof call.function === 'object' ? call.function as Record<string, unknown> : null;
+        const name = normalizeToolName(fn?.name ?? call.name);
+        if (!HOLD_TOOL_NAMES.has(name)) continue;
+        const parsed = parseJsonObject(fn?.arguments ?? call.arguments);
+        if (parsed) push(callId, parsed);
+      }
+    }
+    // Anthropic / SDK content blocks: { content: [{ type: 'tool_use', id, name, input }] }
+    if (Array.isArray(msg.content)) {
+      for (const blk of msg.content) {
+        if (!blk || typeof blk !== 'object') continue;
+        const b = blk as Record<string, unknown>;
+        if (b.type !== 'tool_use' || typeof b.id !== 'string') continue;
+        const name = normalizeToolName(b.name);
+        if (!HOLD_TOOL_NAMES.has(name)) continue;
+        const parsed = parseJsonObject(b.input);
+        if (parsed) push(b.id, parsed);
+      }
+    }
+  }
+}
+
+interface RequestTriggerInfo {
+  turnId: string | null;
+  trigger: OriginTrigger | null;
+}
+
 interface ExtractedEvidence {
   memory: Map<string, Set<OriginTrigger>>;
   plan: Map<string, Set<OriginTrigger>>;
   starWritten: Map<string, Set<OriginTrigger>>;
   starOpened: Map<string, Set<OriginTrigger>>;
   operationId: Map<string, Set<OriginTrigger>>;
-  /** 记录某次已核实 memory.hold 操作是否明确未传非空 plan_ids（只有明确确认未传已有 plan_ids 才允许将同事务新建计划归因于该 hold）。 */
-  holdAutoCreateProven: Map<string, boolean>;
+  turnTriggerById: Map<string, Set<OriginTrigger>>;
+  requestInfoById: Map<string, RequestTriggerInfo>;
+  /** 每个已核实 hold operation_id 对应的原始工具参数候选（来自 args_json / window_trajectories / provider_requests）。 */
+  holdArgsCandidates: Map<string, Record<string, unknown>[]>;
+  /** 每个已核实 hold operation_id 在 E tool_side_effects 记录的 memory_id。 */
+  holdMemoryByOp: Map<string, string>;
   counts: {
     estomago_hold_effects: number;
     estomago_heartbeat_actions: number;
@@ -152,7 +298,10 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
     starWritten: new Map(),
     starOpened: new Map(),
     operationId: new Map(),
-    holdAutoCreateProven: new Map(),
+    turnTriggerById: new Map(),
+    requestInfoById: new Map(),
+    holdArgsCandidates: new Map(),
+    holdMemoryByOp: new Map(),
     counts: { estomago_hold_effects: 0, estomago_heartbeat_actions: 0, estomago_operation_links: 0 },
   };
   const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
@@ -166,42 +315,119 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
       }
     }
 
-    const turnTriggerById = new Map<string, Set<OriginTrigger>>();
     if (tableExists(db, 'turns')) {
       const rows = db.prepare('SELECT id, trigger FROM turns').all() as Array<{ id: string; trigger: string }>;
       for (const r of rows) {
         const t = classifyTurnTrigger(r.trigger);
-        if (t) addEvidence(turnTriggerById, r.id, t);
+        if (t) addEvidence(ev.turnTriggerById, r.id, t);
       }
     }
+
+    const prqHoldArgsByWindow = new Map<string, Map<string, Record<string, unknown>[]>>();
+    const prqHoldArgsByTurn = new Map<string, Map<string, Record<string, unknown>[]>>();
     if (tableExists(db, 'provider_requests') && columnExists(db, 'provider_requests', 'turn_id')) {
+      const hasId = columnExists(db, 'provider_requests', 'id');
+      const hasWin = columnExists(db, 'provider_requests', 'window_id');
       const hasRunCol = columnExists(db, 'provider_requests', 'background_run_id');
       const hasPurpose = columnExists(db, 'provider_requests', 'purpose');
-      const sql = `SELECT turn_id${hasPurpose ? ', purpose' : ''}${hasRunCol ? ', background_run_id' : ''} FROM provider_requests WHERE turn_id IS NOT NULL`;
-      const rows = db.prepare(sql).all() as Array<{ turn_id: string; purpose?: string | null; background_run_id?: string | null }>;
+      const hasPayload = columnExists(db, 'provider_requests', 'payload_json');
+      const hasWire = columnExists(db, 'provider_requests', 'payload_wire_json');
+      const cols = [
+        hasId ? 'id' : 'NULL AS id',
+        hasWin ? 'window_id' : 'NULL AS window_id',
+        'turn_id',
+        hasPurpose ? 'purpose' : 'NULL AS purpose',
+        hasRunCol ? 'background_run_id' : 'NULL AS background_run_id',
+        hasPayload ? 'payload_json' : 'NULL AS payload_json',
+        hasWire ? 'payload_wire_json' : 'NULL AS payload_wire_json',
+      ];
+      const rows = db.prepare(`SELECT ${cols.join(', ')} FROM provider_requests`).all() as Array<{
+        id: string | null;
+        window_id: string | null;
+        turn_id: string | null;
+        purpose: string | null;
+        background_run_id: string | null;
+        payload_json: string | null;
+        payload_wire_json: string | null;
+      }>;
       for (const r of rows) {
         const fromRun = r.background_run_id ? runKindById.get(r.background_run_id) ?? null : null;
         const fromPurpose = classifyPurpose(r.purpose);
         const resolved = fromRun ?? fromPurpose;
-        if (resolved) {
-          const set = turnTriggerById.get(r.turn_id);
+        if (r.id) {
+          ev.requestInfoById.set(r.id, { turnId: r.turn_id, trigger: resolved });
+        }
+        if (r.turn_id && resolved) {
+          const set = ev.turnTriggerById.get(r.turn_id);
           if (fromRun || fromPurpose === 'heartbeat' || fromPurpose === 'autonomous') {
-            turnTriggerById.set(r.turn_id, new Set([resolved]));
+            ev.turnTriggerById.set(r.turn_id, new Set([resolved]));
           } else if (!set) {
-            turnTriggerById.set(r.turn_id, new Set([resolved]));
+            ev.turnTriggerById.set(r.turn_id, new Set([resolved]));
+          }
+        }
+        for (const rawJson of [r.payload_json, r.payload_wire_json]) {
+          if (!rawJson) continue;
+          let parsed: unknown;
+          try { parsed = JSON.parse(rawJson); } catch { continue; }
+          const msgs = Array.isArray(parsed)
+            ? parsed
+            : (parsed && typeof parsed === 'object' ? (parsed as { messages?: unknown }).messages : null);
+          if (!Array.isArray(msgs)) continue;
+          if (r.window_id) {
+            let m = prqHoldArgsByWindow.get(r.window_id);
+            if (!m) { m = new Map(); prqHoldArgsByWindow.set(r.window_id, m); }
+            extractHoldArgsFromMessageList(msgs, m);
+          }
+          if (r.turn_id) {
+            let m = prqHoldArgsByTurn.get(r.turn_id);
+            if (!m) { m = new Map(); prqHoldArgsByTurn.set(r.turn_id, m); }
+            extractHoldArgsFromMessageList(msgs, m);
           }
         }
       }
     }
 
+    // 读取 window_trajectories 中持久化的真实工具调用参数（按 window_id -> tool_call_id 索引）
+    const trajHoldArgsByWindow = new Map<string, Map<string, Record<string, unknown>[]>>();
+    if (tableExists(db, 'window_trajectories') && columnExists(db, 'window_trajectories', 'messages_json')) {
+      const rows = db.prepare('SELECT window_id, messages_json FROM window_trajectories').all() as Array<{
+        window_id: string; messages_json: string | null;
+      }>;
+      for (const r of rows) {
+        if (!r.window_id || !r.messages_json) continue;
+        let msgs: unknown;
+        try { msgs = JSON.parse(r.messages_json); } catch { continue; }
+        const byCall = new Map<string, Record<string, unknown>[]>();
+        extractHoldArgsFromMessageList(msgs, byCall);
+        if (byCall.size > 0) trajHoldArgsByWindow.set(r.window_id, byCall);
+      }
+    }
+
     // 1. tool_side_effects（仅已核实 committed 的 hold 创建回执）
     if (tableExists(db, 'tool_side_effects')) {
+      const hasWindowId = columnExists(db, 'tool_side_effects', 'window_id');
+      const hasToolCallId = columnExists(db, 'tool_side_effects', 'tool_call_id');
       const hasArgsJson = columnExists(db, 'tool_side_effects', 'args_json');
+      const cols = [
+        'turn_id',
+        hasWindowId ? 'window_id' : 'NULL AS window_id',
+        hasToolCallId ? 'tool_call_id' : 'NULL AS tool_call_id',
+        'memory_id',
+        'operation_id',
+        hasArgsJson ? 'args_json' : 'NULL AS args_json',
+      ];
       const rows = db.prepare(
-        `SELECT turn_id, memory_id, operation_id${hasArgsJson ? ', args_json' : ''} FROM tool_side_effects WHERE kind='hold' AND state='committed' AND verified=1`,
-      ).all() as Array<{ turn_id: string | null; memory_id: string | null; operation_id: string | null; args_json?: string | null }>;
+        `SELECT ${cols.join(', ')} FROM tool_side_effects WHERE kind='hold' AND state='committed' AND verified=1`,
+      ).all() as Array<{
+        turn_id: string | null;
+        window_id: string | null;
+        tool_call_id: string | null;
+        memory_id: string | null;
+        operation_id: string | null;
+        args_json: string | null;
+      }>;
       for (const r of rows) {
-        const triggers = r.turn_id ? turnTriggerById.get(r.turn_id) : undefined;
+        const triggers = r.turn_id ? ev.turnTriggerById.get(r.turn_id) : undefined;
         if (!triggers || triggers.size === 0) continue;
         ev.counts.estomago_hold_effects += 1;
         for (const t of triggers) {
@@ -211,15 +437,41 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
             ev.counts.estomago_operation_links += 1;
           }
         }
-        if (r.operation_id && r.args_json) {
-          try {
-            const parsedArgs = JSON.parse(r.args_json) as Record<string, unknown>;
-            const cats = Array.isArray(parsedArgs.categories) ? parsedArgs.categories : [];
-            const passedPlanIds = Array.isArray(parsedArgs.plan_ids) && parsedArgs.plan_ids.length > 0;
-            // 仅当明确包含 plan 分类且未传非空 plan_ids 时，该 hold 才是自动新建计划的直接证据
-            ev.holdAutoCreateProven.set(r.operation_id, cats.includes('plan') && !passedPlanIds);
-          } catch {
-            ev.holdAutoCreateProven.set(r.operation_id, false);
+        if (r.operation_id) {
+          if (r.memory_id) ev.holdMemoryByOp.set(r.operation_id, r.memory_id);
+          const candidates: Record<string, unknown>[] = [];
+          const seen = new Set<string>();
+          const pushCand = (obj: Record<string, unknown> | null) => {
+            if (!obj) return;
+            const key = pythonCanonicalJson(obj);
+            if (!seen.has(key)) {
+              seen.add(key);
+              candidates.push(obj);
+            }
+          };
+          // 证据源 A：tool_side_effects.args_json（如有）
+          pushCand(parseJsonObject(r.args_json));
+          // 证据源 B：window_trajectories 按 (window_id, tool_call_id) 找真实工具调用
+          if (r.window_id && r.tool_call_id) {
+            const fromTraj = trajHoldArgsByWindow.get(r.window_id)?.get(r.tool_call_id) ?? [];
+            for (const c of fromTraj) pushCand(c);
+          }
+          // 证据源 C：provider_requests.payload_json / payload_wire_json 按 (window_id/turn_id, tool_call_id) 找真实工具调用
+          if (r.tool_call_id) {
+            if (r.window_id) {
+              for (const c of prqHoldArgsByWindow.get(r.window_id)?.get(r.tool_call_id) ?? []) pushCand(c);
+            }
+            if (r.turn_id) {
+              for (const c of prqHoldArgsByTurn.get(r.turn_id)?.get(r.tool_call_id) ?? []) pushCand(c);
+            }
+          }
+          if (candidates.length > 0) {
+            const existing = ev.holdArgsCandidates.get(r.operation_id) ?? [];
+            for (const c of candidates) {
+              const key = pythonCanonicalJson(c);
+              if (!existing.some((x) => pythonCanonicalJson(x) === key)) existing.push(c);
+            }
+            ev.holdArgsCandidates.set(r.operation_id, existing);
           }
         }
       }
@@ -240,7 +492,7 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
 
         let trigger: OriginTrigger | null = runKindById.get(r.run_id) ?? null;
         if (!trigger) {
-          const fromTurn = turnTriggerById.get(r.run_id);
+          const fromTurn = ev.turnTriggerById.get(r.run_id);
           if (fromTurn && fromTurn.size === 1) {
             trigger = [...fromTurn][0]!;
           } else if (r.run_id.startsWith('turn_')) {
@@ -286,6 +538,31 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
   return ev;
 }
 
+/** 从 Superposition idempotency_keys.operation_id（如 E 发出的 ws:<turn_id>:<request_id>:ro）解析唯一可验证来源。 */
+function resolveWishstarOperationTriggers(opId: string, ev: ExtractedEvidence): Set<OriginTrigger> | null {
+  const direct = ev.operationId.get(opId);
+  if (direct && direct.size > 0) return direct;
+  const m = /^ws:([^:]+):([^:]+):ro$/.exec(opId);
+  if (!m) return null;
+  const turnId = m[1]!;
+  const requestId = m[2]!;
+  const reqInfo = ev.requestInfoById.get(requestId);
+  const turnTriggers = turnId !== 'noturn' ? ev.turnTriggerById.get(turnId) : undefined;
+  if (reqInfo) {
+    // 若 E 库同时存在 request 与 turn_id，两者必须指向同一 turn（不一致拒绝猜测）
+    if (turnId !== 'noturn' && reqInfo.turnId && reqInfo.turnId !== turnId) return null;
+    if (reqInfo.trigger) return new Set([reqInfo.trigger]);
+    if (reqInfo.turnId) {
+      const fromReqTurn = ev.turnTriggerById.get(reqInfo.turnId);
+      if (fromReqTurn && fromReqTurn.size > 0) return fromReqTurn;
+    }
+    return turnTriggers && turnTriggers.size > 0 ? turnTriggers : null;
+  }
+  // provider_requests 中未找到该 requestId 时，仅在 turnId 真实存在且唯一时采用（不靠伪造前缀猜来源）
+  if (turnTriggers && turnTriggers.size > 0) return turnTriggers;
+  return null;
+}
+
 function resolveUnique(triggers: Set<OriginTrigger> | undefined): { kind: 'unique'; value: OriginTrigger } | { kind: 'conflict' } | { kind: 'none' } {
   if (!triggers || triggers.size === 0) return { kind: 'none' };
   if (triggers.size === 1) return { kind: 'unique', value: [...triggers][0]! };
@@ -307,7 +584,10 @@ export function auditAndBackfillOriginTriggers(opts: {
         starWritten: new Map(),
         starOpened: new Map(),
         operationId: new Map(),
-        holdAutoCreateProven: new Map(),
+        turnTriggerById: new Map(),
+        requestInfoById: new Map(),
+        holdArgsCandidates: new Map(),
+        holdMemoryByOp: new Map(),
         counts: { estomago_hold_effects: 0, estomago_heartbeat_actions: 0, estomago_operation_links: 0 },
       };
 
@@ -318,6 +598,8 @@ export function auditAndBackfillOriginTriggers(opts: {
     try {
       const memCreatedAt = new Map<string, string>();
       const planCreatedAt = new Map<string, string>();
+      const planMemoryLinks = new Set<string>();
+      const hasPlanMemoryLinks = tableExists(db, 'plan_memory_links');
       if (columnExists(db, 'memories', 'created_at')) {
         for (const r of db.prepare('SELECT memory_id, created_at FROM memories').all() as Array<{ memory_id: string; created_at: string | null }>) {
           if (r.created_at) memCreatedAt.set(r.memory_id, r.created_at);
@@ -328,14 +610,26 @@ export function auditAndBackfillOriginTriggers(opts: {
           if (r.created_at) planCreatedAt.set(r.id, r.created_at);
         }
       }
+      if (hasPlanMemoryLinks) {
+        for (const r of db.prepare('SELECT plan_id, memory_id FROM plan_memory_links').all() as Array<{ plan_id: string; memory_id: string }>) {
+          planMemoryLinks.add(`${r.plan_id}::${r.memory_id}`);
+        }
+      }
 
       // Cross-link M idempotency_records with E operation_ids
       if (tableExists(db, 'idempotency_records') && ev.operationId.size > 0) {
+        const hasPayloadHash = columnExists(db, 'idempotency_records', 'payload_hash');
         const idRows = db.prepare(
-          "SELECT capability, idempotency_key, result_ref FROM idempotency_records WHERE status='completed' AND capability IN ('memory.hold', 'plan.create')",
-        ).all() as Array<{ capability: string; idempotency_key: string; result_ref: string | null }>;
+          `SELECT capability, idempotency_key, ${hasPayloadHash ? 'payload_hash' : 'NULL AS payload_hash'}, result_ref`
+          + " FROM idempotency_records WHERE status='completed' AND capability IN ('memory.hold', 'plan.create')",
+        ).all() as Array<{ capability: string; idempotency_key: string; payload_hash: string | null; result_ref: string | null }>;
         for (const row of idRows) {
-          const rawOp = row.idempotency_key.startsWith('op:') ? row.idempotency_key.slice(3) : row.idempotency_key;
+          const isTransportKey = row.idempotency_key.startsWith('t:');
+          const rawOp = row.idempotency_key.startsWith('op:')
+            ? row.idempotency_key.slice(3)
+            : isTransportKey
+              ? row.idempotency_key.slice(2)
+              : row.idempotency_key;
           const triggers = ev.operationId.get(rawOp);
           if (!triggers || !row.result_ref) continue;
           let parsed: Record<string, unknown>;
@@ -345,19 +639,34 @@ export function auditAndBackfillOriginTriggers(opts: {
               for (const t of triggers) addEvidence(ev.plan, parsed.plan_id, t);
             }
           } else if (row.capability === 'memory.hold') {
+            // memory.hold 领域幂等记录键固定为 op:<operation_id>；跳过 t: 外层传输行避免与领域 payload_hash 口径混淆
+            if (isTransportKey) continue;
             const mid = typeof parsed.memory_id === 'string' ? parsed.memory_id : null;
+            const expectedMid = ev.holdMemoryByOp.get(rawOp);
+            if (expectedMid && mid && mid !== expectedMid) continue;
             if (mid) {
               for (const t of triggers) addEvidence(ev.memory, mid, t);
             }
-            // 仅当同时满足：① hold args_json 明确证明为未传已有 plan_ids 的自动新建计划，且
-            // ② 计划 created_at 与该桶 created_at 同事务一致（且非空）时，才向新建 Plan 传递来源。
-            if (mid && ev.holdAutoCreateProven.get(rawOp) === true && Array.isArray(parsed.plan_ids)) {
-              const mTs = memCreatedAt.get(mid);
-              for (const pid of parsed.plan_ids) {
-                if (typeof pid !== 'string') continue;
-                const pTs = planCreatedAt.get(pid);
-                if (mTs && pTs && mTs === pTs) {
-                  for (const t of triggers) addEvidence(ev.plan, pid, t);
+            // 同事务自动建 Plan 严格交叉取证：
+            // ① 从 E args_json / window_trajectories / provider_requests 找到原始工具调用参数；
+            // ② 若 M 存有领域 payload_hash，按 M hold_domain_payload 算法复算指纹并要求精确命中；
+            // ③ 命中的原始参数必须明确含 categories=['plan'] 且不含非空 plan_ids；
+            // ④ M 中 plan.created_at === memory.created_at（且若存在 plan_memory_links 须有对应关联行）。
+            const candidates = ev.holdArgsCandidates.get(rawOp) ?? [];
+            if (mid && candidates.length > 0 && Array.isArray(parsed.plan_ids) && parsed.plan_ids.length > 0) {
+              const verifiedCandidates = row.payload_hash
+                ? candidates.filter((c) => computeHoldDomainPayloadHash(holdPayloadFromToolArgs(c)) === row.payload_hash)
+                : candidates;
+              const autoCreateProven = verifiedCandidates.length > 0 && verifiedCandidates.every(isAutoCreatePlanArgs);
+              if (autoCreateProven) {
+                const mTs = memCreatedAt.get(mid);
+                for (const pid of parsed.plan_ids) {
+                  if (typeof pid !== 'string') continue;
+                  const pTs = planCreatedAt.get(pid);
+                  const linkOk = !hasPlanMemoryLinks || planMemoryLinks.has(`${pid}::${mid}`);
+                  if (mTs && pTs && mTs === pTs && linkOk) {
+                    for (const t of triggers) addEvidence(ev.plan, pid, t);
+                  }
                 }
               }
             }
@@ -454,20 +763,21 @@ export function auditAndBackfillOriginTriggers(opts: {
   if (opts.superpositionDb) {
     const db = new DatabaseSync(opts.superpositionDb, { open: true, readOnly: !apply });
     try {
-      // Cross-link S idempotency_keys（严格精确匹配 endpoint：stars.create → 写入，sessions.take → 拆开；绝不采信 stars.respond）
-      if (tableExists(db, 'idempotency_keys') && ev.operationId.size > 0) {
+      // Cross-link S idempotency_keys（严格精确匹配真实 endpoint：stars.create → 写入，sessions.take_next → 拆开；绝不采信 stars.respond）
+      if (tableExists(db, 'idempotency_keys')) {
         const keyRows = db.prepare('SELECT operation_id, endpoint, result_json FROM idempotency_keys').all() as Array<{
           operation_id: string; endpoint: string; result_json: string | null;
         }>;
         for (const row of keyRows) {
-          const triggers = ev.operationId.get(row.operation_id);
-          if (!triggers || !row.result_json) continue;
+          if (!row.result_json) continue;
+          const triggers = resolveWishstarOperationTriggers(row.operation_id, ev);
+          if (!triggers || triggers.size === 0) continue;
           let parsed: Record<string, unknown>;
           try { parsed = JSON.parse(row.result_json) as Record<string, unknown>; } catch { continue; }
           if (row.endpoint === 'stars.create') {
             const sid = typeof parsed.id === 'string' ? parsed.id : null;
             if (sid) for (const t of triggers) addEvidence(ev.starWritten, sid, t);
-          } else if (row.endpoint === 'sessions.take') {
+          } else if (row.endpoint === 'sessions.take_next') {
             const starObj = parsed.star && typeof parsed.star === 'object' ? parsed.star as Record<string, unknown> : null;
             const sid = (starObj && typeof starObj.id === 'string' ? starObj.id : null)
               ?? (typeof parsed.star_id === 'string' ? parsed.star_id : null)
@@ -578,28 +888,40 @@ export function auditAndBackfillOriginTriggers(opts: {
   };
 }
 
-function parseCli(argv: string[]) {
-  const out: { estomagoDb?: string; mariposaDb?: string; superpositionDb?: string; apply: boolean; jsonOut?: string } = { apply: false };
-  for (let i = 0; i < argv.length; i++) {
+function parseCliArgs(argv: string[]): {
+  estomagoDb: string | null;
+  mariposaDb: string | null;
+  superpositionDb: string | null;
+  apply: boolean;
+  jsonOut: string | null;
+} {
+  let estomagoDb: string | null = null;
+  let mariposaDb: string | null = null;
+  let superpositionDb: string | null = null;
+  let apply = false;
+  let jsonOut: string | null = null;
+  for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i]!;
-    if (a === '--apply') out.apply = true;
-    else if (a === '--dry-run') out.apply = false;
-    else if (a === '--estomago-db' && argv[i + 1]) out.estomagoDb = argv[++i]!;
-    else if (a === '--mariposa-db' && argv[i + 1]) out.mariposaDb = argv[++i]!;
-    else if (a === '--superposition-db' && argv[i + 1]) out.superpositionDb = argv[++i]!;
-    else if (a === '--json-out' && argv[i + 1]) out.jsonOut = argv[++i]!;
+    if (a === '--estomago-db') estomagoDb = argv[++i] ?? null;
+    else if (a === '--mariposa-db') mariposaDb = argv[++i] ?? null;
+    else if (a === '--superposition-db') superpositionDb = argv[++i] ?? null;
+    else if (a === '--apply') apply = true;
+    else if (a === '--dry-run') apply = false;
+    else if (a === '--json-out') jsonOut = argv[++i] ?? null;
   }
-  return out;
+  return { estomagoDb, mariposaDb, superpositionDb, apply, jsonOut };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const cli = parseCli(process.argv.slice(2));
-  if (!cli.estomagoDb && !cli.mariposaDb && !cli.superpositionDb) {
-    console.error('用法：node scripts/backfill-origin-trigger.ts --estomago-db <path> --mariposa-db <path> --superposition-db <path> [--apply] [--json-out <path>]');
+  const cli = parseCliArgs(process.argv.slice(2));
+  if (!cli.mariposaDb && !cli.superpositionDb) {
+    console.error('Usage: node scripts/backfill-origin-trigger.ts --estomago-db <path> --mariposa-db <path> --superposition-db <path> [--apply] [--json-out <file>]');
     process.exit(2);
   }
   const report = auditAndBackfillOriginTriggers(cli);
-  const text = JSON.stringify(report, null, 2);
-  if (cli.jsonOut) fs.writeFileSync(cli.jsonOut, text + '\n', 'utf8');
-  console.log(text);
+  const out = JSON.stringify(report, null, 2);
+  if (cli.jsonOut) {
+    fs.writeFileSync(cli.jsonOut, out + '\n', 'utf8');
+  }
+  console.log(out);
 }
