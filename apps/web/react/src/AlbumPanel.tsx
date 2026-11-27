@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Heart, Image as ImageIcon, Library, Sparkles, Upload, X } from 'lucide-react'
+import { ImageViewer } from './ImageViewer'
 import { albumUploadReceipt, readAlbumUploadReceipt, reselectAlbumUpload, startAlbumUpload, uploadAlbumEntry,
   type AlbumUpload, type PhotoAlbum, type UploadAlbum } from './album-upload'
 
@@ -51,6 +52,7 @@ function opId(prefix: string): string {
 
 export default function AlbumPanel({ onClose, initialTab = 'creations' }: { onClose: () => void; initialTab?: TabKey }) {
   const [tab, setTab] = useState<TabKey>(initialTab)
+  const [viewing, setViewing] = useState<{ src: string; alt: string; fromAssistant: boolean } | null>(null)
   const [mutating, setMutating] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [openArchive, setOpenArchive] = useState<string | null>(null)
@@ -320,9 +322,9 @@ export default function AlbumPanel({ onClose, initialTab = 'creations' }: { onCl
                 ? <Empty text={tab === 'photos' ? '此相册还没有图片' : '表情包还是空的'} />
                 : entries.map((e) => (
                   <div key={e.id} className="flex items-center gap-3 rounded-2xl border border-black/10 bg-white p-2.5">
-                    <a href={`/api/v1/assets/${encodeURIComponent(e.asset_id)}/content?view=image`} target="_blank" rel="noreferrer" aria-label="预览图片">
-                      <img src={`/api/v1/assets/${encodeURIComponent(e.asset_id)}/content?view=image`} alt="" className="h-16 w-16 shrink-0 rounded-xl object-cover" />
-                    </a>
+                    <button type="button" onClick={() => setViewing({ src: `/api/v1/assets/${encodeURIComponent(e.asset_id)}/content`, alt: [e.caption, e.meaning].filter(Boolean).join(' · ') || '相册图片', fromAssistant: e.added_by !== 'qiaosheng' })} aria-label="查看大图" title="点开查看大图" className="shrink-0 cursor-zoom-in rounded-xl transition hover:brightness-[.97]">
+                      <img src={`/api/v1/assets/${encodeURIComponent(e.asset_id)}/content?view=image`} alt="" className="h-16 w-16 rounded-xl object-cover" />
+                    </button>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13px] text-[#3d3929]">{[e.caption, e.meaning].filter(Boolean).join(' · ') || '（无留言）'}</p>
                       <p className="mt-0.5 text-[11px] text-[#a3a099]">{e.added_by === 'qiaosheng' ? '乔乔' : 'char'} 收藏 · {new Date(e.created_at).toLocaleDateString()}</p>
@@ -344,6 +346,7 @@ export default function AlbumPanel({ onClose, initialTab = 'creations' }: { onCl
                 ))}
               {more}
             </div>)}
+          {viewing && <ImageViewer src={viewing.src} alt={viewing.alt} fromAssistant={viewing.fromAssistant} onClose={() => setViewing(null)} />}
           {!busy && tab === 'archives' && (archives.length === 0
             ? <Empty text="还没有对话存档——多选消息后可存为争吵/甜蜜存档" />
             : <div className="flex flex-col gap-2 pt-1">
