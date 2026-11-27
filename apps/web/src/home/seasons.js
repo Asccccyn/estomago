@@ -12,7 +12,7 @@
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const pageParams = new URLSearchParams(location.search);
   if (pageParams.get('preview') === 'phone') viewport.classList.add('editor-phone');
-  const adjusting = ['1', 'signature'].includes(pageParams.get('adjust'));
+  const adjusting = pageParams.get('adjust') === '1';
   const isDesktop = () => desktopQuery.matches && !viewport.classList.contains('editor-phone');
   const seasonNames = ['spring', 'summer', 'autumn', 'winter'];
   const seasonLabels = ['春天', '夏天', '秋天', '冬天'];
@@ -63,15 +63,11 @@
   const actions = [
     [
       { action: 'calendar', label: '日历与记忆', x: .50, y: .24, w: .96, h: .46, target: 'blossoms' },
-      { action: 'chat', label: '樱花图标，进入聊天', x: .16, y: .50, w: .32, h: .92, target: 'signature-chat', signature: true },
-      { action: 'calendar', label: 'mariposa en el estomago，进入日历', x: .665, y: .50, w: .67, h: .92, target: 'signature-calendar', signature: true },
     ],
     [
       { action: 'wishes', label: '许愿星', x: (783 - 426.5) / 426.5, y: 23 / 922, guide: 'star', target: 'stars' },
       { action: 'album', label: '相册', x: (692 - 426.5) / 426.5, y: 782 / 922, guide: 'firefly', target: 'fireflies' },
       { action: 'anniversaries', label: '纪念日', x: .24, y: .89, w: .31, h: .10, target: 'flowers' },
-      { action: 'chat', label: '星潮印记，进入聊天', x: .18, y: .5, w: .34, h: .9, target: 'signature-chat', signature: true },
-      { action: 'calendar', label: '全世界的水都会重逢，进入日历', x: .675, y: .5, w: .65, h: .9, target: 'signature-calendar', signature: true },
     ],
     [{ action: 'moments', label: '朋友圈', x: (1231 - 853) / 426.5, y: 150 / 922, point: true, target: 'maple-leaf' }],
     [
@@ -80,35 +76,6 @@
       { action: 'upstairs', label: '二楼', x: .41, y: .17, w: .14, h: .13, target: 'red-thread' },
     ],
   ];
-  const signatures = [
-    {
-      season: 0, storageKey: 'estomago-signature-layout-v1',
-      defaults: { x: .615, y: .9384465459788169, width: .77 }, aspectRatio: 3,
-      image: '/home/assets/seasons/spring-mariposa-signature.png', imageSize: [2172, 724],
-    },
-    {
-      season: 1, storageKey: 'estomago-signature-layout-summer-v1',
-      defaults: { x: .5, y: .52, width: .88 }, aspectRatio: 3.2,
-      image: '/home/assets/seasons/summer-water-reunion.png?v=20261106-tide2', imageSize: [2172, 724],
-      poem: [
-        'All the waters of the world',
-        'will meet again.',
-        'The Arctic Ocean and the Nile',
-        'will mingle in rain-laden clouds.',
-      ],
-    },
-  ];
-  for (const signature of signatures) {
-    signature.layout = { ...signature.defaults };
-    try {
-      const stored = JSON.parse(localStorage.getItem(signature.storageKey));
-      if (stored?.version === 1 && Number.isFinite(stored.x) && stored.x >= 0 && stored.x <= 1 &&
-          Number.isFinite(stored.y) && stored.y >= 0 && stored.y <= 1 &&
-          Number.isFinite(stored.width) && stored.width >= .3 && stored.width <= 1) {
-        Object.assign(signature.layout, { x: stored.x, y: stored.y, width: stored.width });
-      }
-    } catch {}
-  }
   const requestedSeason = seasonNames.indexOf(pageParams.get('season'));
   let current = requestedSeason < 0 ? 0 : requestedSeason;
   let destination = null;
@@ -124,9 +91,6 @@
   let elapsed = 0;
   const scenes = [];
   const pairs = [];
-  const signatureLayer = document.createElement('div');
-  signatureLayer.className = 'signature-layer';
-  world.append(signatureLayer);
 
   function poseStyle(kind, pose, frame = 0) {
     const sheet = POSE_SHEETS[pose];
@@ -162,51 +126,6 @@
     scene.dataset.season = seasonNames[season];
     scene.setAttribute('aria-label', seasonLabels[season]);
     scene.style.left = `${season * 25}%`;
-    const signatureConfig = signatures.find(config => config.season === season);
-    const signature = signatureConfig ? document.createElement('nav') : null;
-    if (signature) {
-      const signatureScene = document.createElement('div');
-      signatureScene.className = 'signature-scene';
-      signatureScene.style.left = `${season * 25}%`;
-      signatureConfig.scene = signatureScene;
-      signatureLayer.append(signatureScene);
-      signatureConfig.element = signature;
-      signature.className = `season-signature ${seasonNames[season]}-signature`;
-      signature.dataset.signatureSeason = seasonNames[season];
-      signature.style.aspectRatio = String(signatureConfig.aspectRatio);
-      signature.setAttribute('aria-label', `${seasonLabels[season]}水彩导航`);
-      const image = document.createElement('img');
-      image.src = signatureConfig.image;
-      image.alt = '';
-      [image.width, image.height] = signatureConfig.imageSize;
-      image.draggable = false;
-      signature.append(image);
-      if (signatureConfig.poem) {
-        const poem = document.createElement('p');
-        poem.className = 'signature-poem';
-        signatureConfig.poem.forEach((line, index) => {
-          const row = document.createElement('span');
-          row.textContent = line + (index < signatureConfig.poem.length - 1 ? ' ' : '');
-          poem.append(row);
-        });
-        signature.append(poem);
-      }
-      signatureScene.append(signature);
-      const toggle = document.createElement('button');
-      signatureConfig.toggle = toggle;
-      toggle.type = 'button';
-      toggle.className = 'scene-hotspot signature-toggle';
-      toggle.dataset.signatureSeason = seasonNames[season];
-      toggle.setAttribute('aria-label', `隐藏${seasonLabels[season]}水印`);
-      toggle.setAttribute('aria-expanded', 'true');
-      toggle.addEventListener('click', () => {
-        if (busy || adjusting) return;
-        signature.hidden = !signature.hidden;
-        toggle.setAttribute('aria-expanded', String(!signature.hidden));
-        toggle.setAttribute('aria-label', `${signature.hidden ? '显示' : '隐藏'}${seasonLabels[season]}水印`);
-      });
-      signatureScene.append(toggle);
-    }
     for (const detail of actions[season]) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -222,7 +141,7 @@
         if (detail.subject) payload.subject = detail.subject;
         document.dispatchEvent(new CustomEvent('home:action', { detail: payload, bubbles: true, cancelable: true }));
       });
-      (detail.signature ? signature : scene).append(button);
+      scene.append(button);
     }
     const pair = document.createElement('button');
     pair.type = 'button';
@@ -245,7 +164,6 @@
   }
   function updateAccessibleScenes() {
     for (let i = 0; i < 4; i++) scenes[i].inert = busy || (!isDesktop() && i !== current);
-    for (const signature of signatures) signature.scene.inert = busy || (!isDesktop() && signature.season !== current);
     viewport.dataset.season = seasonNames[current];
     viewport.dataset.busy = String(busy);
   }
@@ -257,17 +175,6 @@
     width = height * ratio;
     panelWidth = width / 4;
     cameraY = (viewport.clientHeight - height) / 2;
-    for (const signature of signatures) {
-      Object.assign(signature.element.style, {
-        left: `${signature.layout.x * 100}%`, top: `${signature.layout.y * 100}%`, width: `${signature.layout.width * 100}%`,
-      });
-      // Keep each toggle inside its season's visible corner after the cover crop.
-      const sceneLeft = isDesktop() ? cameraX(0) + signature.season * panelWidth : (viewport.clientWidth - panelWidth) / 2;
-      Object.assign(signature.toggle.style, {
-        left: `calc(max(8px, env(safe-area-inset-left)) + ${Math.max(0, -sceneLeft)}px)`,
-        bottom: `calc(max(12px, env(safe-area-inset-bottom)) + ${Math.max(0, -cameraY)}px)`,
-      });
-    }
     const visibleBottom = (viewport.clientHeight - cameraY - 44) / height;
     for (let i = 0; i < resting.length; i++) {
       const spriteSize = panelWidth * SPRITE_WIDTH;
@@ -414,9 +321,7 @@
         pair.hidden = index === 0 ? false : index === 3 ? true : pairs[index].hidden;
         pair.tabIndex = -1;
       });
-      const springSignatures = signatureLayer.cloneNode(true);
-      springSignatures.querySelectorAll('.scene-hotspot').forEach(node => node.remove());
-      outside.append(painting, springScenes, springSignatures);
+      outside.append(painting, springScenes);
       for (const id of ['field-foreground', 'bedding-foreground']) {
         const foreground = document.getElementById(id).cloneNode(true);
         foreground.removeAttribute('id');
@@ -601,8 +506,6 @@
 
   if (adjusting) {
     viewport.dataset.adjusting = 'true';
-    const signature = signatures.find(config => config.season === requestedSeason) ?? signatures[0];
-    // Editing methods are exposed only here; saved signature layouts also apply to normal visits.
     window.estomagoPositionEditor = {
       read: () => resting.map(({ x, groundY, groundOffsets, xOffsets, bodySizes, rotations, frontAnimal }) => ({
         x, groundY, groundOffsets: [...groundOffsets], xOffsets: [...xOffsets], bodySizes: [...bodySizes],
@@ -621,21 +524,6 @@
       preview(mode) {
         viewport.classList.toggle('editor-phone', mode === 'phone');
         layout();
-      },
-      signature: {
-        selector: `.${seasonNames[signature.season]}-signature`,
-        season: signature.season,
-        seasonName: seasonNames[signature.season],
-        aspectRatio: signature.aspectRatio,
-        defaults: { ...signature.defaults },
-        read: () => ({ ...signature.layout }),
-        update(config) {
-          Object.assign(signature.layout, config);
-          layout();
-        },
-        save() {
-          localStorage.setItem(signature.storageKey, JSON.stringify({ version: 1, ...signature.layout }));
-        },
       },
       dimensions: () => ({ panelWidth, height }),
     };
