@@ -265,3 +265,24 @@ test('写失败保留完整意图；定时任务不重发，手动一次只发�
   assert.equal(first.status,'failed');assert.ok(first.pending_segments_json);assert.equal(svc.dueNow(),false);
   bindResult='ok';await svc.recalculate('pending-write',first.revision);assert.equal(calls,2);assert.equal(svc.job('pending-write')!.status,'bound');
 });
+test('2026-11-27 复盘：判断提示词含字面 json（DS json_object 硬性要求）；适配器 400 带回有界错误体', async () => {
+  // 复盘：11-21 前绑定成功、11-23 起同一配置同一代码全 400——最可能是 DS 对
+  // response_format=json_object 的"提示词须含字面 json"要求开始严格执行。
+  seedHoldAndConversation('mem_json_fix', new Date(new Date(SourceBindingService.lastBoundary()).getTime() - 1800_000).toISOString());
+  const prompts: string[] = [];
+  const glm: GlmChatTransport = async (body) => {
+    prompts.push((body as { messages: Array<{ content: string }> }).messages[0]!.content);
+    return { status: 200, json: { choices: [{ message: { content: JSON.stringify({ match: false, reason: 'x' }) } }] } };
+  };
+  await makeService(glm).runBatch();
+  assert.ok(prompts.length >= 1 && prompts.every(p => p.includes('json')), '判断提示词含字面 json');
+  const glm400 = new GlmChatAdapter({ baseUrl: 'http://synthetic', apiKeyEnv: 'EST_TEST_GLM_KEY', model: 'glm-test',
+    transport: async () => ({ status: 400, json: { error: { message: "Invalid request: the word 'json' must appear in\nthe prompt (id: req_x)" } } }) });
+  const r = await glm400.chat([{ role: 'user', content: 'q' }], { responseJson: true });
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.ok(r.reason.startsWith('HTTP 400：'), '状态码保留');
+    assert.ok(r.reason.includes('must appear in the prompt'), '服务商错误消息带回（有界）');
+    assert.ok(!r.reason.includes('\n'), '换行压平');
+  }
+});

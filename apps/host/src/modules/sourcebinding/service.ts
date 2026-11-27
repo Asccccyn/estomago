@@ -363,7 +363,7 @@ export class SourceBindingService {
       this.finish(job, "no_match", "在可核对的聊天范围内没有找到原文。")
       return
     }
-    const prompt = `判断记忆的可靠原文。只选择下面实际出现的消息 ID；不同会话或不连续段须分开，复述不能冒充当时的事件。无可靠匹配返回 {"match":false,"reason":"原因"}，匹配返回 {"match":true,"ranges":[{"start":"消息ID","end":"消息ID","basis":"依据"}]}。
+    const prompt = `判断记忆的可靠原文。只选择下面实际出现的消息 ID；不同会话或不连续段须分开，复述不能冒充当时的事件。结论以 json 格式返回：无可靠匹配返回 {"match":false,"reason":"原因"}，匹配返回 {"match":true,"ranges":[{"start":"消息ID","end":"消息ID","basis":"依据"}]}。
 记忆标题：${String(mem.result.original_title ?? "")}
 记忆正文：${String(mem.result.text ?? "")}
 候选消息：

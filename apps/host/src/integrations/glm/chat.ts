@@ -60,7 +60,14 @@ export class GlmChatAdapter {
     }
     if (res.status === 429) return { ok: false, retryable: true, reason: '限流；稍后重试' };
     if (res.status >= 500) return { ok: false, retryable: true, reason: `上游 ${res.status} 明确失败，可重试` };
-    if (res.status < 200 || res.status >= 300) return { ok: false, retryable: false, reason: `HTTP ${res.status}` };
+    if (res.status < 200 || res.status >= 300) {
+      // 2026-11-27 复盘：DS 原文绑定 11-23 起全线 400，但错误体被丢弃、库里只剩
+      // "HTTP 400"无法定位。所有非 2xx 都带上服务商错误消息（有界、去换行），
+      // 落到 source_bind_jobs.detail 供下一次复盘。
+      const em = ((res.json as { error?: { message?: unknown } } | null)?.error?.message);
+      const brief = typeof em === 'string' && em.length > 0 ? `：${em.replace(/\s+/g, ' ').slice(0, 160)}` : '';
+      return { ok: false, retryable: false, reason: `HTTP ${res.status}${brief}` };
+    }
     const content = (res.json as { choices?: Array<{ message?: { content?: unknown } }> } | null)?.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || content.length === 0) return { ok: false, retryable: false, reason: '响应缺正文内容' };
     return { ok: true, content };
