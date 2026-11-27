@@ -492,13 +492,14 @@ export class MariposaClient {
     // 通用传输幂等承担 claim/终态重放/崩溃恢复；不是只收字段不执行
     return this.transport('plan.create', payload, undefined, { idempotency_key: args.operationId });
   }
-  async planUpdate(args: { planId: string; expectedVersion: number; title?: string; content?: string; state?: string; startsAt?: string; dueAt?: string; operationId: string }): Promise<MariposaCallResult> {
+  async planUpdate(args: { planId: string; expectedVersion: number; title?: string; content?: string; state?: string; startsAt?: string; dueAt?: string; dateEnd?: string; operationId: string }): Promise<MariposaCallResult> {
     const payload: Record<string, unknown> = { plan_id: args.planId, expected_version: args.expectedVersion, operation_id: args.operationId };
     if (typeof args.title === 'string') payload.title = args.title;
     if (typeof args.content === 'string') payload.content = args.content;
     if (typeof args.state === 'string') payload.state = args.state;
     if (typeof args.startsAt === 'string') payload.starts_at = args.startsAt;
     if (typeof args.dueAt === 'string') payload.due_at = args.dueAt;
+    if (typeof args.dateEnd === 'string') payload.date_end = args.dateEnd;
     return this.transport('plan.update', payload, undefined, { idempotency_key: args.operationId });
   }
   async planSetState(cap: 'plan.complete' | 'plan.cancel', planId: string, expectedVersion: number): Promise<MariposaCallResult> {

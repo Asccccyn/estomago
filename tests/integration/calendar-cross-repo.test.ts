@@ -330,6 +330,17 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   const plans28 = await getJson('/api/v1/calendar/day/items?date=2026-11-28&source=plans');
   assert.equal((plans28.items as unknown[]).length, 1);
 
+  // 二轮复审 P1-4：经 E HTTP 传兼容别名 date_end 必须真实透传至 M 并改期（绝不假装 200 忽略）
+  const aliasMoveRes = await fetch(`${eBase}/api/v1/calendar/plans/${encodeURIComponent(planId)}/update`, {
+    method: 'POST',
+    headers: { Cookie: cookie, Origin: eBase, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: 2, date_end: '2026-11-29' }),
+  });
+  assert.equal(aliasMoveRes.status, 200);
+  const planMoved = await getJson(`/api/v1/calendar/plans/${encodeURIComponent(planId)}`);
+  assert.equal(planMoved.deadline_date, '2026-11-29');
+  assert.equal(planMoved.due_at, '2026-11-29');
+
   // 6. E 星星日列表（今天）：隐藏星只回匿名数量 1（排除心跳星），绝不泄露 hiddenStarId / 绝密正文；宿主用户私人星可读且点击才计 view
   const starsToday = await getJson(`/api/v1/calendar/day/items?date=${todaySh}&source=stars`);
   const starsJson = JSON.stringify(starsToday);

@@ -317,18 +317,23 @@ export class SourceBindingService {
       )
     if (!Array.isArray(state.result.bindings))
       throw new BindError("Mariposa 未返回来源清单。")
-    // P1-2（D09/D11）：优先消费 M 派生的正式事件原文列表 event_bindings，
-    // 兼容旧版返回时仅排除明确标记 is_event_source===false 的旧引语绑定。
+    // 二轮复审 P1-1（D11/§12）：
+    // - activeEventIds（正式事件原文，含 memory_source_spans）用于判断是否已有事件原文、能否跳过匹配；
+    // - allBindingIds（全量 memory_source_bindings，含旧引语绑定）用于提交给 M verify_binding_snapshot 的并发快照，
+    //   避免仅含旧引语绑定的桶在提交正式事件原文时触发 EVENT_SOURCE_STATE_CHANGED。
+    const allBindingIds = (state.result.bindings as Array<{ binding_id: string }>).map(
+      (b) => b.binding_id,
+    )
     const eventRows = Array.isArray(state.result.event_bindings)
       ? (state.result.event_bindings as Array<{ binding_id: string }>)
       : (state.result.bindings as Array<{ binding_id: string; is_event_source?: boolean }>)
           .filter((b) => b.is_event_source !== false)
-    const active = eventRows.map((b) => b.binding_id)
+    const activeEventIds = eventRows.map((b) => b.binding_id)
     const receipt = state.result.receipt as { binding_ids: string[] } | null
     if (
       receipt &&
       receipt.binding_ids.length &&
-      receipt.binding_ids.every((id) => active.includes(id))
+      receipt.binding_ids.every((id) => activeEventIds.includes(id))
     ) {
       this.finish(job, "bound", "已核实上次写入回执。", receipt.binding_ids)
       return
@@ -336,22 +341,22 @@ export class SourceBindingService {
     // Only a legacy partial write can have confirmed segments before a new decision.
     const prior: string[] = JSON.parse(job.binding_ids_json ?? "[]")
     if (
-      active.length &&
+      activeEventIds.length &&
       (!manual ||
         !job.pending_segments_json ||
-        active.some((id) => !prior.includes(id)))
+        activeEventIds.some((id) => !prior.includes(id)))
     ) {
       this.finish(
         job,
         "skipped_existing",
         "该桶已有有效来源，保留当前绑定。",
-        prior.filter((id) => active.includes(id)),
+        prior.filter((id) => activeEventIds.includes(id)),
       )
       return
     }
     job.memory_version = version
     job.operation_id = genId("sbo")
-    job.binding_ids_json = JSON.stringify(active)
+    job.binding_ids_json = JSON.stringify(allBindingIds)
     this.db
       .prepare(`UPDATE source_bind_jobs SET operation_id=?,memory_version=?,binding_ids_json=?,
       pending_segments_json=NULL,status='pending',detail=NULL,updated_at=? WHERE id=?`)

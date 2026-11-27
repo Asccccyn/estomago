@@ -115,12 +115,23 @@ export class WishstarClient {
     return this.getJson(`/api/calendar/special-dates/month?month=${encodeURIComponent(month)}`, token, signal);
   }
 
-  /** 日历只读投影：特殊日期按日。 */
-  async specialDatesDay(date: string, signal?: AbortSignal): Promise<WishstarResult> {
+  /** 日历只读投影：特殊日期按日（透传分页与 origin_group 至 S）。 */
+  async specialDatesDay(
+    date: string,
+    optsOrSignal?: AbortSignal | { cursor?: string; limit?: number; originGroup?: 'normal' | 'unverified' },
+    maybeSignal?: AbortSignal,
+  ): Promise<WishstarResult> {
     const readonlyTok = this.readonlyEnv.trim() !== this.jiamingEnv.trim() ? this.token(this.readonlyEnv) : null;
     const token = readonlyTok ?? this.ownerToken();
     if (!token) return { status: 503, body: { error_code: 'WISHSTAR_NOT_CONFIGURED', detail: '许愿星只读凭据未配置' } };
-    return this.getJson(`/api/calendar/special-dates/day?date=${encodeURIComponent(date)}`, token, signal);
+    const isSignal = optsOrSignal && typeof (optsOrSignal as AbortSignal).aborted === 'boolean';
+    const opts = isSignal ? {} : ((optsOrSignal as { cursor?: string; limit?: number; originGroup?: 'normal' | 'unverified' }) ?? {});
+    const signal = isSignal ? (optsOrSignal as AbortSignal) : maybeSignal;
+    const qs = new URLSearchParams({ date });
+    if (opts.cursor) qs.set('cursor', opts.cursor);
+    if (opts.limit) qs.set('limit', String(opts.limit));
+    if (opts.originGroup) qs.set('origin_group', opts.originGroup);
+    return this.getJson(`/api/calendar/special-dates/day?${qs.toString()}`, token, signal);
   }
 
   /** 日历只读投影：星月摘要（必须用经核验的宿主用户本人凭据，严禁用 jiaming 替代，零 view 副作用）。 */

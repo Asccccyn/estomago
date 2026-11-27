@@ -155,6 +155,7 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
   const planUpdates: Array<Record<string, unknown>> = [];
   const requestedSources = new Set<string>();
   let unverifiedAttempts = 0;
+  let diaryPage2Attempts = 0;
   let resolveSlowQiaosheng!: (v: unknown) => void;
   const slowQiaosheng = new Promise((r) => { resolveSlowQiaosheng = r; });
 
@@ -224,7 +225,7 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
               title: '精确时刻计划',
               state: 'planned',
               version: 1,
-              due_at: '2026-11-27T16:30:00Z',
+              due_at: '2026-11-27T16:30:45.123456Z',
               deadline_date: '2026-11-28',
               due_precision: 'datetime',
             }],
@@ -287,7 +288,7 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
           version: 1,
           title: '精确时刻计划',
           content: '00:30 截止',
-          due_at: '2026-11-27T16:30:00Z',
+          due_at: '2026-11-27T16:30:45.123456Z',
           deadline_date: '2026-11-28',
           due_precision: 'datetime',
           links: [],
@@ -311,6 +312,7 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
             next_cursor: 'p1',
             sections: {
               memory: { memory_date: '2026-11-28', text: '第一段正文。' },
+              mood: [{ tags: ['开心'], text: '长心情前段', partial_item: true, item_index: null, text_range: [0, 5] }],
               source: [
                 { text: '第一条原文' + '甲'.repeat(70) + '尾部一号' },
                 { text: '第二条原文' },
@@ -335,8 +337,8 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
           sections: {
             memory: { text: '第二段正文。' },
             categories: ['sweet'],
-            mood: { tags: ['开心'], text: '后来页合并的心情' },
-            keeps: [{ note: '永久留存标记' }],
+            mood: [{ tags: ['开心'], text: '后来页合并的心情尾部', partial_item: true, item_index: null, text_range: [5, 15] }],
+            keeps: { marks: [{ keeper: 'qiaosheng', active: true, created_at: '2026-11-28T01:00:00Z' }], active_keepers: ['qiaosheng'] },
             source: [{ text: '第五条原文完整可见尾部五号' }],
             relations: [
               { domain: 'memory_relation', relation_type: 'related_to', other: { memory_id: 'm_other', title: '普通记忆关系对象', date: '2026-11-01' } },
@@ -345,17 +347,49 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
         }),
       };
     }
+    if (p === 'memory/m_page2') {
+      // 二轮复审 P1-2：M 无事件原文时返回 EVENT_SOURCE_UNBOUND 哨兵对象，前端不得显示为“已绑定原文（0 条可读，1 条暂不可读）”
+      return {
+        ok: true, status: 200,
+        json: async () => ({
+          memory_id: 'm_page2',
+          source_count: 0,
+          event_source_status: 'unbound',
+          complete: true,
+          next_cursor: null,
+          sections: {
+            memory: { memory_date: '2026-11-28', text: '无原文的桶' },
+            categories: ['daily'],
+            source: [{ unavailable: true, reason: 'EVENT_SOURCE_UNBOUND' }],
+          },
+        }),
+      };
+    }
     if (p === 'diary') {
       const a = url.searchParams.get('author') ?? '';
+      const cid = url.searchParams.get('cursor_id');
       if (a === 'qiaosheng') {
         const res = await slowQiaosheng;
         return { ok: true, status: 200, json: async () => res };
+      }
+      if (cid) {
+        diaryPage2Attempts += 1;
+        if (diaryPage2Attempts === 1) {
+          return { ok: false, status: 503, json: async () => ({ error: { message: '日记续页 503' } }) };
+        }
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            items: [{ memory_id: 'd_jm_2', author: 'jiaming', original_title: 'char日记第二页', memory_date: '2026-11-27', created_at: '2026-11-27T01:00:00Z', excerpt: '重试成功' }],
+            next_cursor: null,
+          }),
+        };
       }
       return {
         ok: true, status: 200,
         json: async () => ({
           items: [{ memory_id: 'd_jm', author: 'jiaming', original_title: 'char日记', memory_date: '2026-11-28', created_at: '2026-11-28T01:00:00Z', excerpt: '仅char' }],
-          next_cursor: null,
+          next_cursor: { memory_date: '2026-11-28', memory_id: 'd_jm' },
         }),
       };
     }
@@ -381,19 +415,27 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
   await flush();
   assert.ok(sectionsEl.textContent.includes('第二页记忆'), '点击加载更多必须把第二页落屏');
 
-  // P1-3：打开完整桶后合并多页分类/心情/留存/普通记忆关系/全部5条长原文（无60字和4条截断）
-  const openBucketBtn = sectionsEl.findAll((el) => el.tagName === 'BUTTON' && el.textContent === '查看完整桶')[0]!;
-  await openBucketBtn.onclick!();
+  // P1-3 & 二轮 P1-2：打开完整桶后合并多页分类/分片长心情/真实 keeps 对象/普通记忆关系/全部5条长原文
+  const openBucketBtns = sectionsEl.findAll((el) => el.tagName === 'BUTTON' && el.textContent === '查看完整桶');
+  await openBucketBtns[0]!.onclick!();
   await flush();
   const bucketText = sectionsEl.textContent;
   assert.ok(bucketText.includes('sweet'), '合并后续页分类');
-  assert.ok(bucketText.includes('后来页合并的心情'), '合并后续页心情');
-  assert.ok(bucketText.includes('永久留存标记'), '展示留存标记');
+  assert.ok(bucketText.includes('长心情前段后来页合并的心情尾部'), '合并数组分片长心情全段');
+  assert.ok(bucketText.includes('留存标记：') && bucketText.includes('留存人：我'), '按 M 真实 keeps 对象渲染留存人及留存标记');
   assert.ok(bucketText.includes('普通记忆关系对象'), '展示非 plan_link 普通记忆关系');
   assert.ok(bucketText.includes('尾部一号'), '长原文尾部不得被 60 字截断');
   assert.ok(bucketText.includes('第五条原文完整可见尾部五号'), '第五条原文不得被截断');
 
-  // P0-1：打开精确时刻计划详情 → 原样保存零请求 → 仅改日期保留 00:30 时刻 → 勾选全天才转 YYYY-MM-DD
+  // 二轮 P1-2：无事件原文（含 M EVENT_SOURCE_UNBOUND 哨兵）详情内显示“缺少原文”与“DS 一键匹配”，不得误显为“已绑定原文”
+  await openBucketBtns[1]!.onclick!();
+  await flush();
+  const page2Detail = openBucketBtns[1]!.parent!.parent!.findAll((el) => el.className === 'detail-box')[0]!;
+  assert.ok(page2Detail.textContent.includes('缺少原文'));
+  assert.ok(!page2Detail.textContent.includes('已绑定原文'));
+  assert.ok(page2Detail.findAll((el) => el.tagName === 'BUTTON' && el.textContent === 'DS 一键匹配').length === 1);
+
+  // P0-1 & 二轮 P1-5：打开精确时刻（含小数秒 .123456）计划详情 → 原样保存零请求 → 仅改日期保留 00:30:45.123456+08:00 → 勾选全天才转 YYYY-MM-DD
   const openPlanBtn = sectionsEl.findAll((el) => el.tagName === 'BUTTON' && el.textContent === '详情')[0]!;
   await openPlanBtn.onclick!();
   await flush();
@@ -409,12 +451,12 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
   await savePlanBtn.onclick!();
   assert.equal(planUpdates.length, 0, '未改值点击保存不得写新版本');
 
-  // 仅改日期到 2026-11-29：保留 00:30:00+08:00
+  // 仅改日期到 2026-11-29：保留 00:30:45.123456+08:00
   dateInput.value = '2026-11-29';
   await savePlanBtn.onclick!();
   await flush();
   assert.equal(planUpdates.length, 1);
-  assert.equal(planUpdates[0]!.due_at, '2026-11-29T00:30:00+08:00');
+  assert.equal(planUpdates[0]!.due_at, '2026-11-29T00:30:45.123456+08:00');
 
   // 重新打开并显式勾选“全天”：才转为 YYYY-MM-DD
   const openPlanBtn2 = sectionsEl.findAll((el) => el.tagName === 'BUTTON' && el.textContent === '详情')[0]!;
@@ -456,6 +498,17 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
   const diaryText = byId.get('diary-items')!.textContent;
   assert.ok(diaryText.includes('char日记'));
   assert.ok(!diaryText.includes('过期宿主用户日记'), '过期作者响应绝不得混入当前作者列表');
+
+  // 二轮复审残项：日记第二页 503 失败后按钮恢复可点并可重试成功
+  const diaryMoreBtn = byId.get('diary-items')!.querySelector('button.diary-load-more')!;
+  assert.ok(diaryMoreBtn);
+  await diaryMoreBtn.onclick!();
+  await flush();
+  assert.equal(diaryMoreBtn.disabled, false, '日记续页失败后不得持续禁用');
+  assert.ok(diaryMoreBtn.textContent.includes('重试'));
+  await diaryMoreBtn.onclick!();
+  await flush();
+  assert.ok(byId.get('diary-items')!.textContent.includes('char日记第二页'));
 });
 
 test('P1-11：Wishstar 配置拒绝角色环境变量碰撞，且客户端核验 /api/auth/me 阻止非宿主用户凭据读私人星', async () => {
@@ -507,7 +560,7 @@ test('P1-11：Wishstar 配置拒绝角色环境变量碰撞，且客户端核验
   }
 });
 
-test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（dry-run 报告 + 唯一回填 + 冲突/无证据保 unknown + 幂等）', () => {
+test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮四项反例：v2 编辑者、关联已有 plan_ids、memory_update、star_accept 与 stars.respond）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'est-origin-bf-'));
   try {
     const ePath = path.join(dir, 'est.sqlite3');
@@ -519,7 +572,7 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（dry-run �
       CREATE TABLE background_runs(id TEXT PRIMARY KEY, kind TEXT NOT NULL);
       CREATE TABLE turns(id TEXT PRIMARY KEY, trigger TEXT NOT NULL);
       CREATE TABLE provider_requests(id TEXT PRIMARY KEY, turn_id TEXT, purpose TEXT, background_run_id TEXT);
-      CREATE TABLE tool_side_effects(id TEXT PRIMARY KEY, turn_id TEXT, kind TEXT, state TEXT, verified INTEGER, memory_id TEXT, operation_id TEXT);
+      CREATE TABLE tool_side_effects(id TEXT PRIMARY KEY, turn_id TEXT, kind TEXT, state TEXT, verified INTEGER, memory_id TEXT, operation_id TEXT, args_json TEXT);
       CREATE TABLE heartbeat_actions(run_id TEXT, call_id TEXT, action_json TEXT);
 
       INSERT INTO background_runs VALUES ('run_hb_1', 'keepwarm');
@@ -531,81 +584,143 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（dry-run �
       INSERT INTO provider_requests VALUES ('pr2', 'turn_hb_1', 'cache_keepalive', 'run_hb_1');
       INSERT INTO provider_requests VALUES ('pr3', 'turn_auto_1', 'proactive_turn', 'run_auto_1');
 
-      -- 唯一 chat 证据（memory + 自动建 plan 经 operation_id 关联）
-      INSERT INTO tool_side_effects VALUES ('e1', 'turn_chat_1', 'hold', 'committed', 1, 'mem_chat', 'op_chat_1');
+      -- 1) 唯一 chat 自动新建计划证据（args_json 含 plan 分类且无 plan_ids + created_at 同事务一致）
+      INSERT INTO tool_side_effects VALUES ('e1', 'turn_chat_1', 'hold', 'committed', 1, 'mem_chat', 'op_chat_1', '{"categories":["plan"],"original_title":"新计划"}');
+      -- 2) 反例2：chat hold 仅关联已有 plan_existing（args_json 传了 plan_ids），绝不能把 plan_existing 归为 chat
+      INSERT INTO tool_side_effects VALUES ('e1b', 'turn_chat_1', 'hold', 'committed', 1, 'mem_link_old_plan', 'op_chat_link', '{"categories":["plan"],"plan_ids":["plan_existing"]}');
       -- 唯一 heartbeat 证据
-      INSERT INTO tool_side_effects VALUES ('e2', 'turn_hb_1', 'hold', 'committed', 1, 'mem_hb', 'op_hb_1');
+      INSERT INTO tool_side_effects VALUES ('e2', 'turn_hb_1', 'hold', 'committed', 1, 'mem_hb', 'op_hb_1', '{"categories":["daily"]}');
       -- 冲突证据（chat + heartbeat 指向同一 mem_conflict）
-      INSERT INTO tool_side_effects VALUES ('e3', 'turn_chat_1', 'hold', 'committed', 1, 'mem_conflict', 'op_cf_1');
-      INSERT INTO tool_side_effects VALUES ('e4', 'turn_hb_1', 'hold', 'committed', 1, 'mem_conflict', 'op_cf_2');
+      INSERT INTO tool_side_effects VALUES ('e3', 'turn_chat_1', 'hold', 'committed', 1, 'mem_conflict', 'op_cf_1', '{"categories":["daily"]}');
+      INSERT INTO tool_side_effects VALUES ('e4', 'turn_hb_1', 'hold', 'committed', 1, 'mem_conflict', 'op_cf_2', '{"categories":["daily"]}');
 
-      -- heartbeat_actions 证据：心跳写星 + 自主写星 + 聊天抽卡写星
+      -- 反例3：heartbeat_actions 里只有 memory_update 编辑回执，绝不能当成 mem_edited_only 的创建证据
+      INSERT INTO heartbeat_actions VALUES ('turn_chat_1', 'c_upd', '{"kind":"memory_update","status":"committed","operationId":"op_upd_1","source":{"namespace":"mariposa:memory","id":"mem_edited_only","revision":2}}');
+      -- heartbeat_actions 证据：心跳写星 + 自主写星 + 反例4：真实生产者 star_accept 拆星 + star_reply（非写入）
       INSERT INTO heartbeat_actions VALUES ('run_hb_1', 'c1', '{"kind":"star_write","status":"committed","operationId":"op_star_hb","source":{"namespace":"superposition:star","id":"star_hb"}}');
       INSERT INTO heartbeat_actions VALUES ('run_auto_1', 'c2', '{"kind":"star_write","status":"committed","operationId":"op_star_auto","source":{"namespace":"superposition:star","id":"star_auto"}}');
-      INSERT INTO heartbeat_actions VALUES ('turn_chat_1', 'c3', '{"kind":"star_open","status":"committed","operationId":"op_star_open","source":{"namespace":"superposition:star","id":"star_hb"}}');
+      INSERT INTO heartbeat_actions VALUES ('turn_chat_1', 'c3', '{"kind":"star_accept","status":"committed","operationId":"superposition:offer:off_1","source":{"namespace":"superposition:star","id":"star_hb"}}');
+      INSERT INTO heartbeat_actions VALUES ('turn_chat_1', 'c4', '{"kind":"star_reply","status":"committed","operationId":"op_star_reply","source":{"namespace":"superposition:response","id":"resp_1","parentId":"star_no_ev"}}');
     `);
     eDb.close();
 
     const mDb = new DatabaseSync(mPath);
     mDb.exec(`
-      CREATE TABLE memories(memory_id TEXT PRIMARY KEY, current_version_no INTEGER, origin_trigger TEXT);
+      CREATE TABLE memories(memory_id TEXT PRIMARY KEY, current_version_no INTEGER, created_at TEXT, origin_trigger TEXT);
       CREATE TABLE memory_versions(memory_id TEXT, version_no INTEGER, authored_by TEXT);
-      CREATE TABLE plans(id TEXT PRIMARY KEY, current_version_no INTEGER, origin_trigger TEXT);
+      CREATE TABLE plans(id TEXT PRIMARY KEY, current_version_no INTEGER, created_at TEXT, origin_trigger TEXT);
       CREATE TABLE plan_versions(plan_id TEXT, version_no INTEGER, created_by TEXT);
       CREATE TABLE idempotency_records(capability TEXT, idempotency_key TEXT, status TEXT, result_ref TEXT);
 
-      INSERT INTO memories VALUES ('mem_chat', 1, 'unknown'), ('mem_hb', 1, 'unknown'), ('mem_direct', 1, 'unknown'), ('mem_conflict', 1, 'unknown'), ('mem_no_ev', 1, 'unknown');
-      INSERT INTO memory_versions VALUES ('mem_chat', 1, 'jiaming'), ('mem_hb', 1, 'jiaming'), ('mem_direct', 1, 'qiaosheng'), ('mem_conflict', 1, 'jiaming'), ('mem_no_ev', 1, 'jiaming');
-      INSERT INTO plans VALUES ('plan_chat', 1, 'unknown'), ('plan_direct', 1, 'unknown'), ('plan_no_ev', 1, 'unknown');
-      INSERT INTO plan_versions VALUES ('plan_chat', 1, 'jiaming'), ('plan_direct', 1, 'qiaosheng'), ('plan_no_ev', 1, 'jiaming');
-      INSERT INTO idempotency_records VALUES ('memory.hold', 'op:op_chat_1', 'completed', '{"memory_id":"mem_chat","plan_ids":["plan_chat"]}');
+      INSERT INTO memories VALUES
+        ('mem_chat', 1, '2026-11-20T10:00:00Z', 'unknown'),
+        ('mem_link_old_plan', 1, '2026-11-20T12:00:00Z', 'unknown'),
+        ('mem_hb', 1, '2026-11-20T11:00:00Z', 'unknown'),
+        ('mem_direct', 1, '2026-11-20T09:00:00Z', 'unknown'),
+        ('mem_conflict', 1, '2026-11-20T08:00:00Z', 'unknown'),
+        ('mem_edited_only', 2, '2026-11-19T08:00:00Z', 'unknown'),
+        ('mem_no_ev', 1, '2026-11-18T08:00:00Z', 'unknown');
+      INSERT INTO memory_versions VALUES
+        ('mem_chat', 1, 'jiaming'),
+        ('mem_link_old_plan', 1, 'jiaming'),
+        ('mem_hb', 1, 'jiaming'),
+        ('mem_direct', 1, 'qiaosheng'),
+        ('mem_conflict', 1, 'jiaming'),
+        ('mem_edited_only', 2, 'jiaming'),
+        ('mem_no_ev', 1, 'jiaming');
+      INSERT INTO plans VALUES
+        ('plan_chat_auto', 1, '2026-11-20T10:00:00Z', 'unknown'),
+        ('plan_existing', 1, '2026-11-10T10:00:00Z', 'unknown'),
+        ('plan_edited_by_qs', 2, '2026-11-12T10:00:00Z', 'unknown'),
+        ('plan_direct', 1, '2026-11-15T10:00:00Z', 'unknown'),
+        ('plan_no_ev', 1, '2026-11-16T10:00:00Z', 'unknown');
+      -- 反例1：plan_edited_by_qs v1 由 jiaming 创建，v2 才由 qiaosheng 改标题 → 绝不能判 direct
+      INSERT INTO plan_versions VALUES
+        ('plan_chat_auto', 1, 'jiaming'),
+        ('plan_existing', 1, 'jiaming'),
+        ('plan_edited_by_qs', 1, 'jiaming'),
+        ('plan_edited_by_qs', 2, 'qiaosheng'),
+        ('plan_direct', 1, 'qiaosheng'),
+        ('plan_no_ev', 1, 'jiaming');
+      INSERT INTO idempotency_records VALUES
+        ('memory.hold', 'op:op_chat_1', 'completed', '{"memory_id":"mem_chat","plan_ids":["plan_chat_auto"]}'),
+        ('memory.hold', 'op:op_chat_link', 'completed', '{"memory_id":"mem_link_old_plan","plan_ids":["plan_existing"]}');
     `);
     mDb.close();
 
     const sDb = new DatabaseSync(sPath);
     sDb.exec(`
       CREATE TABLE stars(id TEXT PRIMARY KEY, author_id TEXT, opened_at TEXT, opened_by TEXT, written_origin_trigger TEXT, opened_origin_trigger TEXT);
+      CREATE TABLE idempotency_keys(actor_id TEXT, operation_id TEXT, endpoint TEXT, result_json TEXT, created_at TEXT);
       INSERT INTO stars VALUES
         ('star_hb', 'jiaming', '2026-11-20T10:00:00', 'jiaming', 'unknown', NULL),
         ('star_auto', 'jiaming', NULL, NULL, 'unknown', NULL),
         ('star_qs', 'qiaosheng', '2026-11-21T10:00:00', 'qiaosheng', 'unknown', NULL),
         ('star_no_ev', 'jiaming', NULL, NULL, 'unknown', NULL);
+      -- stars.respond 绝不能被误判成 star_no_ev 的写入来源
+      INSERT INTO idempotency_keys VALUES
+        ('jiaming', 'op_star_reply', 'stars.respond', '{"id":"star_no_ev"}', '2026-11-20T12:00:00');
     `);
     sDb.close();
 
     // 1. Dry-run 只读盘点：零写入
     const dry = auditAndBackfillOriginTriggers({ estomagoDb: ePath, mariposaDb: mPath, superpositionDb: sPath, apply: false });
     assert.equal(dry.mode, 'dry_run');
-    assert.equal(dry.mariposa_memories!.uniquely_provable, 3);
-    assert.deepEqual(dry.mariposa_memories!.provable_by_trigger, { chat: 1, direct: 1, heartbeat: 1, autonomous: 0 });
-    assert.equal(dry.mariposa_memories!.conflicting, 1);
-    assert.deepEqual(dry.mariposa_memories!.conflict_ids, ['mem_conflict']);
-    assert.equal(dry.mariposa_memories!.no_evidence, 1);
-    assert.equal(dry.mariposa_memories!.applied, 0);
-    assert.equal(dry.mariposa_plans!.uniquely_provable, 2);
-    assert.equal(dry.superposition_stars_written!.uniquely_provable, 3);
-    assert.equal(dry.superposition_stars_opened!.uniquely_provable, 2);
+    assert.equal(dry.mariposa_memories!.uniquely_provable, 4); // mem_chat, mem_link_old_plan, mem_hb, mem_direct
+    assert.equal(dry.mariposa_memories!.conflicting, 1);       // mem_conflict
+    assert.equal(dry.mariposa_memories!.no_evidence, 2);       // mem_edited_only, mem_no_ev
+    assert.equal(dry.mariposa_plans!.uniquely_provable, 2);    // plan_chat_auto, plan_direct ONLY
+    assert.equal(dry.mariposa_plans!.no_evidence, 3);          // plan_existing, plan_edited_by_qs, plan_no_ev
+    assert.equal(dry.superposition_stars_written!.uniquely_provable, 3); // star_hb, star_auto, star_qs (NOT star_no_ev!)
+    assert.equal(dry.superposition_stars_written!.no_evidence, 1);
+    assert.equal(dry.superposition_stars_opened!.uniquely_provable, 2);  // star_hb (via star_accept!), star_qs (direct)
 
     // 2. --apply 精确回填
     const applied = auditAndBackfillOriginTriggers({ estomagoDb: ePath, mariposaDb: mPath, superpositionDb: sPath, apply: true });
-    assert.equal(applied.mariposa_memories!.applied, 3);
+    assert.equal(applied.mariposa_memories!.applied, 4);
     assert.equal(applied.mariposa_plans!.applied, 2);
     assert.equal(applied.superposition_stars_written!.applied, 3);
     assert.equal(applied.superposition_stars_opened!.applied, 2);
 
-    // 核验实际落库结果：冲突与无证据项保持 unknown
     const mCheck = new DatabaseSync(mPath, { readOnly: true });
     const memMap = Object.fromEntries(
       (mCheck.prepare('SELECT memory_id, origin_trigger FROM memories').all() as Array<{ memory_id: string; origin_trigger: string }>)
         .map((r) => [r.memory_id, r.origin_trigger]),
     );
+    const planMap = Object.fromEntries(
+      (mCheck.prepare('SELECT id, origin_trigger FROM plans').all() as Array<{ id: string; origin_trigger: string }>)
+        .map((r) => [r.id, r.origin_trigger]),
+    );
     mCheck.close();
     assert.deepEqual(memMap, {
       mem_chat: 'chat',
+      mem_link_old_plan: 'chat',
       mem_hb: 'heartbeat',
       mem_direct: 'direct',
       mem_conflict: 'unknown',
+      mem_edited_only: 'unknown',
       mem_no_ev: 'unknown',
+    });
+    assert.deepEqual(planMap, {
+      plan_chat_auto: 'chat',
+      plan_existing: 'unknown',
+      plan_edited_by_qs: 'unknown',
+      plan_direct: 'direct',
+      plan_no_ev: 'unknown',
+    });
+
+    const sCheck = new DatabaseSync(sPath, { readOnly: true });
+    const sMap = Object.fromEntries(
+      (sCheck.prepare('SELECT id, written_origin_trigger, opened_origin_trigger FROM stars').all() as Array<{
+        id: string; written_origin_trigger: string; opened_origin_trigger: string | null;
+      }>).map((r) => [r.id, { written: r.written_origin_trigger, opened: r.opened_origin_trigger }]),
+    );
+    sCheck.close();
+    assert.deepEqual(sMap, {
+      star_hb: { written: 'heartbeat', opened: 'chat' },
+      star_auto: { written: 'autonomous', opened: null },
+      star_qs: { written: 'direct', opened: 'direct' },
+      star_no_ev: { written: 'unknown', opened: null },
     });
 
     // 3. 再次 --apply 幂等（0 行更新）

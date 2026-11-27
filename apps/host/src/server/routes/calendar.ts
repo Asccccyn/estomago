@@ -251,6 +251,7 @@ export async function handleCalendarRoutes(
           ...(typeof body?.state === 'string' ? { state: body.state } : {}),
           ...(typeof body?.starts_at === 'string' ? { startsAt: body.starts_at } : {}),
           ...(typeof body?.due_at === 'string' ? { dueAt: body.due_at } : {}),
+          ...(typeof body?.date_end === 'string' ? { dateEnd: body.date_end } : {}),
         });
       }
       if (!r.ok) {

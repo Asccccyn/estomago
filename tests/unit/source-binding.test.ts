@@ -20,10 +20,10 @@ process.env.EST_TEST_GLM_KEY = 'test-glm-key';
 
 let root: string;
 let db: ReturnType<typeof openDatabase>;
-type BindCall = { memoryId: string; members: Array<{ source_message_id: string; content_hash: string }> };
+type BindCall = { memoryId: string; existing: string[]; members: Array<{ source_message_id: string; content_hash: string }> };
 let bindCalls: BindCall[];
 let bindResult: 'ok' | 'transport_error' = 'ok';
-let existingBindings: {memory_id:string;binding_id:string}[] = [];
+let existingBindings: {memory_id:string;binding_id:string;is_event_source?:boolean}[] = [];
 let failQuery = false;
 let lookupCalls = 0;
 before(() => {
@@ -39,7 +39,10 @@ function stubMariposa(): MariposaClient {
     withSignal: () => stubMariposa(),
     sourceBindingsOfMemory: async (mid:string) => {
       lookupCalls++;
-      return failQuery ? {ok:false,code:'HTTP_503',httpStatus:503} : {ok:true,result:{bindings:existingBindings.filter(b=>b.memory_id===mid)}};
+      if (failQuery) return {ok:false,code:'HTTP_503',httpStatus:503};
+      const all = existingBindings.filter(b=>b.memory_id===mid);
+      const events = all.filter(b=>b.is_event_source !== false);
+      return {ok:true,result:{bindings:all,event_bindings:events}};
     },
     memoryGet: async () => ({ok:true,result:{version:3,original_title:'海边的对话',text:'我们聊了在海边看落日的事。'}}),
     sourceBindingDecision: async (memoryId:string, version:number, existing:string[], ranges:{conversation_id:string;members:BindCall['members']}[], operationId:string) => {
@@ -47,7 +50,7 @@ function stubMariposa(): MariposaClient {
       if(bindResult==='transport_error') throw Error('connection reset');
       const ids = ranges.map(range=>{
         assert.equal(range.conversation_id,'sc1');
-        bindCalls.push({memoryId,members:range.members});
+        bindCalls.push({memoryId,existing:[...existing],members:range.members});
         return 'bnd_'+bindCalls.length;
       });
       return {ok:true,result:{memory_id:memoryId,operation_id:operationId,binding_ids:ids}};
@@ -284,5 +287,43 @@ test('2026-11-27 复盘：判断提示词含字面 json（DS json_object 硬性�
     assert.ok(r.reason.startsWith('HTTP 400：'), '状态码保留');
     assert.ok(r.reason.includes('must appear in the prompt'), '服务商错误消息带回（有界）');
     assert.ok(!r.reason.includes('\n'), '换行压平');
+  }
+});
+
+test('2026-11-27 Round-2 P1-1: 仅有旧引语绑定(is_event_source=false)的桶进入匹配，并携带全部已有 binding_id 作为 expected_binding_ids 提交', async () => {
+  bindResult = 'ok';
+  bindCalls = [];
+  failQuery = false;
+  db.prepare('DELETE FROM source_bind_jobs').run();
+  db.prepare("DELETE FROM tool_side_effects WHERE kind='hold'").run();
+  const seed = seedHoldAndConversation('mem_legacy_quote', new Date(new Date(SourceBindingService.lastBoundary()).getTime() - 1800_000).toISOString());
+  existingBindings = [{ memory_id: 'mem_legacy_quote', binding_id: 'msb_legacy_quote', is_event_source: false }];
+  try {
+    let calls = 0;
+    const glm: GlmChatTransport = async () => {
+      calls++;
+      return {
+        status: 200,
+        json: {
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                match: true,
+                ranges: [{ start: seed.msgIds[0], end: seed.msgIds[2], basis: '旧引语桶补齐正式事件原文' }],
+                confidence: 'high',
+              }),
+            },
+          }],
+        },
+      };
+    };
+    const svc = makeService(glm);
+    await svc.runBatch();
+    assert.equal(calls, 1, '仅有旧引语绑定不得当成已有正式事件原文而 skipped_existing');
+    assert.equal(bindCalls.length, 1, '应正常调用 source.binding.bind');
+    assert.deepEqual(bindCalls[0]!.existing, ['msb_legacy_quote'], 'expected_binding_ids 必须携带全部现存绑定快照以通过 M 并发校验');
+    assert.equal(svc.job('mem_legacy_quote')!.status, 'bound');
+  } finally {
+    existingBindings = [];
   }
 });

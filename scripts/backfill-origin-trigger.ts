@@ -3,11 +3,18 @@
  * 历史对象 origin_trigger 跨仓证据核对与精确回填工具（2026-11-27 裁定 §11.6-11.8）。
  *
  * 默认只读 --dry-run，绝不触碰任何默认生产路径；必须显式传入 DB 路径。
- * 证据规则（保守原则）：
- * - 仅采信可验证的已提交回执、对象 ID、operation_id 与真实 turn/run/purpose；
+ * 严格取证规则（保守原则，只采信“创建/实际拆开”发生项本身的可验证证据）：
+ * - Plan 创建人读 plan_versions(version_no=1).created_by，绝不用 current_version_no 的修订者冒充创建者；
+ * - memory.hold 回执仅在明确证明同事务自动新建计划（args_json 不含非空 plan_ids 且 plans.created_at === memories.created_at）时
+ *   才向新建 Plan 传递来源；关联已有 plan_ids 绝不回填该已有 Plan；
+ * - heartbeat_actions 严格按发生项动作类型采信：
+ *   * mariposa:memory 仅接受 kind === 'memory_hold'（绝不接受 memory_update 等编辑回执）；
+ *   * mariposa:plan 仅接受 kind === 'plan_write' 且 revision === 1（或 kind === 'plan_create'）；
+ *   * superposition:star 写入仅接受 kind === 'star_write'；
+ *   * superposition:star 拆开接受 E 真实拆开/接星动作（star_accept / star_open / star_request_open / star_offer_accept / star_session_take）；
+ * - Superposition idempotency_keys 严格按 endpoint 精确匹配（stars.create → 写入，sessions.take → 拆开，绝不采信 stars.respond）；
  * - 唯一可证明（证据集合恰好 1 种来源）→ 可回填（仅更新当前为 unknown / NULL 的行）；
- * - 存在多种冲突来源证据 → 记入 conflicts 并保持 unknown，绝不覆盖；
- * - 无证据 → 记入 no_evidence 并保持 unknown，绝不按时间猜测。
+ * - 冲突证据（>1 种来源）或无证据（0 种来源）→ 严格保留 unknown，绝不猜测。
  *
  * 用法示例：
  *   node scripts/backfill-origin-trigger.ts \
@@ -115,12 +122,22 @@ function classifyTurnTrigger(trigger: string | null | undefined): OriginTrigger 
   return null;
 }
 
+const STAR_OPEN_ACTION_KINDS = new Set([
+  'star_accept',
+  'star_open',
+  'star_request_open',
+  'star_offer_accept',
+  'star_session_take',
+]);
+
 interface ExtractedEvidence {
   memory: Map<string, Set<OriginTrigger>>;
   plan: Map<string, Set<OriginTrigger>>;
   starWritten: Map<string, Set<OriginTrigger>>;
   starOpened: Map<string, Set<OriginTrigger>>;
   operationId: Map<string, Set<OriginTrigger>>;
+  /** 记录某次已核实 memory.hold 操作是否明确未传非空 plan_ids（只有明确确认未传已有 plan_ids 才允许将同事务新建计划归因于该 hold）。 */
+  holdAutoCreateProven: Map<string, boolean>;
   counts: {
     estomago_hold_effects: number;
     estomago_heartbeat_actions: number;
@@ -135,6 +152,7 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
     starWritten: new Map(),
     starOpened: new Map(),
     operationId: new Map(),
+    holdAutoCreateProven: new Map(),
     counts: { estomago_hold_effects: 0, estomago_heartbeat_actions: 0, estomago_operation_links: 0 },
   };
   const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
@@ -166,7 +184,6 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
         const fromPurpose = classifyPurpose(r.purpose);
         const resolved = fromRun ?? fromPurpose;
         if (resolved) {
-          // provider_requests purpose/background_run_id is more specific than generic turn trigger
           const set = turnTriggerById.get(r.turn_id);
           if (fromRun || fromPurpose === 'heartbeat' || fromPurpose === 'autonomous') {
             turnTriggerById.set(r.turn_id, new Set([resolved]));
@@ -177,11 +194,12 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
       }
     }
 
-    // 1. tool_side_effects（已核实 committed 的 hold 回执）
+    // 1. tool_side_effects（仅已核实 committed 的 hold 创建回执）
     if (tableExists(db, 'tool_side_effects')) {
+      const hasArgsJson = columnExists(db, 'tool_side_effects', 'args_json');
       const rows = db.prepare(
-        "SELECT turn_id, memory_id, operation_id FROM tool_side_effects WHERE kind='hold' AND state='committed' AND verified=1",
-      ).all() as Array<{ turn_id: string | null; memory_id: string | null; operation_id: string | null }>;
+        `SELECT turn_id, memory_id, operation_id${hasArgsJson ? ', args_json' : ''} FROM tool_side_effects WHERE kind='hold' AND state='committed' AND verified=1`,
+      ).all() as Array<{ turn_id: string | null; memory_id: string | null; operation_id: string | null; args_json?: string | null }>;
       for (const r of rows) {
         const triggers = r.turn_id ? turnTriggerById.get(r.turn_id) : undefined;
         if (!triggers || triggers.size === 0) continue;
@@ -193,10 +211,21 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
             ev.counts.estomago_operation_links += 1;
           }
         }
+        if (r.operation_id && r.args_json) {
+          try {
+            const parsedArgs = JSON.parse(r.args_json) as Record<string, unknown>;
+            const cats = Array.isArray(parsedArgs.categories) ? parsedArgs.categories : [];
+            const passedPlanIds = Array.isArray(parsedArgs.plan_ids) && parsedArgs.plan_ids.length > 0;
+            // 仅当明确包含 plan 分类且未传非空 plan_ids 时，该 hold 才是自动新建计划的直接证据
+            ev.holdAutoCreateProven.set(r.operation_id, cats.includes('plan') && !passedPlanIds);
+          } catch {
+            ev.holdAutoCreateProven.set(r.operation_id, false);
+          }
+        }
       }
     }
 
-    // 2. heartbeat_actions（已提交对象引用：覆盖心跳保温、自主运行、以及聊天主动抽卡）
+    // 2. heartbeat_actions（严格按动作类型与发生项匹配，绝不把编辑/关联当作创建）
     if (tableExists(db, 'heartbeat_actions')) {
       const rows = db.prepare('SELECT run_id, action_json FROM heartbeat_actions').all() as Array<{ run_id: string; action_json: string }>;
       for (const r of rows) {
@@ -221,21 +250,31 @@ function extractEstomagoEvidence(dbPath: string): ExtractedEvidence {
         if (!trigger) continue;
         ev.counts.estomago_heartbeat_actions += 1;
 
+        const kind = String(fact.kind ?? '');
         const opId = typeof fact.operationId === 'string' && fact.operationId ? fact.operationId : null;
-        if (opId) {
+        // 仅对创建/拆开类操作登记 operationId 映射，避免把编辑/回应的 operationId 误作创建证据
+        if (opId && (kind === 'memory_hold' || kind === 'plan_create' || kind === 'plan_write' || kind === 'star_write' || STAR_OPEN_ACTION_KINDS.has(kind))) {
           addEvidence(ev.operationId, opId, trigger);
           ev.counts.estomago_operation_links += 1;
         }
 
-        const kind = String(fact.kind ?? '');
         const src = fact.source && typeof fact.source === 'object' ? fact.source as Record<string, unknown> : null;
         const ns = src && typeof src.namespace === 'string' ? src.namespace : '';
         const sid = src && typeof src.id === 'string' ? src.id : null;
-        if (ns === 'mariposa:memory' && sid) addEvidence(ev.memory, sid, trigger);
-        if (ns === 'mariposa:plan' && sid) addEvidence(ev.plan, sid, trigger);
-        if (ns === 'superposition:star' && sid) {
-          if (kind === 'star_write') addEvidence(ev.starWritten, sid, trigger);
-          else if (['star_open', 'star_request_open', 'star_offer_accept', 'star_session_take'].includes(kind)) {
+        const rev = src?.revision;
+
+        if (ns === 'mariposa:memory' && sid) {
+          // 严格只认 memory_hold 创建；绝不把 memory_update 编辑回执当成创建来源
+          if (kind === 'memory_hold') addEvidence(ev.memory, sid, trigger);
+        } else if (ns === 'mariposa:plan' && sid) {
+          // 严格只认 plan 创建（plan_create 或 plan_write 且 revision === 1）
+          if (kind === 'plan_create' || (kind === 'plan_write' && Number(rev) === 1)) {
+            addEvidence(ev.plan, sid, trigger);
+          }
+        } else if (ns === 'superposition:star' && sid) {
+          if (kind === 'star_write') {
+            addEvidence(ev.starWritten, sid, trigger);
+          } else if (STAR_OPEN_ACTION_KINDS.has(kind)) {
             addEvidence(ev.starOpened, sid, trigger);
           }
         }
@@ -268,6 +307,7 @@ export function auditAndBackfillOriginTriggers(opts: {
         starWritten: new Map(),
         starOpened: new Map(),
         operationId: new Map(),
+        holdAutoCreateProven: new Map(),
         counts: { estomago_hold_effects: 0, estomago_heartbeat_actions: 0, estomago_operation_links: 0 },
       };
 
@@ -276,6 +316,19 @@ export function auditAndBackfillOriginTriggers(opts: {
   if (opts.mariposaDb) {
     const db = new DatabaseSync(opts.mariposaDb, { open: true, readOnly: !apply });
     try {
+      const memCreatedAt = new Map<string, string>();
+      const planCreatedAt = new Map<string, string>();
+      if (columnExists(db, 'memories', 'created_at')) {
+        for (const r of db.prepare('SELECT memory_id, created_at FROM memories').all() as Array<{ memory_id: string; created_at: string | null }>) {
+          if (r.created_at) memCreatedAt.set(r.memory_id, r.created_at);
+        }
+      }
+      if (columnExists(db, 'plans', 'created_at')) {
+        for (const r of db.prepare('SELECT id, created_at FROM plans').all() as Array<{ id: string; created_at: string | null }>) {
+          if (r.created_at) planCreatedAt.set(r.id, r.created_at);
+        }
+      }
+
       // Cross-link M idempotency_records with E operation_ids
       if (tableExists(db, 'idempotency_records') && ev.operationId.size > 0) {
         const idRows = db.prepare(
@@ -287,19 +340,32 @@ export function auditAndBackfillOriginTriggers(opts: {
           if (!triggers || !row.result_ref) continue;
           let parsed: Record<string, unknown>;
           try { parsed = JSON.parse(row.result_ref) as Record<string, unknown>; } catch { continue; }
-          for (const t of triggers) {
-            if (typeof parsed.memory_id === 'string') addEvidence(ev.memory, parsed.memory_id, t);
-            if (typeof parsed.plan_id === 'string') addEvidence(ev.plan, parsed.plan_id, t);
-            if (Array.isArray(parsed.plan_ids)) {
+          if (row.capability === 'plan.create') {
+            if (typeof parsed.plan_id === 'string') {
+              for (const t of triggers) addEvidence(ev.plan, parsed.plan_id, t);
+            }
+          } else if (row.capability === 'memory.hold') {
+            const mid = typeof parsed.memory_id === 'string' ? parsed.memory_id : null;
+            if (mid) {
+              for (const t of triggers) addEvidence(ev.memory, mid, t);
+            }
+            // 仅当同时满足：① hold args_json 明确证明为未传已有 plan_ids 的自动新建计划，且
+            // ② 计划 created_at 与该桶 created_at 同事务一致（且非空）时，才向新建 Plan 传递来源。
+            if (mid && ev.holdAutoCreateProven.get(rawOp) === true && Array.isArray(parsed.plan_ids)) {
+              const mTs = memCreatedAt.get(mid);
               for (const pid of parsed.plan_ids) {
-                if (typeof pid === 'string') addEvidence(ev.plan, pid, t);
+                if (typeof pid !== 'string') continue;
+                const pTs = planCreatedAt.get(pid);
+                if (mTs && pTs && mTs === pTs) {
+                  for (const t of triggers) addEvidence(ev.plan, pid, t);
+                }
               }
             }
           }
         }
       }
 
-      // Audit memories
+      // Audit memories（当前版本 authored_by 在原地修订中保持不变，历史迁移非双人值不归 direct）
       mariposaMemories = emptyCoverage();
       const memRows = db.prepare(
         'SELECT m.memory_id, m.origin_trigger, v.authored_by FROM memories m'
@@ -329,12 +395,12 @@ export function auditAndBackfillOriginTriggers(opts: {
         }
       }
 
-      // Audit plans
+      // Audit plans（严格读 version_no=1 的 created_by 作为初始创建者，绝不把后来修订者当创建者）
       mariposaPlans = emptyCoverage();
       const planRows = db.prepare(
-        'SELECT p.id, p.origin_trigger, v.created_by FROM plans p'
-        + ' LEFT JOIN plan_versions v ON v.plan_id=p.id AND v.version_no=p.current_version_no',
-      ).all() as Array<{ id: string; origin_trigger: string | null; created_by: string | null }>;
+        'SELECT p.id, p.origin_trigger, v1.created_by AS initial_created_by FROM plans p'
+        + ' LEFT JOIN plan_versions v1 ON v1.plan_id=p.id AND v1.version_no=1',
+      ).all() as Array<{ id: string; origin_trigger: string | null; initial_created_by: string | null }>;
       const planUpdates: Array<[OriginTrigger, string]> = [];
       for (const r of planRows) {
         mariposaPlans.total += 1;
@@ -345,7 +411,7 @@ export function auditAndBackfillOriginTriggers(opts: {
         }
         mariposaPlans.pending_unknown += 1;
         const set = new Set<OriginTrigger>(ev.plan.get(r.id) ?? []);
-        if (r.created_by === 'qiaosheng') set.add('direct');
+        if (r.initial_created_by === 'qiaosheng') set.add('direct');
         const res = resolveUnique(set);
         if (res.kind === 'unique') {
           mariposaPlans.uniquely_provable += 1;
@@ -388,7 +454,7 @@ export function auditAndBackfillOriginTriggers(opts: {
   if (opts.superpositionDb) {
     const db = new DatabaseSync(opts.superpositionDb, { open: true, readOnly: !apply });
     try {
-      // Cross-link S idempotency_keys with E operation_ids
+      // Cross-link S idempotency_keys（严格精确匹配 endpoint：stars.create → 写入，sessions.take → 拆开；绝不采信 stars.respond）
       if (tableExists(db, 'idempotency_keys') && ev.operationId.size > 0) {
         const keyRows = db.prepare('SELECT operation_id, endpoint, result_json FROM idempotency_keys').all() as Array<{
           operation_id: string; endpoint: string; result_json: string | null;
@@ -398,14 +464,15 @@ export function auditAndBackfillOriginTriggers(opts: {
           if (!triggers || !row.result_json) continue;
           let parsed: Record<string, unknown>;
           try { parsed = JSON.parse(row.result_json) as Record<string, unknown>; } catch { continue; }
-          const sid = typeof parsed.id === 'string' ? parsed.id : (typeof parsed.star_id === 'string' ? parsed.star_id : null);
-          if (!sid) continue;
-          for (const t of triggers) {
-            if (row.endpoint.includes('create_star') || row.endpoint.includes('stars')) {
-              addEvidence(ev.starWritten, sid, t);
-            } else if (row.endpoint.includes('open') || row.endpoint.includes('accept') || row.endpoint.includes('take')) {
-              addEvidence(ev.starOpened, sid, t);
-            }
+          if (row.endpoint === 'stars.create') {
+            const sid = typeof parsed.id === 'string' ? parsed.id : null;
+            if (sid) for (const t of triggers) addEvidence(ev.starWritten, sid, t);
+          } else if (row.endpoint === 'sessions.take') {
+            const starObj = parsed.star && typeof parsed.star === 'object' ? parsed.star as Record<string, unknown> : null;
+            const sid = (starObj && typeof starObj.id === 'string' ? starObj.id : null)
+              ?? (typeof parsed.star_id === 'string' ? parsed.star_id : null)
+              ?? (typeof parsed.id === 'string' ? parsed.id : null);
+            if (sid) for (const t of triggers) addEvidence(ev.starOpened, sid, t);
           }
         }
       }
@@ -426,7 +493,6 @@ export function auditAndBackfillOriginTriggers(opts: {
       const openUpdates: Array<[OriginTrigger, string]> = [];
 
       for (const r of rows) {
-        // Written occurrence
         starWritten.total += 1;
         const curW = r.written_origin_trigger || 'unknown';
         if (curW !== 'unknown') {
@@ -448,7 +514,6 @@ export function auditAndBackfillOriginTriggers(opts: {
           }
         }
 
-        // Opened occurrence (only when star actually has opened_at)
         if (r.opened_at) {
           starOpened.total += 1;
           const curO = r.opened_origin_trigger || 'unknown';

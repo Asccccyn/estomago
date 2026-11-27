@@ -234,7 +234,11 @@ const specialDatesAdapter: CalendarSourceAdapter = {
     if (opts.originGroup === 'unverified') return base;
     if (!deps.wishstar) { base.status = wishstarStatusWhenMissing(deps); return base; }
     if (!deps.wishstar.hasDateReaderToken()) { base.status = 'not_configured'; base.error = 'WISHSTAR_READONLY_TOKEN_MISSING'; return base; }
-    const r = await deps.wishstar.specialDatesDay(date, timeoutSignal(deps));
+    const r = await deps.wishstar.specialDatesDay(
+      date,
+      { cursor: opts.cursor ?? undefined, limit: opts.limit, originGroup: opts.originGroup },
+      timeoutSignal(deps),
+    );
     if (r.status < 200 || r.status >= 300) {
       base.status = 'unavailable';
       base.error = String(r.body.error_code ?? `WISHSTAR_${r.status}`);
@@ -242,12 +246,23 @@ const specialDatesAdapter: CalendarSourceAdapter = {
     }
     const webBase = deps.wishstar.webBaseUrl();
     const rawItems = Array.isArray(r.body.items) ? r.body.items as Array<Record<string, unknown>> : [];
-    const sorted = [...rawItems].sort((a, b) => String(a.id ?? '').localeCompare(String(b.id ?? '')));
-    const after = opts.cursor ?? null;
-    const filtered = after ? sorted.filter((row) => String(row.id ?? '') > after) : sorted;
-    const limit = Math.max(1, Math.min(opts.limit || 50, 200));
-    const page = filtered.slice(0, limit);
-    const hasMore = filtered.length > limit;
+    const serverPaged = typeof r.body.has_more === 'boolean' && rawItems.length <= Math.max(1, Math.min(opts.limit || 50, 200));
+    let page: Array<Record<string, unknown>>;
+    let hasMore: boolean;
+    let nextCursor: string | null;
+    if (serverPaged) {
+      page = rawItems;
+      hasMore = Boolean(r.body.has_more);
+      nextCursor = typeof r.body.next_cursor === 'string' ? r.body.next_cursor : null;
+    } else {
+      const sorted = [...rawItems].sort((a, b) => String(a.id ?? '').localeCompare(String(b.id ?? '')));
+      const after = opts.cursor ?? null;
+      const filtered = after ? sorted.filter((row) => String(row.id ?? '') > after) : sorted;
+      const limit = Math.max(1, Math.min(opts.limit || 50, 200));
+      page = filtered.slice(0, limit);
+      hasMore = filtered.length > limit;
+      nextCursor = hasMore && page.length > 0 ? String(page[page.length - 1]!.id ?? '') : null;
+    }
     base.items = page.map((row) => {
       const id = String(row.id ?? '');
       return {
@@ -266,7 +281,7 @@ const specialDatesAdapter: CalendarSourceAdapter = {
       };
     });
     base.has_more = hasMore;
-    base.next_cursor = hasMore && page.length > 0 ? String(page[page.length - 1]!.id ?? '') : null;
+    base.next_cursor = nextCursor;
     return base;
   },
 };

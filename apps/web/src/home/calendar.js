@@ -8,6 +8,7 @@ let dayLoad = 0
 let monthLoad = 0
 let diaryLoad = 0
 let activeTab = "calendar"
+let calendarStarted = false
 let currentDiaryAuthor = ""
 let diaryCursor = null
 let lastRefreshAt = Date.now()
@@ -46,9 +47,11 @@ const RELATION_DOMAIN_LABELS = {
   i_revision_relation: "关联 I",
 }
 
-if (new URLSearchParams(location.search).get("season") === "summer") {
+const pageParams = new URLSearchParams(location.search)
+const returnSeason = pageParams.get("season")
+if (returnSeason === "summer" || returnSeason === "autumn") {
   const backEl = element("back")
-  if (backEl) backEl.href = "/home/index.html?season=summer"
+  if (backEl) backEl.href = "/home/index.html?season=" + returnSeason
 }
 
 function fmtLocalDay(iso) {
@@ -79,13 +82,15 @@ function shanghaiDueParts(p) {
       const d = `${get("year")}-${get("month")}-${get("day")}`
       const tm = `${get("hour")}:${get("minute")}`
       const sec = get("second") || "00"
-      return { date: d, time: tm, second: sec, allDay: false, initialDueAt: p.due_at }
+      const fracMatch = /\.(\d{1,6})(?=[Zz]|[+-]\d{2}:\d{2}$)/.exec(p.due_at)
+      const frac = fracMatch ? `.${fracMatch[1]}` : ""
+      return { date: d, time: tm, second: sec, frac, allDay: false, initialDueAt: p.due_at }
     } catch {
       /* fallback below */
     }
   }
   const d = p?.deadline_date || (typeof p?.due_at === "string" ? p.due_at.slice(0, 10) : date)
-  return { date: d, time: "", second: "00", allDay: true, initialDueAt: p?.due_at ?? null }
+  return { date: d, time: "", second: "00", frac: "", allDay: true, initialDueAt: p?.due_at ?? null }
 }
 
 async function request(url, options) {
@@ -333,6 +338,81 @@ function formatRelationItem(r) {
   return `${domLabel}：${r.relation_type || r.relation_id || JSON.stringify(other)}`
 }
 
+function mergeFragmentedArray(target, incoming) {
+  if (!Array.isArray(incoming)) return
+  for (const item of incoming) {
+    if (
+      item &&
+      typeof item === "object" &&
+      item.partial_item === true &&
+      target.length > 0 &&
+      target[target.length - 1]?.partial_item === true &&
+      target[target.length - 1]?.item_index === item.item_index
+    ) {
+      const prev = target[target.length - 1]
+      if (typeof item.text === "string" && typeof prev.text === "string") {
+        prev.text += item.text
+      } else {
+        for (const [k, v] of Object.entries(item)) {
+          if (k === "partial_item" || k === "item_index" || k === "text_range") continue
+          if (typeof v === "string" && typeof prev[k] === "string" && prev[k] !== v) {
+            prev[k] += v
+          }
+        }
+      }
+      continue
+    }
+    target.push(item && typeof item === "object" ? { ...item } : item)
+  }
+}
+
+function mergeSectionIntoBucket(merged, sec) {
+  if (!sec || typeof sec !== "object") return
+  // memory 段：兼容普通对象与 _put_fragmented 数组分片
+  const memItems = Array.isArray(sec.memory) ? sec.memory : (sec.memory && typeof sec.memory === "object" ? [sec.memory] : [])
+  for (const m of memItems) {
+    if (!m || typeof m !== "object") continue
+    if (typeof m.text === "string" && m.text) merged.textParts.push(m.text)
+    for (const [k, v] of Object.entries(m)) {
+      if (k !== "text" && k !== "partial_item" && k !== "item_index" && k !== "text_range" && v != null && merged.memory[k] == null) {
+        merged.memory[k] = v
+      }
+    }
+  }
+  if (Array.isArray(sec.categories)) {
+    for (const c of sec.categories) merged.categories.add(c)
+  }
+  // mood 段：兼容普通对象 {tags, text} 与默认 24KB 分页下 _put_fragmented 产生的数组分片 [{tags, text, partial_item: true, text_range}]
+  const moodItems = Array.isArray(sec.mood) ? sec.mood : (sec.mood && typeof sec.mood === "object" ? [sec.mood] : [])
+  for (const md of moodItems) {
+    if (!md || typeof md !== "object") continue
+    if (Array.isArray(md.tags)) {
+      for (const t of md.tags) merged.mood.tags.add(t)
+    }
+    if (typeof md.text === "string" && md.text) merged.mood.textParts.push(md.text)
+  }
+  mergeFragmentedArray(merged.our_words, sec.our_words)
+  mergeFragmentedArray(merged.recollections, sec.recollections)
+  mergeFragmentedArray(merged.relations, sec.relations)
+  mergeFragmentedArray(merged.source, sec.source)
+  // keeps 段：M 真实 DTO 为 { marks: [...], active_keepers: [...] }，同时兼容数组或分片形式
+  if (sec.keeps != null) {
+    const keepEntries = Array.isArray(sec.keeps) ? sec.keeps : [sec.keeps]
+    for (const entry of keepEntries) {
+      if (!entry || typeof entry !== "object") continue
+      if (Array.isArray(entry.marks) || Array.isArray(entry.active_keepers)) {
+        if (Array.isArray(entry.marks)) merged.keepMarks.push(...entry.marks)
+        if (Array.isArray(entry.active_keepers)) {
+          for (const ak of entry.active_keepers) merged.activeKeepers.add(ak)
+        }
+      } else {
+        merged.keepMarks.push(entry)
+      }
+    }
+  }
+  if (sec.retention != null) merged.retention = sec.retention
+}
+
 async function openMemoryDetail(mid, hostBox, fallbackRevision) {
   hostBox.replaceChildren()
   hostBox.hidden = false
@@ -344,52 +424,31 @@ async function openMemoryDetail(mid, hostBox, fallbackRevision) {
   try {
     let cur = await request("memory/" + encodeURIComponent(mid))
     const merged = {
-      memory: { ...(cur.sections?.memory || {}) },
-      categories: new Set(Array.isArray(cur.sections?.categories) ? cur.sections.categories : []),
-      mood: {
-        tags: new Set(Array.isArray(cur.sections?.mood?.tags) ? cur.sections.mood.tags : []),
-        textParts: cur.sections?.mood?.text ? [cur.sections.mood.text] : [],
-      },
-      our_words: [...(Array.isArray(cur.sections?.our_words) ? cur.sections.our_words : [])],
-      recollections: [...(Array.isArray(cur.sections?.recollections) ? cur.sections.recollections : [])],
-      relations: [...(Array.isArray(cur.sections?.relations) ? cur.sections.relations : [])],
-      source: [...(Array.isArray(cur.sections?.source) ? cur.sections.source : [])],
-      keeps: [...(Array.isArray(cur.sections?.keeps) ? cur.sections.keeps : [])],
-      retention: cur.sections?.retention ?? null,
-      textParts: cur.sections?.memory?.text ? [cur.sections.memory.text] : [],
+      memory: {},
+      categories: new Set(),
+      mood: { tags: new Set(), textParts: [] },
+      our_words: [],
+      recollections: [],
+      relations: [],
+      source: [],
+      keepMarks: [],
+      activeKeepers: new Set(),
+      retention: null,
+      textParts: [],
       sectionStatus: { ...(cur.section_status || {}) },
       sourceCount: Number(cur.source_count ?? 0),
       eventSourceStatus: cur.event_source_status ?? null,
       job: cur.source_binding_job ?? null,
     }
+    mergeSectionIntoBucket(merged, cur.sections)
     while (!cur.complete && cur.next_cursor) {
       cur = await request(
         "memory/" + encodeURIComponent(mid) + "?" + new URLSearchParams({ cursor: cur.next_cursor }),
       )
-      const sec = cur.sections || {}
-      if (sec.memory) {
-        if (sec.memory.text) merged.textParts.push(sec.memory.text)
-        for (const [k, v] of Object.entries(sec.memory)) {
-          if (k !== "text" && v != null && merged.memory[k] == null) merged.memory[k] = v
-        }
-      }
-      if (Array.isArray(sec.categories)) {
-        for (const c of sec.categories) merged.categories.add(c)
-      }
-      if (sec.mood) {
-        if (Array.isArray(sec.mood.tags)) {
-          for (const t of sec.mood.tags) merged.mood.tags.add(t)
-        }
-        if (sec.mood.text) merged.mood.textParts.push(sec.mood.text)
-      }
-      if (Array.isArray(sec.our_words)) merged.our_words.push(...sec.our_words)
-      if (Array.isArray(sec.recollections)) merged.recollections.push(...sec.recollections)
-      if (Array.isArray(sec.relations)) merged.relations.push(...sec.relations)
-      if (Array.isArray(sec.source)) merged.source.push(...sec.source)
-      if (Array.isArray(sec.keeps)) merged.keeps.push(...sec.keeps)
-      if (sec.retention != null) merged.retention = sec.retention
+      mergeSectionIntoBucket(merged, cur.sections)
       if (cur.section_status) Object.assign(merged.sectionStatus, cur.section_status)
       if (cur.event_source_status) merged.eventSourceStatus = cur.event_source_status
+      if (typeof cur.source_count === "number") merged.sourceCount = cur.source_count
     }
 
     hostBox.replaceChildren()
@@ -425,13 +484,28 @@ async function openMemoryDetail(mid, hostBox, fallbackRevision) {
       }).filter(Boolean).join(" / ")
       hostBox.append(rp)
     }
-    if (merged.keeps.length || merged.retention) {
+    if (merged.keepMarks.length || merged.activeKeepers.size || merged.retention) {
       const kp = document.createElement("p")
       kp.className = "muted"
-      const keepText = merged.keeps.length
-        ? merged.keeps.map((k) => k.note || k.reason || k.kind || k.created_at || "已留存").join("；")
-        : (typeof merged.retention === "string" ? merged.retention : JSON.stringify(merged.retention))
-      kp.textContent = "留存标记：" + keepText
+      const bits = []
+      if (merged.activeKeepers.size) {
+        bits.push("留存人：" + [...merged.activeKeepers].map((k) => AUTHOR_LABELS[k] || k).join("、"))
+      }
+      if (merged.keepMarks.length) {
+        bits.push(
+          merged.keepMarks
+            .map((k) => {
+              const who = k.keeper || k.principal_id || k.authored_by
+              const whoLabel = who ? (AUTHOR_LABELS[who] || who) + "：" : ""
+              return whoLabel + (k.note || k.reason || k.kind || (k.active === false ? "已取消留存" : "留存") + (k.created_at ? `（${fmtLocalDay(k.created_at)}）` : ""))
+            })
+            .join("；"),
+        )
+      }
+      if (merged.retention) {
+        bits.push(typeof merged.retention === "string" ? merged.retention : JSON.stringify(merged.retention))
+      }
+      kp.textContent = "留存标记：" + bits.join(" · ")
       hostBox.append(kp)
     }
     if (merged.relations.length) {
@@ -450,8 +524,24 @@ async function openMemoryDetail(mid, hostBox, fallbackRevision) {
     }
 
     const readableSources = merged.source.filter((s) => !s.unavailable && s.status !== "unresolvable" && s.text)
-    const unreadableSources = merged.source.filter((s) => s.unavailable || s.status === "unresolvable")
-    if (readableSources.length || unreadableSources.length) {
+    const isUnboundSentinel = (s) =>
+      s && (s.reason === "EVENT_SOURCE_UNBOUND" || s.code === "EVENT_SOURCE_UNBOUND" || s.status === "unbound")
+    const unreadableSources = merged.source.filter(
+      (s) => (s.unavailable || s.status === "unresolvable") && !isUnboundSentinel(s),
+    )
+    const isUnbound =
+      merged.eventSourceStatus === "unbound" ||
+      (merged.sourceCount === 0 && readableSources.length === 0 && unreadableSources.length === 0)
+
+    if (isUnbound) {
+      const sp = document.createElement("p")
+      sp.className = "warn"
+      sp.textContent = "缺少原文"
+      const btn = document.createElement("button")
+      btn.textContent = "DS 一键匹配"
+      btn.onclick = () => runRecalculate(mid, merged.job?.revision ?? fallbackRevision, btn)
+      hostBox.append(sp, btn)
+    } else if (readableSources.length || unreadableSources.length) {
       const srcBox = document.createElement("div")
       srcBox.className = "sources-list"
       const head = document.createElement("p")
@@ -472,14 +562,6 @@ async function openMemoryDetail(mid, hostBox, fallbackRevision) {
         srcBox.append(up)
       }
       hostBox.append(srcBox)
-    } else if (merged.eventSourceStatus === "unbound" || merged.sourceCount === 0) {
-      const sp = document.createElement("p")
-      sp.className = "warn"
-      sp.textContent = "缺少原文"
-      const btn = document.createElement("button")
-      btn.textContent = "DS 一键匹配"
-      btn.onclick = () => runRecalculate(mid, merged.job?.revision ?? fallbackRevision, btn)
-      hostBox.append(sp, btn)
     } else if (merged.sectionStatus.source && merged.sectionStatus.source !== "complete" && merged.sectionStatus.source !== "empty") {
       const sp = document.createElement("p")
       sp.className = "warn"
@@ -662,10 +744,12 @@ function renderPlanCard(row) {
           element("feedback").textContent = "请填写截止时刻，或勾选“全天”"
           return
         }
-        const sec = timeVal === initial.time ? initial.second : "00"
+        const sameTime = timeVal === initial.time
+        const sec = sameTime ? initial.second : "00"
+        const frac = sameTime ? (initial.frac || "") : ""
         const nextDueAt = isAllDay
           ? dueInput.value
-          : `${dueInput.value}T${timeVal}:${sec}+08:00`
+          : `${dueInput.value}T${timeVal}:${sec}${frac}+08:00`
         saveBtn.disabled = true
         try {
           await request(`plans/${encodeURIComponent(pid)}/update`, {
@@ -1121,6 +1205,13 @@ async function loadDiary(author = currentDiaryAuthor, append = false) {
     element("diary-feedback").textContent = box.children.length ? "" : "暂无日记。"
   } catch (err) {
     if (reqId !== diaryLoad || author !== currentDiaryAuthor) return
+    if (append) {
+      const moreBtn = element("diary-items")?.querySelector("button.diary-load-more")
+      if (moreBtn) {
+        moreBtn.disabled = false
+        moreBtn.textContent = "加载失败，点击重试"
+      }
+    }
     element("diary-feedback").textContent = err.message
   }
 }
@@ -1132,6 +1223,11 @@ function setTab(which) {
   element("view-diary").hidden = isCal
   element("tab-calendar").setAttribute("aria-pressed", String(isCal))
   element("tab-diary").setAttribute("aria-pressed", String(!isCal))
+  if (isCal && !calendarStarted) {
+    calendarStarted = true
+    void loadMonth()
+    void loadDay()
+  }
   if (!isCal) void loadDiary(currentDiaryAuthor, false)
 }
 
@@ -1172,5 +1268,4 @@ for (const btn of document.querySelectorAll("[data-diary-author]")) {
   btn.onclick = () => void loadDiary(btn.dataset.diaryAuthor, false)
 }
 
-void loadMonth()
-void loadDay()
+setTab(pageParams.get("tab") === "diary" ? "diary" : "calendar")
