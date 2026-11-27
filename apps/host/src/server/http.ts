@@ -6,6 +6,7 @@
 //  - 错误日志只记稳定错误码（AUD-28）。
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import fs from 'node:fs';
+import { gzip } from 'node:zlib';
 import { HOME_STATIC_FILES } from './home-assets.ts';
 import path from 'node:path';
 import type { Config } from '../config/schema.ts';
@@ -401,7 +402,24 @@ function serveStatic(res: ServerResponse, pathname: string): void {
   }
   try {
     const content = fs.readFileSync(path.join(WEB_DIR, asset.file));
-    res.writeHead(200, { 'Content-Type': asset.type, 'Cache-Control': asset.cache, 'X-Content-Type-Options': 'nosniff' });
+    const headers = { 'Content-Type': asset.type, 'Cache-Control': asset.cache, 'X-Content-Type-Options': 'nosniff' };
+    if (asset.type === 'image/svg+xml' && asset.file.startsWith('home/assets/')) {
+      res.setHeader('Vary', 'Accept-Encoding');
+      const allowsGzip = res.req.headers['accept-encoding']?.split(',').some(entry => {
+        const [encoding, quality = '1'] = entry.trim().toLowerCase().split(/\s*;\s*q\s*=\s*/);
+        return encoding === 'gzip' && Number(quality) > 0;
+      });
+      if (allowsGzip) {
+        gzip(content, { level: 4 }, (error, compressed) => {
+          if (res.destroyed) return;
+          if (!error) res.setHeader('Content-Encoding', 'gzip');
+          res.writeHead(200, headers);
+          res.end(error ? content : compressed);
+        });
+        return;
+      }
+    }
+    res.writeHead(200, headers);
     res.end(content);
   } catch {
     res.setHeader('Cache-Control', 'no-store');

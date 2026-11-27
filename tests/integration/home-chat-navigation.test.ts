@@ -61,6 +61,25 @@ test('登录后四季主页直接加载全屏画布，聊天与许愿星页面�
   assert.equal(wishes.status, 200, '/wishstar');
   assert.match(await wishes.text(), /许愿星/);
 });
+test('当前主页、猫咪和静帧使用 SVG 绘制路径，传输压缩不改变图稿', async () => {
+  const home = await fetch(base + '/', { headers: { Cookie: cookie } });
+  const html = await home.text();
+  const panels = [...html.matchAll(/data-src="(\/home\/assets\/seasons\/v2\/[^"]+\.svg)"/g)].map(match => match[1]!);
+  assert.equal(panels.length, 4);
+  for (const route of [...panels, '/home/assets/cat-nav/v2/chat.svg', '/home/assets/cat-nav/v2/chat-still.svg']) {
+    const response = await fetch(base + route, { headers: { Cookie: cookie, 'Accept-Encoding': 'gzip' } });
+    assert.equal(response.headers.get('content-encoding'), 'gzip');
+    assert.equal(response.headers.get('vary'), 'Accept-Encoding');
+    const svg = await response.text();
+    assert.match(svg, /<path\b/);
+    assert.doesNotMatch(svg, /<image\b|data:image/i);
+    if (route === panels[0]) {
+      const plain = await fetch(base + route, { headers: { Cookie: cookie, 'Accept-Encoding': 'gzip;q=0, identity' } });
+      assert.equal(plain.headers.get('content-encoding'), null);
+      assert.equal(await plain.text(), svg);
+    }
+  }
+});
 test('所有主页白名单资源可取，未知文件及目录逃逸被拒绝', async () => {
   for (const [route, asset] of HOME_STATIC_FILES) {
     const response = await fetch(base + route, { headers: { Cookie: cookie } });

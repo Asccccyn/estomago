@@ -1,8 +1,8 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; width: 100%; height: 100%; background: #dde7bf; }
-body { display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100vh; height: 100dvh; overflow: hidden; overscroll-behavior: none; }
+body { overflow: hidden; overscroll-behavior: none; }
 button { font: inherit; -webkit-tap-highlight-color: transparent; }
-#seasons { position: relative; width: 100%; min-height: 0; height: 100%; overflow: hidden; isolation: isolate; touch-action: manipulation; }
+#seasons { position: relative; width: 100%; height: 100vh; height: 100dvh; overflow: hidden; isolation: isolate; touch-action: manipulation; }
 #home-heartbeat {
   position: absolute;
   z-index: 7;
@@ -21,29 +21,33 @@ html[data-position-editor="true"] #home-heartbeat { display: none; }
 
 #cat-nav {
   --cat-size: clamp(64px, 6.6vw, 90px);
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 7;
   display: flex;
   align-items: end;
+  pointer-events: none;
   min-height: calc(var(--cat-size) * .79 + 6px + max(4px, env(safe-area-inset-bottom)));
   padding: 5px max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
-  border-top: 1px solid #dedaca;
-  background: #faf7ef;
 }
-.cat-nav-season { flex: 1 1 0; min-width: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
-.cat-nav-season:not([hidden]) ~ .cat-nav-season:not([hidden]) { border-inline-start: 1px solid #e7e2d4; }
+.cat-nav-season { flex: 1 1 0; min-width: 132px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
 .cat-nav-season[hidden], html[data-position-editor="true"] #cat-nav { display: none; }
 .cat-nav-button {
   display: grid;
   place-items: center;
-  min-width: 0;
+  justify-self: center;
+  width: min(100%, var(--cat-size));
+  pointer-events: auto;
   min-height: 44px;
   background: none;
   border: 0;
   border-radius: 8px;
-  padding: 0 2px;
+  padding: 0;
   cursor: pointer;
   touch-action: manipulation;
 }
-.cat-nav-button picture { display: block; width: min(100%, var(--cat-size)); }
+.cat-nav-button picture { display: block; width: 100%; }
 .cat-nav-button img { display: block; width: 100%; height: auto; }
 .cat-nav-button:focus-visible { outline: 2px solid #55493d; outline-offset: -2px; }
 .cat-nav-button:active img { transform: translateY(1px); }

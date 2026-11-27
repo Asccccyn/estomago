@@ -10,7 +10,11 @@ export const HOME_STATIC_FILES: HomeFile[] = [
   ...['chat', 'calendar', 'operation', 'universe', 'constellation', 'antinomy', 'wishing', 'daily', 'oido', 'cinema', 'else', 'engine'].flatMap(name => [
     versionedHomeImage(`cat-nav/v1/${name}.svg`, 'image/svg+xml'),
     versionedHomeImage(`cat-nav/v1/${name}.webp`, 'image/webp'),
+    versionedHomeImage(`cat-nav/v2/${name}.svg`, 'image/svg+xml'),
+    versionedHomeImage(`cat-nav/v2/${name}-still.svg`, 'image/svg+xml'),
   ]),
+  ...['spring', 'summer', 'autumn', 'winter', 'autumn-peek', 'season-poses', 'walk-cycle', 'rolling', 'characters'].map(name =>
+    versionedHomeImage(`seasons/v2/${name}.svg`, 'image/svg+xml')),
   ...['desktop-panorama-autumn-room', 'autumn-peek', 'season-poses', 'walk-cycle', 'rolling', 'characters'].map(name =>
     versionedHomeImage(`seasons/v1/${name}.webp`, 'image/webp')),
   ["/home/calendar.html", { file: "home/calendar.html", type: "text/html; charset=utf-8", cache: "no-cache" }],

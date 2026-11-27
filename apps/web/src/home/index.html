@@ -7,17 +7,24 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>estómago</title>
-  <link rel="preload" href="/home/assets/seasons/v1/desktop-panorama-autumn-room.webp" as="image" fetchpriority="high">
-  <link rel="stylesheet" href="/home/seasons.css?v=20261127-cat-row">
+  <link rel="stylesheet" href="/home/seasons.css?v=20261127-vector-grass">
   <link rel="stylesheet" href="/home/position-editor.css?v=20261127-seasons">
-  <script src="/home/home-navigation.js?v=20261127-cat-row" defer></script>
-  <script src="/home/seasons.js?v=20261127-cat-row" defer></script>
+  <script src="/home/home-navigation.js?v=20261127-vector-grass" defer></script>
+  <script src="/home/seasons.js?v=20261127-vector-grass" defer></script>
   <script src="/home/position-editor.js?v=20261127-seasons" defer></script>
 </head>
 <body>
   <main id="seasons" aria-label="水獭与小浣熊的四季">
     <div id="season-world">
-        <img id="panorama" src="/home/assets/seasons/v1/desktop-panorama-autumn-room.webp" alt="春日樱花、夏夜萤火、秋日麦田与冬日小屋相连的水彩画卷" width="1706" height="922" fetchpriority="high" draggable="false">
+      <svg id="panorama" viewBox="0 0 1706 922" preserveAspectRatio="none" role="img" aria-labelledby="panorama-title">
+        <title id="panorama-title">春日樱花、夏夜萤火、秋日麦田与冬日小屋相连的水彩画卷</title>
+        <g id="panorama-tiles">
+          <image x="0" y="0" width="428" height="922" data-src="/home/assets/seasons/v2/spring.svg"/>
+          <image x="426" y="0" width="428" height="922" data-src="/home/assets/seasons/v2/summer.svg"/>
+          <image x="852" y="0" width="429" height="922" data-src="/home/assets/seasons/v2/autumn.svg"/>
+          <image x="1279" y="0" width="427" height="922" data-src="/home/assets/seasons/v2/winter.svg"/>
+        </g>
+      </svg>
       <canvas id="atmosphere" aria-hidden="true"></canvas>
       <div id="season-scenes"></div>
       <div id="travelers" aria-hidden="true"></div>
@@ -42,7 +49,7 @@
             </g>
           </mask>
         </defs>
-        <image href="/home/assets/seasons/v1/desktop-panorama-autumn-room.webp" width="1706" height="922" mask="url(#field-matte)"/>
+        <use href="#panorama-tiles" mask="url(#field-matte)"/>
       </svg>
       <svg id="bedding-foreground" class="scene-foreground" viewBox="0 0 1706 922" preserveAspectRatio="none" aria-hidden="true">
         <defs>
@@ -51,7 +58,7 @@
             <path fill="white" transform="translate(54 25)" filter="url(#bedding-edge)" d="M1310 775 C1360 768 1390 752 1420 738 C1440 728 1458 732 1475 745 C1500 757 1530 752 1560 739 C1585 727 1618 730 1648 747 L1706 785 L1706 922 L1279 922Z"/>
           </mask>
         </defs>
-        <image href="/home/assets/seasons/v1/desktop-panorama-autumn-room.webp" width="1706" height="922" mask="url(#bedding-matte)"/>
+        <use href="#panorama-tiles" mask="url(#bedding-matte)"/>
       </svg>
     </div>
     <div id="season-veil" aria-hidden="true"></div>
