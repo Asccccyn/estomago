@@ -81,6 +81,12 @@ export class OnsetDetector {
     if (this.run) this.run = { startPos: pos, samples: 0 };
   }
 
+  /** 静音期间清空尚未跨过确认窗的候选起声，防止解除静音后把静音前的 onset_pos 带进来（§5.10） */
+  clearPending(): void {
+    this.run = null;
+    this.silenceSamples = 0;
+  }
+
   get isOpen(): boolean {
     return this.turnOpen;
   }

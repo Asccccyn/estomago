@@ -58,14 +58,20 @@ export function useCallSession(options: CallSessionOptions): CallSession {
   const clientRef = useRef<CallClient | null>(null);
   const callIdRef = useRef<string | null>(null);
   const hangupDone = useRef(false);
+  const cancelledRef = useRef(false);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onExitRef = useRef(onExit);
   onExitRef.current = onExit;
 
-  /** 取消还在等他接听的拨号请求 */
+  /** 取消还在等他接听的拨号请求；若对端已刚刚接听出 call_id，则同步硬挂断避免孤儿通话 */
   const cancelPendingDial = useCallback((): void => {
     void fetch('/api/v1/calls/dial/current', { cache: 'no-store' })
       .then((response) => response.json())
-      .then((current: { request_id?: string } | null) => {
+      .then((current: { request_id?: string; state?: string; call_id?: string } | null) => {
+        if (current?.state === 'accepted' && current.call_id) {
+          void fetch(`/api/v1/calls/${encodeURIComponent(current.call_id)}`, { method: 'DELETE' });
+          return;
+        }
         if (current?.request_id) void fetch(`/api/v1/calls/dial/${encodeURIComponent(current.request_id)}`, { method: 'DELETE' });
       })
       .catch(() => undefined);
@@ -91,16 +97,22 @@ export function useCallSession(options: CallSessionOptions): CallSession {
   const hangup = useCallback((): void => {
     if (hangupDone.current) return;
     hangupDone.current = true;
+    cancelledRef.current = true;
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
     releaseCall(setError);
     setPhase('ended');
     setTimeout(() => onExitRef.current(), 900);
   }, [releaseCall]);
 
   useEffect(() => {
-    let cancelled = false;
-    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    cancelledRef.current = false;
     let dialId: string | null = null;
+    const isCancelled = (): boolean => cancelledRef.current;
     const connectCall = (wsUrl: string, token: string, callId: string): void => {
+      if (isCancelled()) return;
       callIdRef.current = callId;
       const client = new CallClient(wsUrl, token, {
         onState: (state) => {
@@ -126,7 +138,7 @@ export function useCallSession(options: CallSessionOptions): CallSession {
       clientRef.current = client;
       // WS 连接失败必须收口——connect 的 rejection 无人处理会让面板永远停在 connecting
       client.connect().catch(() => {
-        if (cancelled) return;
+        if (isCancelled()) return;
         setError((current) => current ?? '通话连接失败（服务不可达或已过期）');
         setPhase('error');
       });
@@ -137,11 +149,16 @@ export function useCallSession(options: CallSessionOptions): CallSession {
       setTimeout(() => onExitRef.current(), 1600);
     };
     const poll = async (): Promise<void> => {
-      if (cancelled) return;
+      if (isCancelled()) return;
       try {
         const res = await fetch('/api/v1/calls/dial/current', { cache: 'no-store' });
         const cur = (await res.json()) as { state?: string; ws_url?: string; token?: string; call_id?: string; request_id?: string };
-        if (cancelled) return;
+        if (isCancelled()) {
+          if (cur.state === 'accepted' && cur.call_id) {
+            void fetch(`/api/v1/calls/${encodeURIComponent(cur.call_id)}`, { method: 'DELETE' });
+          }
+          return;
+        }
         if (cur.request_id) dialId = cur.request_id;
         if (cur.state === 'accepted' && cur.ws_url && cur.token && cur.call_id) {
           dialId = null;
@@ -156,9 +173,9 @@ export function useCallSession(options: CallSessionOptions): CallSession {
           endWaiting('他没有应答');
           return;
         }
-        pollTimer = setTimeout(() => void poll(), 1500);
+        pollTimerRef.current = setTimeout(() => void poll(), 1500);
       } catch {
-        pollTimer = setTimeout(() => void poll(), 2000);
+        if (!isCancelled()) pollTimerRef.current = setTimeout(() => void poll(), 2000);
       }
     };
     void (async () => {
@@ -181,7 +198,14 @@ export function useCallSession(options: CallSessionOptions): CallSession {
           body: JSON.stringify(mode === 'deep_listen' ? { analysis_mode: 'deep_listen' } : {})
         });
         const created = (await res.json().catch(() => null)) as DialCreated | null;
-        if (cancelled) return;
+        if (isCancelled()) {
+          if (created?.state === 'accepted' && created.call_id) {
+            void fetch(`/api/v1/calls/${encodeURIComponent(created.call_id)}`, { method: 'DELETE' });
+          } else if (created?.request_id) {
+            void fetch(`/api/v1/calls/dial/${encodeURIComponent(created.request_id)}`, { method: 'DELETE' });
+          }
+          return;
+        }
         // 拨号被拒（503/502 等错误 body）= 等待结束，不把错误 body 当成功轮询下去
         if (!res.ok || !created || typeof created.state !== 'string') {
           setError(`拨号失败：${created?.error?.message ?? res.status}`);
@@ -196,15 +220,18 @@ export function useCallSession(options: CallSessionOptions): CallSession {
         if (created.request_id) dialId = created.request_id;
         void poll(); // 等他接 / 拒
       } catch (err) {
-        if (!cancelled) {
+        if (!isCancelled()) {
           setError(String((err as Error).message ?? err));
           setPhase('error');
         }
       }
     })();
     return () => {
-      cancelled = true;
-      if (pollTimer) clearTimeout(pollTimer);
+      cancelledRef.current = true;
+      if (pollTimerRef.current) {
+        clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
       // 卸载后不再走"用户挂断"的界面流程（退出计时、切页面）
       hangupDone.current = true;
       // 等待中关闭面板 = 取消请求（他 accept 时会得到 DIAL_SUPERSEDED）

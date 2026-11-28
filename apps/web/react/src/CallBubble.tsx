@@ -163,7 +163,7 @@ export function CallBubble({ live, title, status, micLevel, listening, onExpand,
       className="fixed z-50 flex select-none items-center gap-2 rounded-full bg-[#141310] py-2 pl-2 pr-3 text-[#f5f2ea] shadow-xl"
       style={{ left: position?.x ?? 0, top: position?.y ?? 0, visibility: position ? 'visible' : 'hidden', touchAction: 'none' }}
     >
-      <button type="button" onPointerDown={stopPointer} onClick={onExpand} title="展开通话" aria-label="展开通话" className="flex items-center gap-2 rounded-full active:scale-95">
+      <button type="button" onClick={onExpand} title="展开通话" aria-label="展开通话" className="flex items-center gap-2 rounded-full active:scale-95">
         <span className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20">
           <span
             className={`block h-7 w-7 rounded-full transition-all ${listening ? 'bg-[#77b583]' : 'bg-white/30'}`}

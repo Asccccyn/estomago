@@ -51,6 +51,9 @@ export class CallPlayer {
   private readonly order: Tracked[] = [];
   private readonly bySegment = new Map<string, Tracked>();
   private readonly byWid = new Map<number, Tracked>();
+  /** 已作废/失败的 attempt 与已舍弃的回复墓碑（有界）：防止迟到/乱序残帧复活旧段或刷屏报 sequence_gap */
+  private readonly deadAttempts = new Set<string>();
+  private readonly discardedResponses = new Set<string>();
   private nextWid = 1;
   private paused = false;
   private stopped = false;
@@ -97,12 +100,17 @@ export class CallPlayer {
   // 下行 PCM：登记、序号核对、入队
   // -------------------------------------------------------------------------
 
-  /** pcm 头到达。返回 false=随后的二进制帧应丢弃（缺包后的残余、已作废的 attempt） */
+  /** pcm 头到达。返回 false=随后的二进制帧应丢弃（缺包后的残余、已作废的 attempt、已舍弃的回复） */
   beginFrame(header: PcmHeader): boolean {
+    const attemptKey = `${header.segmentId}:${header.attemptId}`;
+    if (this.discardedResponses.has(header.responseId) || this.deadAttempts.has(attemptKey)) return false;
     let tracked = this.bySegment.get(header.segmentId);
     if (tracked && tracked.attemptId !== header.attemptId) {
-      // 同一片段换了一个 attempt：旧的作废，按失败收口（它已收到的部分不再播）
-      this.fail(tracked, 'superseded_attempt');
+      // 同一片段换了一个 attempt：旧的立即从播放器队列摘除并记墓碑，只播新 attempt（§9.11）
+      this.markDeadAttempt(tracked.segmentId, tracked.attemptId);
+      const played = tracked.playedSamples;
+      this.remove(tracked);
+      this.events.onFailed(refOf(tracked), played, 'superseded_attempt');
       tracked = undefined;
     }
     if (!tracked) {
@@ -126,6 +134,7 @@ export class CallPlayer {
     if (tracked.failure) return false;
     if (header.sequence !== tracked.expectedSequence) {
       // 缺包 / 乱序 / 重复块：以已收到的有效前缀收口并如实上报，不补静音冒充完整
+      this.markDeadAttempt(tracked.segmentId, tracked.attemptId);
       this.fail(tracked, 'sequence_gap');
       return false;
     }
@@ -156,13 +165,36 @@ export class CallPlayer {
     if (tracked && tracked.attemptId === header.attemptId) this.fail(tracked, code);
   }
 
-  /** segment_end：该片段不再产生新字节（不等于播完） */
-  endSegment(segmentId: string): void {
+  /**
+   * segment_end：该片段不再产生新字节（不等于播完）。
+   * 校验 attempt_id、尾部缺包（receivedSamples < totalSamples）以及 completeness（截断/未确认不是成功 drained）。
+   */
+  endSegment(
+    segment: string | (SegmentRef & { totalSamples?: number; completeness?: 'complete' | 'truncated' | 'unconfirmed' })
+  ): void {
+    const segmentId = typeof segment === 'string' ? segment : segment.segmentId;
+    const attemptId = typeof segment === 'string' ? undefined : segment.attemptId;
+    const totalSamples = typeof segment === 'string' ? undefined : segment.totalSamples;
+    const completeness = typeof segment === 'string' ? undefined : segment.completeness;
     const tracked = this.bySegment.get(segmentId);
     if (!tracked) return;
+    if (attemptId && tracked.attemptId !== attemptId) return; // 旧 attempt 的迟到 segment_end
     if (!tracked.queued) {
       // 一个音频帧都没收到就结束了：无从播放，如实按"从未出声"回报
+      this.markDeadAttempt(tracked.segmentId, tracked.attemptId);
       this.fail(tracked, 'no_audio');
+      return;
+    }
+    if (totalSamples !== undefined && totalSamples > 0 && tracked.receivedSamples < totalSamples) {
+      // 尾部丢包：已收到有效前缀照常播完后按失败收口，绝不冒充 drained
+      this.markDeadAttempt(tracked.segmentId, tracked.attemptId);
+      this.fail(tracked, 'truncated_stream');
+      return;
+    }
+    if (completeness && completeness !== 'complete') {
+      // TTS 截断或未确认：照常播完已收到音频，但绝不报成功 drained（§10.6）
+      this.markDeadAttempt(tracked.segmentId, tracked.attemptId);
+      this.fail(tracked, completeness === 'truncated' ? 'tts_truncated' : 'tts_unconfirmed');
       return;
     }
     tracked.ended = true;
@@ -172,8 +204,15 @@ export class CallPlayer {
   /**
    * segment_failed：片段合成失败。
    * playedPrefixValid=已下发的前缀有效，照常播完再以 failed 收口；否则整段作废、按从未出声回报。
+   * retryAttemptId=服务端将以新 attempt 重试，旧 attempt 记入墓碑不再接受迟到帧。
    */
-  failSegment(segment: { responseId: string; segmentId: string; attemptId: string | null }, code: string, playedPrefixValid: boolean): void {
+  failSegment(
+    segment: { responseId: string; segmentId: string; attemptId: string | null },
+    code: string,
+    playedPrefixValid: boolean,
+    retryAttemptId?: string
+  ): void {
+    if (segment.attemptId) this.markDeadAttempt(segment.segmentId, segment.attemptId);
     const tracked = this.bySegment.get(segment.segmentId);
     if (!tracked) {
       // 从未收到这个片段的帧：若服务端认为下发过前缀，如实告诉它这边没有出声
@@ -181,8 +220,9 @@ export class CallPlayer {
       return;
     }
     if (segment.attemptId !== null && tracked.attemptId !== segment.attemptId) return; // 旧 attempt 的迟到通知
-    if (!playedPrefixValid) {
-      // 整段作废：已入队的部分也不再播，按从未出声回报
+    if (!playedPrefixValid || retryAttemptId) {
+      // 整段作废或已切新重试 attempt：已入队的部分也不再播，按从未出声回报
+      this.markDeadAttempt(tracked.segmentId, tracked.attemptId);
       this.remove(tracked);
       this.events.onFailed(refOf(tracked), 0, code);
       return;
@@ -190,8 +230,13 @@ export class CallPlayer {
     this.fail(tracked, code);
   }
 
-  /** output_discarded：这条回复的剩余待播内容被明确舍弃，立即从队列移除（服务端已把它们记为 cancelled） */
+  /** output_discarded：这条回复的剩余待播内容被明确舍弃，立即从队列移除并记墓碑阻断迟到帧 */
   discardResponse(responseId: string): void {
+    this.discardedResponses.add(responseId);
+    if (this.discardedResponses.size > 64) {
+      const oldest = this.discardedResponses.values().next().value;
+      if (oldest) this.discardedResponses.delete(oldest);
+    }
     for (const tracked of [...this.order]) {
       if (tracked.responseId === responseId) this.remove(tracked);
     }
@@ -215,12 +260,10 @@ export class CallPlayer {
     this.post({ type: 'snapshot' });
   }
 
-  /** 立即回报一次队首进度（播放状态变化时同步服务端的水位估算） */
+  /** 立即回报一次队首进度（同步刷新播放游标以更新服务端水位估算） */
   reportNow(): void {
     if (this.stopped) return;
-    this.post({ type: 'snapshot' });
-    const head = this.order[0];
-    if (head) this.emitProgress(head);
+    if (this.order.length > 0) this.post({ type: 'snapshot' });
   }
 
   stop(): void {
@@ -231,6 +274,17 @@ export class CallPlayer {
     this.order.length = 0;
     this.bySegment.clear();
     this.byWid.clear();
+    this.deadAttempts.clear();
+    this.discardedResponses.clear();
+  }
+
+  private markDeadAttempt(segmentId: string, attemptId: string): void {
+    const key = `${segmentId}:${attemptId}`;
+    this.deadAttempts.add(key);
+    if (this.deadAttempts.size > 128) {
+      const oldest = this.deadAttempts.values().next().value;
+      if (oldest) this.deadAttempts.delete(oldest);
+    }
   }
 
   // -------------------------------------------------------------------------

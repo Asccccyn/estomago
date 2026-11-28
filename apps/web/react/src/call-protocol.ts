@@ -59,7 +59,7 @@ export type ServerFrame =
   | { t: 'reply'; responseId: string; text: string }
   | ({ t: 'pcm' } & PcmHeader)
   /** 片段不再产生新字节；不等于播完 */
-  | { t: 'segment_end'; responseId: string; segmentId: string; attemptId: string; totalSamples: number }
+  | { t: 'segment_end'; responseId: string; segmentId: string; attemptId: string; totalSamples: number; completeness?: 'complete' | 'truncated' | 'unconfirmed' }
   | {
       t: 'segment_failed';
       responseId: string;
@@ -70,6 +70,7 @@ export type ServerFrame =
       retryAttemptId?: string;
     }
   | { t: 'output_discarded'; responseId: string; reason: string }
+  | { t: 'output_end'; responseId: string; state: 'completed' | 'partial_failed' | 'discarded' | 'cancelled'; unplayedSegments?: number }
   | { t: 'notice'; message: string }
   | { t: 'error'; code: string; message: string; inputId?: string }
   | { t: 'pong' };
@@ -140,7 +141,9 @@ export function parseServerFrame(value: unknown): ServerFrame | null {
   if (t === 'segment_end') {
     const base = ref(m);
     const totalSamples = m['total_samples'];
-    return base && nonneg(totalSamples) ? { t, ...base, totalSamples } : null;
+    const comp = m['completeness'];
+    const completeness = comp === 'complete' || comp === 'truncated' || comp === 'unconfirmed' ? comp : undefined;
+    return base && nonneg(totalSamples) ? { t, ...base, totalSamples, ...(completeness ? { completeness } : {}) } : null;
   }
   if (t === 'segment_failed') {
     const attempt = m['attempt_id'];
@@ -156,6 +159,16 @@ export function parseServerFrame(value: unknown): ServerFrame | null {
     };
   }
   if (t === 'output_discarded') return id(m['response_id']) ? { t, responseId: m['response_id'], reason: str(m['reason']) ? m['reason'] : '' } : null;
+  if (t === 'output_end') {
+    const state = m['state'];
+    if (!id(m['response_id']) || (state !== 'completed' && state !== 'partial_failed' && state !== 'discarded' && state !== 'cancelled')) return null;
+    return {
+      t,
+      responseId: m['response_id'],
+      state,
+      ...(nonneg(m['unplayed_segments']) ? { unplayedSegments: m['unplayed_segments'] } : {})
+    };
+  }
   if (t === 'notice') return str(m['message']) ? { t, message: m['message'] } : null;
   if (t === 'error') return str(m['code']) && str(m['message']) ? { t, code: m['code'], message: m['message'], ...(id(m['input_id']) ? { inputId: m['input_id'] } : {}) } : null;
   if (t === 'pong') return { t };

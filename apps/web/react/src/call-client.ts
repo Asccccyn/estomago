@@ -162,6 +162,7 @@ export class CallClient {
     if (this.muted === muted || this.ended) return;
     this.muted = muted;
     this.capture?.setMuted(muted);
+    if (muted) this.vad?.clearPending();
     // 静音同时停止上传；采样位置照常前进，服务端按位置记缺口、不补发静音期间的音频
     this.send({ t: 'mute', muted, pos: this.capture?.position ?? 0 });
     if (muted) this.events.onMicLevel(0);
@@ -254,16 +255,32 @@ export class CallClient {
         break;
       }
       case 'segment_end':
-        this.player?.endSegment(frame.segmentId);
+        this.player?.endSegment({
+          responseId: frame.responseId,
+          segmentId: frame.segmentId,
+          attemptId: frame.attemptId,
+          totalSamples: frame.totalSamples,
+          completeness: frame.completeness
+        });
         break;
       case 'segment_failed':
-        this.player?.failSegment({ responseId: frame.responseId, segmentId: frame.segmentId, attemptId: frame.attemptId }, frame.code, frame.playedPrefixValid);
+        this.player?.failSegment(
+          { responseId: frame.responseId, segmentId: frame.segmentId, attemptId: frame.attemptId },
+          frame.code,
+          frame.playedPrefixValid,
+          frame.retryAttemptId
+        );
         this.afterPlaybackChange();
         break;
       case 'output_discarded':
         // 明确舍弃：这条回复的剩余待播内容立即出队；服务端已把它们记为 cancelled
         this.player?.discardResponse(frame.responseId);
         this.afterPlaybackChange();
+        break;
+      case 'output_end':
+        if (frame.state === 'partial_failed') {
+          this.events.onNotice('刚才这段回复有一部分没能播出来');
+        }
         break;
       case 'notice':
         this.events.onNotice(frame.message);
@@ -324,7 +341,14 @@ export class CallClient {
       // 设备原生采样率：24k 的回复音频不被降采样；采集在 worklet 里统一降到 16k
       const ctx = new AudioContext();
       this.ctx = ctx;
-      await ctx.resume();
+      // 非手势上下文里 ctx.resume() 可能挂起或被拒（iOS Safari / 移动 Chrome）：
+      // 有界尝试恢复，不因此卡死建连与 media_ready(output:'blocked') 的真实上报（§12.2）
+      if (ctx.state !== 'running') {
+        await Promise.race([
+          ctx.resume().catch(() => undefined),
+          new Promise<void>((resolve) => { setTimeout(resolve, 250); })
+        ]);
+      }
       if (this.ended) return;
       this.vad = new OnsetDetector({ ...vad, threshold: this.options.speechRms ?? DEFAULT_SPEECH_RMS }, UPLINK_RATE);
       this.player = await CallPlayer.attach(ctx, worklets.playback, {
@@ -397,7 +421,12 @@ export class CallClient {
     const ctx = this.ctx;
     if (!ctx || this.ended) return;
     const running = ctx.state === 'running';
+    const wasBlocked = this.outputBlocked;
     this.outputBlocked = !running; // 浏览器挂起了渲染（后台、中断、自动播放限制）：需要一次点击才能恢复
+    // 输出从受阻恢复就绪：补发 media_ready(output:'ready')，让服务端解锁主动发言门禁
+    if (wasBlocked && running && this.capture) {
+      this.send({ t: 'media_ready', capture_id: this.capture.captureId, output: 'ready' });
+    }
     if (!running && this.player && !this.player.isEmpty) this.sendPlayback('paused', 'output_blocked');
     else if (running && this.player && !this.player.isEmpty) this.sendPlayback(this.player.isPaused ? 'paused' : 'playing');
     this.refreshState();
@@ -413,11 +442,12 @@ export class CallClient {
     this.inputState = 'speech';
     this.lastDraftRevision = -1;
     this.send({ t: 'input_start', input_id: inputId, onset_pos: onsetPos });
-    // 她起声：本地立即暂停输出并记录游标，不等远端确认；交棒由服务端判定
-    if (this.player && !this.player.isEmpty) {
+    // 她起声：即使此刻播放队列短暂为空也要立即置暂停，防止她说话/思考期间到达的旧回复 PCM 抢播（§7.8 / §10.1）
+    if (this.player) {
+      const hadAudio = !this.player.isEmpty;
       this.pausedForUser = true;
       this.player.pause();
-      this.player.reportNow();
+      if (hadAudio) this.player.reportNow();
       this.sendPlayback('paused', 'user_speaking');
     }
     this.events.onInputState?.('speech');
@@ -479,9 +509,9 @@ export class CallClient {
     this.refreshState();
   }
 
-  /** 播放无进展看门狗：只在出声时计时；暂停期间冻结，不算作卡死 */
+  /** 播放无进展看门狗：只在出声且未断粮时计时；暂停或等服务端 TTS 期间不误判为输出卡死 */
   private watchProgress(): void {
-    if (this.ended || this.outputStalled) return;
+    if (this.ended || this.outputStalled || this.starved) return;
     if (!this.player?.isAudible || this.player.isEmpty) return;
     if (Date.now() - this.lastAdvanceAt > this.playbackNoProgressMs) {
       this.outputStalled = true;

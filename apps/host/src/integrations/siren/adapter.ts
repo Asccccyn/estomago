@@ -274,14 +274,14 @@ export class SirenAdapter {
    *  时长/格式头；失败如实（付费 TTS 边界在 Siren）。
    *  A01（联合审计 2026-10-27）：operationId=费用边界前的稳定操作身份——Siren 侧
    *  生成即持久、同键重放/并发只合成一次；响应丢失后可按同键找回已生成资产。 */
-  async synthesize(args: { text: string; ttsScript?: string; emotion?: string; speed?: number; operationId?: string; signal?: AbortSignal }): Promise<{ bytes: Uint8Array; mime: string; format: string; durationMs: number | null; profileId: string | null } | null> {
+  async synthesize(args: { text: string; ttsScript?: string; emotion?: string; expression?: string; speed?: number; operationId?: string; signal?: AbortSignal }): Promise<{ bytes: Uint8Array; mime: string; format: string; durationMs: number | null; profileId: string | null } | null> {
     if (this.status === 'not_configured') return null;
     let res: Response;
     try {
       res = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/voice/synthesize`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${this.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: args.text, ...(args.ttsScript ? { tts_script: args.ttsScript } : {}), ...(args.emotion ? { emotion: args.emotion } : {}), ...(args.speed !== undefined ? { speed: args.speed } : {}), ...(args.operationId ? { operation_id: args.operationId } : {}) }),
+        body: JSON.stringify({ text: args.text, ...(args.ttsScript ? { tts_script: args.ttsScript } : {}), ...(args.emotion ? { emotion: args.emotion } : {}), ...(args.expression ? { expression: args.expression } : {}), ...(args.speed !== undefined ? { speed: args.speed } : {}), ...(args.operationId ? { operation_id: args.operationId } : {}) }),
         redirect: 'error',
         // 取消与超时并存：传入轮次取消信号不能顶掉超时（否则 Siren 挂起会一直占住串行链）
         signal: args.signal ? AbortSignal.any([args.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
@@ -377,5 +377,98 @@ export class SirenAdapter {
     if (res.status === 404) return null;
     if (!res.ok) throw new SirenTranscriptionError('SIREN_AUDIO_FETCH_FAILED');
     return { bytes: new Uint8Array(await res.arrayBuffer()), mime: res.headers.get('content-type') ?? 'audio/wav' };
+  }
+
+  // —— 声音档案与本地声音设计映射（执行稿 §15：正本在 Siren，宿主只做透传映射）——
+
+  /** GET /v1/voice-profiles——查看声音档案列表、当前 TTS 能力与推理队列 */
+  async listVoiceProfiles(opts: { signal?: AbortSignal } = {}): Promise<{ activeTts: string; capabilities: Record<string, boolean>; profiles: Array<Record<string, unknown>> } | null> {
+    if (this.status === 'not_configured') return null;
+    let res: Response;
+    try {
+      res = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/voice-profiles`, {
+        headers: { 'Authorization': `Bearer ${this.token}` }, redirect: 'error',
+        signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      });
+    } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
+    if (!res.ok) throw new SirenTranscriptionError('SIREN_VOICE_PROFILE_FAILED');
+    const data = await res.json() as { active_tts?: unknown; capabilities?: Record<string, boolean>; profiles?: Array<Record<string, unknown>> };
+    return {
+      activeTts: typeof data.active_tts === 'string' ? data.active_tts : '',
+      capabilities: data.capabilities ?? {},
+      profiles: Array.isArray(data.profiles) ? data.profiles : [],
+    };
+  }
+
+  /** POST /v1/voice-profiles/design——按自然语言描述设计并持久化音色档案 */
+  async designVoiceProfile(args: { profileId: string; displayName: string; description: string; sampleText: string; seed?: number; defaultDirection?: string; defaultEmotion?: string; language?: string; signal?: AbortSignal }): Promise<{ profileId: string; referenceAssetId: string; durationMs: number; version: number } | null> {
+    if (this.status === 'not_configured') return null;
+    let res: Response;
+    try {
+      res = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/voice-profiles/design`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${this.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          profile_id: args.profileId,
+          display_name: args.displayName,
+          description: args.description,
+          sample_text: args.sampleText,
+          ...(args.seed !== undefined ? { seed: args.seed } : {}),
+          ...(args.defaultDirection ? { default_direction: args.defaultDirection } : {}),
+          ...(args.defaultEmotion ? { default_emotion: args.defaultEmotion } : {}),
+          ...(args.language ? { language: args.language } : {}),
+        }),
+        redirect: 'error',
+        signal: args.signal ? AbortSignal.any([args.signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
+      });
+    } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
+    if (!res.ok) throw new SirenTranscriptionError(res.status === 409 ? 'SIREN_VOICE_BUSY' : 'SIREN_VOICE_DESIGN_FAILED');
+    const data = await res.json() as { profile?: { id?: string; version?: number }; reference_asset_id?: string; duration_ms?: number };
+    return {
+      profileId: data.profile?.id ?? args.profileId,
+      referenceAssetId: data.reference_asset_id ?? '',
+      durationMs: typeof data.duration_ms === 'number' ? data.duration_ms : 0,
+      version: typeof data.profile?.version === 'number' ? data.profile.version : 1,
+    };
+  }
+
+  /** POST /v1/voice-profiles/:id/rebuild——从持久参考资产重建本地推理缓存 */
+  async rebuildVoiceProfile(profileId: string, opts: { signal?: AbortSignal } = {}): Promise<{ profileId: string; version: number; rebuilt: boolean } | null> {
+    if (this.status === 'not_configured') return null;
+    let res: Response;
+    try {
+      res = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/voice-profiles/${encodeURIComponent(profileId)}/rebuild`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${this.token}` },
+        redirect: 'error',
+        signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000),
+      });
+    } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
+    if (!res.ok) throw new SirenTranscriptionError('SIREN_VOICE_REBUILD_FAILED');
+    const data = await res.json() as { profile_id?: string; version?: number; rebuilt?: boolean };
+    return { profileId: data.profile_id ?? profileId, version: typeof data.version === 'number' ? data.version : 1, rebuilt: data.rebuilt === true };
+  }
+
+  /** POST /v1/voice-profiles/:id/preview——按固定档案与可选语气方向试音 */
+  async previewVoiceProfile(profileId: string, args: { text: string; direction?: string; emotion?: string; signal?: AbortSignal }): Promise<{ bytes: Uint8Array; mime: string; durationMs: number | null; completeness: string | null } | null> {
+    if (this.status === 'not_configured') return null;
+    let res: Response;
+    try {
+      res = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/voice-profiles/${encodeURIComponent(profileId)}/preview`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${this.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: args.text, ...(args.direction ? { direction: args.direction } : {}), ...(args.emotion ? { emotion: args.emotion } : {}) }),
+        redirect: 'error',
+        signal: args.signal ? AbortSignal.any([args.signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000),
+      });
+    } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
+    if (!res.ok) throw new SirenTranscriptionError('SIREN_VOICE_PREVIEW_FAILED');
+    const dur = Number(res.headers.get('x-siren-duration-ms'));
+    return {
+      bytes: new Uint8Array(await res.arrayBuffer()),
+      mime: res.headers.get('content-type') ?? 'audio/wav',
+      durationMs: Number.isFinite(dur) ? dur : null,
+      completeness: res.headers.get('x-siren-completeness'),
+    };
   }
 }

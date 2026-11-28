@@ -66,6 +66,9 @@ export function CallPanel({ conversationId, onExit, incoming, mode = 'ordinary' 
         <div className="text-[15px] opacity-70" role="status">
           {callPhaseTitle(phase, status)}
         </div>
+        {phase === 'active' && view.handoffDegraded && (
+          <div className="mt-1 text-[11px] opacity-45">耐心等待模式（未接入语义停顿模型）</div>
+        )}
         {error && <div className="mt-2 max-w-sm text-[13px] text-[#e08d6d]">{error}</div>}
         {error && secureMicrophoneUrl() && (
           <a className="mt-3 inline-block underline" href={secureMicrophoneUrl()!} target="_blank" rel="noopener noreferrer">
