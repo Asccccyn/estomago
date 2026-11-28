@@ -66,27 +66,45 @@ export class CallCapture {
     this.captureId = `cap_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  /** 把已授权的麦克风流接入给定的 AudioContext（D19：立即认领流所有权，await 期间取消或失败均立即释放轨道） */
+  /** 把已授权的麦克风流接入给定的 AudioContext（D19 + R01：立即认领流所有权并落实初始/动态静音，首帧前零漏音） */
   static async attach(
     ctx: AudioContext,
     stream: MediaStream,
     workletSource: string,
     onFrame: (frame: CaptureFrame) => void,
     onLost: (detail: string) => void,
-    isCancelled?: () => boolean
+    isCancelled?: () => boolean,
+    isInitiallyMuted?: () => boolean
   ): Promise<CallCapture> {
     const capture = new CallCapture(onFrame, onLost);
     // D19：流在进入任何 await 之前即归属 capture，防止 addWorkletModule 期间挂断漏释放轨道
     capture.stream = stream;
+    if (isInitiallyMuted?.()) {
+      capture.muted = true;
+      capture.mutedAtMs = Date.now();
+      for (const track of stream.getAudioTracks()) track.enabled = false;
+    }
     try {
       await addWorkletModule(ctx, workletSource);
       if (isCancelled?.()) {
         capture.stop();
         throw new Error('capture_cancelled');
       }
+      if (isInitiallyMuted?.() && !capture.muted) {
+        capture.muted = true;
+        capture.mutedAtMs = Date.now();
+      }
+      if (capture.muted) {
+        for (const track of stream.getAudioTracks()) track.enabled = false;
+      }
       for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => capture.lose('麦克风轨道已结束'));
       capture.source = ctx.createMediaStreamSource(stream);
       capture.node = new AudioWorkletNode(ctx, 'estomago-uplink', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      if (capture.muted) {
+        try {
+          capture.node.port.postMessage({ type: 'mute', muted: true });
+        } catch { /* 已关闭 */ }
+      }
       capture.node.port.onmessage = (event) => capture.receive(event.data);
       // 处理器本身不输出声音；经一个零增益节点接到目的地，保证它留在渲染图里持续被调度
       capture.sink = ctx.createGain();

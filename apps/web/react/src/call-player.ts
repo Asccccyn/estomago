@@ -45,7 +45,9 @@ function refOf(tracked: Tracked): SegmentRef {
 }
 
 export class CallPlayer {
+  private readonly ctx: AudioContext;
   private readonly node: AudioWorkletNode;
+  private readonly gainNode: GainNode | null;
   private readonly events: PlayerEvents;
   /** 按到达顺序排列的未收口片段；队首就是正在播（或暂停）的那一段 */
   private readonly order: Tracked[] = [];
@@ -56,13 +58,25 @@ export class CallPlayer {
   private readonly discardedResponses = new Set<string>();
   private nextWid = 1;
   private paused = false;
+  private ducked = false;
+  private gainValue = 1;
   private stopped = false;
 
   private constructor(ctx: AudioContext, events: PlayerEvents) {
+    this.ctx = ctx;
     this.events = events;
     this.node = new AudioWorkletNode(ctx, 'estomago-playback', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
     this.node.port.onmessage = (event) => this.receive(event.data);
-    this.node.connect(ctx.destination);
+    if (typeof ctx.createGain === 'function') {
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      this.node.connect(gain);
+      gain.connect(ctx.destination);
+      this.gainNode = gain;
+    } else {
+      this.node.connect(ctx.destination);
+      this.gainNode = null;
+    }
   }
 
   static async attach(ctx: AudioContext, workletSource: string, events: PlayerEvents): Promise<CallPlayer> {
@@ -77,6 +91,14 @@ export class CallPlayer {
 
   get isPaused(): boolean {
     return this.paused;
+  }
+
+  get isDucked(): boolean {
+    return this.ducked;
+  }
+
+  get currentGain(): number {
+    return this.gainValue;
   }
 
   get isEmpty(): boolean {
@@ -260,6 +282,38 @@ export class CallPlayer {
     this.post({ type: 'snapshot' });
   }
 
+  /** §五前台降音：在既有唯一播放器平滑调低增益，消费游标与播放持续前进（不暂停、不丢缓冲） */
+  duck(targetGain = 0.22, rampMs = 80): void {
+    if (this.stopped) return;
+    const clamped = Math.max(0.05, Math.min(1, targetGain));
+    this.ducked = true;
+    this.gainValue = clamped;
+    this.rampGain(clamped, rampMs);
+  }
+
+  /** 恢复正常音量（平滑回升增益） */
+  unduck(rampMs = 180): void {
+    if (this.stopped) return;
+    this.ducked = false;
+    this.gainValue = 1;
+    this.rampGain(1, rampMs);
+  }
+
+  private rampGain(target: number, rampMs: number): void {
+    const param = this.gainNode?.gain;
+    if (!param) return;
+    const now = typeof this.ctx.currentTime === 'number' ? this.ctx.currentTime : 0;
+    if (typeof param.cancelScheduledValues === 'function' && typeof param.setValueAtTime === 'function' && typeof param.linearRampToValueAtTime === 'function') {
+      try {
+        param.cancelScheduledValues(now);
+        param.setValueAtTime(param.value, now);
+        param.linearRampToValueAtTime(target, now + Math.max(0, rampMs) / 1000);
+        return;
+      } catch { /* fallback below */ }
+    }
+    param.value = target;
+  }
+
   /** 立即回报一次队首进度（同步刷新播放游标以更新服务端水位估算） */
   reportNow(): void {
     if (this.stopped) return;
@@ -271,6 +325,7 @@ export class CallPlayer {
     this.post({ type: 'clear' });
     this.stopped = true;
     try { this.node.disconnect(); } catch { /* 已断开 */ }
+    try { this.gainNode?.disconnect(); } catch { /* 已断开 */ }
     this.order.length = 0;
     this.bySegment.clear();
     this.byWid.clear();

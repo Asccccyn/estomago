@@ -8,6 +8,7 @@
 export interface EnvironmentSoundEventDto {
   class: string;
   at: string;
+  end_at?: string;
   duration: 'continuous' | 'short';
   uncertainty: 'low' | 'medium' | 'high';
 }
@@ -15,11 +16,14 @@ export interface EnvironmentSoundEventDto {
 export interface CallEnvironmentObservation {
   observation_id: string;
   analysis_id: string;
+  capture_id?: string;
   version: number;
   window: { from: string; to: string };
   events: EnvironmentSoundEventDto[];
   coverage: { analyzed_s: number; gaps: Array<{ from: string; to: string; reason: string }> };
   possibly_contaminated: boolean;
+  contamination_ratio?: number;
+  source?: { method: string; model_version: string };
   expires_at: string;
 }
 
@@ -44,7 +48,9 @@ export function parseEnvironmentObservation(raw: unknown): CallEnvironmentObserv
     if (typeof e['class'] !== 'string' || !e['class'] || !isIso(e['at'])) continue;
     const duration = e['duration'] === 'continuous' ? 'continuous' : 'short';
     const uncertainty = e['uncertainty'] === 'low' || e['uncertainty'] === 'medium' || e['uncertainty'] === 'high' ? e['uncertainty'] : 'high';
-    events.push({ class: e['class'], at: e['at'], duration, uncertainty });
+    const itemOut: EnvironmentSoundEventDto = { class: e['class'], at: e['at'], duration, uncertainty };
+    if (isIso(e['end_at'])) itemOut.end_at = e['end_at'];
+    events.push(itemOut);
   }
   const rawGaps = Array.isArray((cov as Record<string, unknown>)['gaps']) ? ((cov as Record<string, unknown>)['gaps'] as unknown[]) : [];
   const gaps: Array<{ from: string; to: string; reason: string }> = [];
@@ -55,7 +61,15 @@ export function parseEnvironmentObservation(raw: unknown): CallEnvironmentObserv
       gaps.push({ from: rec['from'], to: rec['to'], reason: rec['reason'] });
     }
   }
-  return {
+  const srcRaw = o['source'];
+  let source: { method: string; model_version: string } | undefined;
+  if (srcRaw && typeof srcRaw === 'object') {
+    const s = srcRaw as Record<string, unknown>;
+    if (typeof s['method'] === 'string' && s['method'] && typeof s['model_version'] === 'string' && s['model_version']) {
+      source = { method: s['method'], model_version: s['model_version'] };
+    }
+  }
+  const out: CallEnvironmentObservation = {
     observation_id: o['observation_id'],
     analysis_id: o['analysis_id'],
     version: o['version'],
@@ -65,6 +79,12 @@ export function parseEnvironmentObservation(raw: unknown): CallEnvironmentObserv
     possibly_contaminated: o['possibly_contaminated'] === true,
     expires_at: o['expires_at'],
   };
+  if (typeof o['capture_id'] === 'string' && o['capture_id']) out.capture_id = o['capture_id'];
+  if (typeof o['contamination_ratio'] === 'number' && Number.isFinite(o['contamination_ratio'])) {
+    out.contamination_ratio = o['contamination_ratio'];
+  }
+  if (source) out.source = source;
+  return out;
 }
 
 const ENV_CLASS_LABELS: Record<string, string> = {

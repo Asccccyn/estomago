@@ -141,7 +141,8 @@ test('P5-1：/v1/chat/stream 支持 call_opening 触发话轮（空 text + admit
     const u1Frames = await u1.done;
     assert.equal(u1Frames[0]?.['type'], 'admitted');
     assert.equal(u1Frames.at(-1)?.['type'], 'done');
-    assert.ok(prompts[1]!.includes('她听到第 1 段，第 2 段只听到一半，第 3 段起没有听到'), prompts[1]);
+    assert.ok(prompts[1]!.includes('已播完 1/3 段') && prompts[1]!.includes('约 50%') && prompts[1]!.includes('第 3 段起'), prompts[1]);
+    assert.ok(!prompts[1]!.includes('没听到的内容她并不知道'), '不从播放器渲染推断本人注意力');
   } finally {
     if (oldTok === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldTok;
     await c.supervisor.stopAll(); c.close();

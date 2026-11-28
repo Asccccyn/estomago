@@ -62,6 +62,8 @@ export interface CallClientOptions {
   worklets?: { uplink: string; playback: string };
   /** 有声判定的 RMS 阈值 */
   speechRms?: number;
+  /** R01：拨号等待接通期间已开启的静音意图，建 client / 握手 / 采集安装 / 首帧前全程继承 */
+  initialMuted?: boolean;
 }
 
 type TerminateReason = 'local_hangup' | 'remote_close' | 'local_error';
@@ -92,11 +94,12 @@ export class CallClient {
   private modelBusy = false;
   private mediaRequested = false;
   private handoffDegraded = false;
-  /** D02：服务端声明 server_floor_control 时，前端仅报候选起声，由服务端授予 floor:pause 后才正式暂停播放 */
+  /** D02：服务端声明 server_floor_control 时，前端仅报候选起声，由服务端授予 floor:pause/duck 后才调整播放 */
   private serverFloorControl = false;
   private outputBlocked = false;
   private outputStalled = false;
   private pausedForUser = false;
+  private duckedForUser = false;
   private starved = false;
   /** D10：记录已向服务端上报的播放状态，保证正常播放开始/结束真实上报 playing / idle */
   private reportedPlaybackState: 'playing' | 'paused' | 'idle' = 'idle';
@@ -116,6 +119,7 @@ export class CallClient {
     this.token = token;
     this.events = events;
     this.options = options;
+    this.muted = options.initialMuted === true;
   }
 
   async connect(): Promise<void> {
@@ -168,6 +172,10 @@ export class CallClient {
     if (this.muted === muted || this.ended) return;
     this.muted = muted;
     this.capture?.setMuted(muted);
+    // R01：WS 已连但采集节点仍在安装窗口内时，同步约束在途麦克风轨道
+    if (this.pendingStream) {
+      for (const track of this.pendingStream.getAudioTracks()) track.enabled = !muted;
+    }
     if (muted) this.vad?.clearPending();
     // 静音同时停止上传；采样位置照常前进，服务端按位置记缺口、不补发静音期间的音频
     this.send({ t: 'mute', muted, pos: this.capture?.position ?? 0 });
@@ -234,11 +242,15 @@ export class CallClient {
         this.refreshState();
         break;
       case 'floor':
-        // 复审 D02：服务端统一授予/释放发言权，前端按指令执行真实媒体暂停/恢复
+        // 复审 D02 + §五：服务端统一授予/释放发言权，前端按指令执行暂停/恢复或平滑降音/恢复音量
         if (frame.action === 'pause' && frame.inputId === this.inputId) {
           this.pausePlaybackForUser();
         } else if (frame.action === 'resume' && frame.inputId === this.inputId) {
           this.resumePlaybackAfterUser();
+        } else if (frame.action === 'duck' && frame.inputId === this.inputId) {
+          this.duckPlaybackForUser(frame.gain);
+        } else if (frame.action === 'unduck' && frame.inputId === this.inputId) {
+          this.unduckPlaybackAfterUser();
         }
         break;
       case 'input_state':
@@ -389,13 +401,18 @@ export class CallClient {
         return;
       }
       this.pendingStream = stream;
+      // R01：拿流瞬间先按当前静音意图禁音轨，避免 addWorkletModule 期间漏出任何已启用轨道样本
+      if (this.muted) {
+        for (const track of stream.getAudioTracks()) track.enabled = false;
+      }
       const attached = await CallCapture.attach(
         ctx,
         stream,
         worklets.uplink,
         (frame) => this.onCaptureFrame(frame),
         (detail) => this.onCaptureLost(detail),
-        () => this.ended
+        () => this.ended,
+        () => this.muted
       );
       this.pendingStream = null;
       if (this.ended) {
@@ -403,9 +420,16 @@ export class CallClient {
         return;
       }
       this.capture = attached;
+      // 再次同步期间可能变化的静音状态
+      attached.setMuted(this.muted);
       ctx.onstatechange = () => this.onContextState();
       const captureId = this.capture.captureId;
       this.send({ t: 'capture', event: 'started', capture_id: captureId });
+      // R01：若拨号期或媒体安装期间已静音，在首帧与 media_ready 前先告知服务端 mute=true
+      if (this.muted) {
+        this.send({ t: 'mute', muted: true, pos: attached.position });
+        this.events.onMicLevel(0);
+      }
       // 接通事实：麦克风与输出端真正可用之后才确认
       this.outputBlocked = ctx.state !== 'running';
       this.send({ t: 'media_ready', capture_id: captureId, output: this.outputBlocked ? 'blocked' : 'ready', ...(this.outputBlocked ? { detail: `audio_context_${ctx.state}` } : {}) });
@@ -417,8 +441,9 @@ export class CallClient {
     }
   }
 
-  /** 上行帧：先上传（音头不丢），再做起声检测 */
+  /** 上行帧：先上传（音头不丢），再做起声检测；静音状态下零帧上传（R01） */
   private onCaptureFrame(frame: { pcm: Int16Array; pos: number; rms: number }): void {
+    if (this.muted || this.ended) return;
     this.events.onMicLevel(frame.rms);
     const ws = this.ws;
     if (ws?.readyState === WebSocket.OPEN) ws.send(frame.pcm.buffer);
@@ -476,6 +501,10 @@ export class CallClient {
 
   private pausePlaybackForUser(): void {
     if (!this.player || this.pausedForUser) return;
+    if (this.duckedForUser) {
+      this.duckedForUser = false;
+      this.player.unduck(0);
+    }
     const hadAudio = !this.player.isEmpty;
     this.pausedForUser = true;
     this.player.pause();
@@ -493,7 +522,28 @@ export class CallClient {
     this.afterPlaybackChange();
   }
 
-  /** 她的回合已收口（提交 / 作废 / 失败）：释放因她起声而暂停的旧播放 */
+  /** §五前台降音：保持播放器 playing 与游标前进，绝不以 paused 表示低音量 */
+  private duckPlaybackForUser(gain?: number): void {
+    if (!this.player || this.pausedForUser) return;
+    this.duckedForUser = true;
+    this.player.duck(gain);
+    if (!this.player.isEmpty) {
+      this.sendPlayback('playing', undefined, true);
+    }
+    this.afterPlaybackChange();
+  }
+
+  private unduckPlaybackAfterUser(): void {
+    if (!this.duckedForUser) return;
+    this.duckedForUser = false;
+    this.player?.unduck();
+    if (this.player && !this.player.isEmpty && !this.pausedForUser) {
+      this.sendPlayback('playing', undefined, false);
+    }
+    this.afterPlaybackChange();
+  }
+
+  /** 她的回合已收口（提交 / 作废 / 失败）：释放因她起声而暂停或降音的旧播放 */
   private closeTurn(): void {
     this.inputId = null;
     this.inputState = null;
@@ -501,6 +551,9 @@ export class CallClient {
     this.events.onDraft?.('');
     this.events.onInputState?.(null);
     this.vad?.reset(this.capture?.position ?? 0);
+    if (this.duckedForUser) {
+      this.unduckPlaybackAfterUser();
+    }
     if (this.pausedForUser) {
       this.resumePlaybackAfterUser();
     } else {
@@ -526,9 +579,15 @@ export class CallClient {
     this.send({ t: 'playback_progress', response_id: segment.responseId, segment_id: segment.segmentId, attempt_id: segment.attemptId, played_samples: playedSamples, unplayed_ms: Math.round(unplayedMs) });
   }
 
-  private sendPlayback(state: 'playing' | 'paused' | 'idle', reason?: PlaybackReason): void {
+  private sendPlayback(state: 'playing' | 'paused' | 'idle', reason?: PlaybackReason, ducked?: boolean): void {
     this.reportedPlaybackState = state;
-    this.send({ t: 'playback', state, ...(reason ? { reason } : {}), pos: this.capture?.position ?? 0 });
+    this.send({
+      t: 'playback',
+      state,
+      ...(reason ? { reason } : {}),
+      ...(ducked !== undefined ? { ducked } : {}),
+      pos: this.capture?.position ?? 0
+    });
   }
 
   /** 播放状态变化后：刷新界面状态；水位同步与无进展看门狗只在真正出声时运行；D10 上报真实 playing/idle 转换 */

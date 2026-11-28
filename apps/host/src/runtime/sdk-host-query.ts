@@ -436,6 +436,10 @@ export async function runSdkHostQuery(
           }
         }
         if (event.event.type === 'message_start') {
+          if (requestUsage) {
+            req.onEvent({ kind: 'usage', scope: 'request', usage: requestUsage, source: 'sdk_stream', completeness: 'partial' });
+            requestUsage = null;
+          }
           host.modelStarted(event.event.message.id, round, event.event.message.model);
           requestUsage = event.event.message.usage ? sdkUsageFields(event.event.message.usage) : null;
           observedRequestUsage ||= requestUsage !== null;

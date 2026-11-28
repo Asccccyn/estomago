@@ -137,7 +137,7 @@ export function useCallSession(options: CallSessionOptions): CallSession {
           setPhase('error');
         },
         onMicLevel: (rms) => setMicLevel(Math.min(1, rms * 12))
-      });
+      }, { initialMuted: mutedRef.current });
       clientRef.current = client;
       // WS 连接失败必须收口——connect 的 rejection 无人处理会让面板永远停在 connecting
       client.connect().catch(() => {
@@ -248,6 +248,7 @@ export function useCallSession(options: CallSessionOptions): CallSession {
     const next = !mutedRef.current;
     mutedRef.current = next;
     setMutedState(next);
+    setView((prev) => ({ ...prev, muted: next }));
     clientRef.current?.setMuted(next);
   }, []);
   const resumeOutput = useCallback((): void => clientRef.current?.resumeOutput(), []);

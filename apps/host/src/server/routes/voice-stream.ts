@@ -41,6 +41,8 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     text?: unknown;
     interrupted_turn?: unknown;
     audio_ref?: unknown;
+    audio_duration_ms?: unknown;
+    degraded_asr?: unknown;
     trigger?: unknown;
     playback_report?: unknown;
   };
@@ -193,9 +195,17 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
             operationId: `siren-call:${callId}:${turnKey}`,
             createdBy: 'siren-bridge', origin: 'import', originService: 'siren', originRef: audioRef,
           });
-          // 资产已存即先挂可信转写（同步），取消也能以"原声+转写"保存这句话
-          d.db.prepare("INSERT INTO voice_transcripts(asset_id,conversation_id,operation_key,content_sha256,state,derived_text,derived_source,duration_ms,created_at,updated_at) VALUES (?,?,?,?,'ready',?,?,NULL,?,?) ON CONFLICT(asset_id) DO UPDATE SET derived_text=excluded.derived_text,updated_at=excluded.updated_at")
-            .run(asset.id, conversationId, `siren:${callId}:${turnKey}`, asset.content_sha256, textValue, 'siren:call', new Date().toISOString(), new Date().toISOString());
+          const headerDur = typeof (audio as { durationMs?: unknown }).durationMs === 'number' && Number.isFinite((audio as { durationMs: number }).durationMs)
+            ? Math.round((audio as { durationMs: number }).durationMs)
+            : null;
+          const bodyDur = typeof input.audio_duration_ms === 'number' && Number.isFinite(input.audio_duration_ms) && input.audio_duration_ms >= 0
+            ? Math.round(input.audio_duration_ms)
+            : null;
+          const durationMs = headerDur ?? bodyDur ?? wavDurationMs(audio.bytes);
+          const derivedSource = input.degraded_asr === true ? 'siren:call:degraded' : 'siren:call';
+          // 资产已存即先挂可信转写与真实原声时长（同步），取消也能以"原声+转写"保存这句话
+          d.db.prepare("INSERT INTO voice_transcripts(asset_id,conversation_id,operation_key,content_sha256,state,derived_text,derived_source,duration_ms,created_at,updated_at) VALUES (?,?,?,?,'ready',?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET derived_text=excluded.derived_text,derived_source=excluded.derived_source,duration_ms=COALESCE(excluded.duration_ms, voice_transcripts.duration_ms),updated_at=excluded.updated_at")
+            .run(asset.id, conversationId, `siren:${callId}:${turnKey}`, asset.content_sha256, textValue, derivedSource, durationMs, new Date().toISOString(), new Date().toISOString());
           d.media.validateForSend([{ asset_id: asset.id, presentation: 'voice' }]); // §5.2：附件先全量校验再入事务
           attachment = { asset_id: asset.id, presentation: 'voice' };
           const callMode = (d.db.prepare('SELECT analysis_mode FROM voice_calls WHERE call_id=?').get(callId) as { analysis_mode: string | null } | undefined)?.analysis_mode ?? 'ordinary';
@@ -399,4 +409,31 @@ export async function handleVoiceChatStreamCancel(req: IncomingMessage, res: Ser
     cancelledTurnIds.push(...out.cancelledTurnIds);
   }
   return json(res, 200, { call_id: callId, cancelled: cancelledTurnIds.length > 0, cancelled_turn_ids: cancelledTurnIds });
+}
+
+/** 从标准 RIFF/WAVE 头解析精确时长（ms），供未携带 x-siren-duration-ms 头的原声导入兜底 */
+export function wavDurationMs(bytes: Uint8Array): number | null {
+  if (bytes.byteLength < 44) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // "RIFF" & "WAVE"
+  if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) return null;
+  let offset = 12;
+  let byteRate = 0;
+  let dataBytes = 0;
+  while (offset + 8 <= bytes.byteLength) {
+    const id = view.getUint32(offset, false);
+    const size = view.getUint32(offset + 4, true);
+    const bodyStart = offset + 8;
+    if (id === 0x666d7420 && bodyStart + 12 <= bytes.byteLength) {
+      // "fmt "
+      byteRate = view.getUint32(bodyStart + 8, true);
+    } else if (id === 0x64617461) {
+      // "data"
+      dataBytes = Math.min(size, Math.max(0, bytes.byteLength - bodyStart));
+      break;
+    }
+    offset = bodyStart + size + (size % 2);
+  }
+  if (!(byteRate > 0) || !(dataBytes > 0)) return null;
+  return Math.round((dataBytes / byteRate) * 1000);
 }

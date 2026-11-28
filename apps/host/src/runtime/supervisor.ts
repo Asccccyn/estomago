@@ -1,4 +1,5 @@
 import { callEventResponseIsCurrent, isCallActivityActive, isVoiceCallActive } from '../modules/voice/call-service.ts';
+import { CALL_SILENT_SENTINEL } from '../modules/voice/call-triggers.ts';
 import { selectionGuides } from '../context/selection-projection.ts';
 import type { RotationCause } from '../context/manual-selection.ts';
 import { supportsSurfacingTransport, surfaceTransportMessage } from '../context/contribution-transport.ts';
@@ -308,6 +309,8 @@ export class TurnSupervisor {
    *  与聊天落库同源）逐段供给 voice ingress；不经公共事件总线（不进 SSE/UI 面）。
    *  取消后代际内不再供给（与 publishSegments 同一 fence）。 */
   private voiceTaps = new Map<string, (text: string, legacySequenceMarkers: boolean) => void>();
+  /** 排障单：记录已发送完整电话规则的 (windowId:callId)，同通话同窗口内后续轮不重复整段规则 */
+  private callRuleDelivered = new Set<string>();
   /** 只属于某一个话轮的宿主事实（如"上一条回复她听到哪"或懒求值环境快照），派发前按最新状态求值，收口清除 */
   private readonly turnNotes = new Map<string, string | (() => string | null)>();
   registerVoiceTap(turnId: string, onTap: (text: string, legacySequenceMarkers: boolean) => void): () => void {
@@ -679,8 +682,9 @@ export class TurnSupervisor {
   /** 消息→OR 块投影。包4无seq整改（2026-11-18，裁定7）：模型面信封不再携带消息
    *  序号前缀 [N]——普通输入、开窗选集与滚窗追赶一律自然正文；真实 sequence 仍存
    *  于 messages/轨迹 manifest（后台定位正本），工具定位改锚点/游标（见包4报告）。 */
-  /** 本轮的通话事实随实发轨迹保留。指明双向电话的输入和回复交付，内容与长度仍由回合决定。 */
+  /** 本轮的通话事实随实发轨迹保留。首轮/新窗边界说明完整规则，同通电话同窗后续轮用精简标记。 */
   private static readonly LIVE_CALL_FACT = '这一轮是你和宿主用户在通电话。接下来是她刚在这通电话里对你说的话，经语音识别转写。你要对她说的话直接放在这轮回复里，她会在同一通电话里实时听到。聊天语音条是另一个动作，通话回复无需另外发送语音条。回复正文只放你要说的话，略去宿主的内部标记。';
+  private static readonly LIVE_CALL_FACT_SHORT = '这一轮是你和宿主用户在通电话。';
 
   private isCallTurnMessage(messageId: string | null | undefined): boolean {
     if (!messageId) return false;
@@ -697,6 +701,7 @@ export class TurnSupervisor {
         //（不在发送关键路径探测——视觉门教训）；时长取 voice_transcripts 真实值，缺省如实"时长未知"
         let hearing: { available: boolean } | undefined;
         let voiceDurations: Map<string, number | null> | undefined;
+        let voiceRefUnique: boolean | undefined;
         if (opts.isCurrentInput === true) {
           hearing = { available: opts.hearingAvailable ?? (this.d.oidoHearing === true) };
           const voiceIds = proj.attachments.filter((a) => a.presentation === 'voice').map((a) => a.asset_id);
@@ -706,9 +711,21 @@ export class TurnSupervisor {
             for (const row of this.d.db.prepare(`SELECT asset_id, duration_ms FROM voice_transcripts WHERE asset_id IN (${marks})`).all(...voiceIds) as Array<{ asset_id: string; duration_ms: number | null }>) {
               voiceDurations.set(row.asset_id, row.duration_ms);
             }
+            const msgRow = this.d.db.prepare('SELECT conversation_id FROM messages WHERE id = ?').get(messageId) as { conversation_id: string } | undefined;
+            if (msgRow) {
+              const voiceCount = (this.d.db.prepare(
+                `SELECT COUNT(DISTINCT ma.asset_id) n
+                 FROM message_attachments ma
+                 JOIN messages m ON m.id = ma.message_id AND m.current_revision = ma.revision
+                 WHERE m.conversation_id = ? AND ma.presentation = 'voice'`
+              ).get(msgRow.conversation_id) as { n: number }).n;
+              voiceRefUnique = voiceCount <= 1;
+            }
           }
         }
-        const extra = hearing || voiceDurations ? { ...opts, ...(hearing ? { hearing } : {}), ...(voiceDurations ? { voiceDurations } : {}) } : opts;
+        const extra = hearing || voiceDurations || voiceRefUnique !== undefined
+          ? { ...opts, ...(hearing ? { hearing } : {}), ...(voiceDurations ? { voiceDurations } : {}), ...(voiceRefUnique !== undefined ? { voiceRefUnique } : {}) }
+          : opts;
         const snapshots = this.d.voiceObservations?.snapshotsForRevision(messageId, revision, opts.isCurrentInput === true) ?? [];
         const r = projectRevisionBlocks(text, proj.attachments, { ...extra, voiceObservations: new Map(snapshots.map(snapshot => [snapshot.assetId, snapshot.text])) });
         const observations = snapshots.filter(snapshot => r.blocks.some(block => block.type === 'text' && block.text === snapshot.text));
@@ -1349,6 +1366,8 @@ export class TurnSupervisor {
     const pendingSeenByTool = new Map<string, ManifestEntry[]>();
     let requestId: string | null = null;
     let generationId: string | null = null;
+    let requestBoundGeneration: string | null = null;
+    let continuationIndex = 0;
     let dispatchId: string | null = null;
     let lastSentMessages: OrMessage[] | null = null;
     const requestContext: ModelRequestContext = { requestId: null, entry: 'claude-agent-sdk',
@@ -1394,6 +1413,7 @@ export class TurnSupervisor {
             dispatchId = admission.dispatchId;
           }
           requestId = genId('prq');
+          requestBoundGeneration = null;
           const envelope = { ...o.envelope, messages };
           const at = new Date().toISOString();
           d.db.prepare(`INSERT INTO provider_requests(id,window_id,attempt_id,turn_id,purpose,seen_manifest_json,payload_json,context_fingerprint_json,payload_format,created_at,dispatch_started_at,attempt_no,background_run_id,background_dispatch_id)
@@ -1424,13 +1444,37 @@ export class TurnSupervisor {
           d.surfacing?.markDispatched?.(o.attemptId);
         },
         modelStarted: (id, round, model) => {
+          // 排障单修复：SDK 内部自动续答（如空输出后二次 message_start，未经过 PostToolBatch/beforeModel）
+          // 会携带新的 message.id；必须分配新的 provider_requests.id，防止两次真实请求的 usage 碰撞在同一
+          // request_id 上产生误报 USAGE_INCONSISTENT 或隔离漏算。
+          const isContinuation = Boolean(requestId && requestBoundGeneration !== null && id && id !== requestBoundGeneration);
+          if (isContinuation) {
+            continuationIndex += 1;
+            requestId = genId('prq');
+            const at = new Date().toISOString();
+            const contMessages = lastSentMessages ?? o.envelope.messages;
+            const envelope = { ...o.envelope, messages: contMessages };
+            d.db.prepare(`INSERT INTO provider_requests(id,window_id,attempt_id,turn_id,purpose,seen_manifest_json,payload_json,context_fingerprint_json,payload_format,created_at,dispatch_started_at,sent_at,attempt_no,generation_id,background_run_id,background_dispatch_id)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+              requestId, o.windowId, o.attemptId, o.turnId, o.purpose,
+              this.requestManifest(o.windowId, contMessages, [
+                ...o.seenMessages, ...(o.liveSeenAdditions ?? []), ...toolSeen, ...pendingToolSeen,
+                ...(o.inputBinding ? [{ id: o.inputBinding.messageId, revision: o.inputBinding.revision }] : []),
+              ]),
+              JSON.stringify(envelope),
+              contextFingerprintJson({ round, tools: envelope.tools, messages: contMessages, boundaries: envelope.boundaries }),
+              'sdk_continuation_v1', at, at, at, continuationIndex, id, o.background?.runId ?? null, dispatchId,
+            );
+            requestContext.requestId = requestId;
+          }
           generationId = id;
+          requestBoundGeneration = id ?? requestBoundGeneration ?? '__bound__';
           requestContext.responseModel = model ?? null;
           recordRequestExecution(d.db, requestContext, o.background?.runId);
           toolSeen.push(...pendingToolSeen); pendingToolSeen = [];
           pendingSeenByTool.clear();
           batchRanges.length = 0;
-          if (requestId && lastSentMessages) {
+          if (!isContinuation && requestId && lastSentMessages) {
             this.confirmModelRequest(o, { requestId, round, attemptIndex: 0, generationId: id, messages: lastSentMessages, confirmedSeen: toolSeen });
           }
         },
@@ -3005,7 +3049,22 @@ export class TurnSupervisor {
     //（call-events.ts），不再攒成"待消费事实"随下一次文字轮附带。
     // 只有经 Siren 实时入口登记、实际接着本轮回复流的用户发言回合才声明电话模式；
     // 程序触发的开口机会（接通开场 / 主动发言）没有 inputMessage，其通话说明已在 programFact 中唯一提供。
-    const liveCallFact = this.voiceTaps.has(turnId) && inputMessage ? `[program_fact]\n${TurnSupervisor.LIVE_CALL_FACT}` : null;
+    const liveCallRow = this.voiceTaps.has(turnId)
+      ? (d.db.prepare('SELECT call_id FROM voice_stream_turns WHERE est_turn_id = ? LIMIT 1').get(turnId) as { call_id: string } | undefined)
+      : undefined;
+    const callRuleKey = liveCallRow && window?.id ? `${window.id}:${liveCallRow.call_id}` : null;
+    if (programFact?.kind === 'call_opening' && callRuleKey) {
+      this.callRuleDelivered.add(callRuleKey);
+    }
+    let liveCallFact: string | null = null;
+    if (this.voiceTaps.has(turnId) && inputMessage) {
+      if (callRuleKey && this.callRuleDelivered.has(callRuleKey)) {
+        liveCallFact = `[program_fact]\n${TurnSupervisor.LIVE_CALL_FACT_SHORT}`;
+      } else {
+        if (callRuleKey) this.callRuleDelivered.add(callRuleKey);
+        liveCallFact = `[program_fact]\n${TurnSupervisor.LIVE_CALL_FACT}`;
+      }
+    }
     const rawTurnNote = this.turnNotes.get(turnId);
     const turnNote = typeof rawTurnNote === 'function' ? rawTurnNote() : (rawTurnNote ?? null);
     const prompt = [
@@ -3181,6 +3240,25 @@ export class TurnSupervisor {
     const publishedByKey = new Map<string, string>();
     // F11 第二道防线：归一化事件层的包幂等（runner 直发场景不经 normalizer；同 packet_uuid 只处理一次）
     const handledPacketUuids = new Set<string>();
+    // 主动开口/开场机会允许以 [SILENT] 明确安静结束：开头尚未排除 [SILENT] 前先暂存，
+    // 确认只是 [SILENT] 则零发布、零语音；一旦不是 [SILENT] 前缀立刻原样冲刷，不引入额外延迟。
+    const supportsSilentSentinel = programFact?.kind === 'call_opening' || programFact?.kind === 'proactive_opportunity';
+    let silentCheckDecided = !supportsSilentSentinel;
+    let silentHoldBuffer = '';
+    const emitTextTail = (tail: string): void => {
+      if (tail.length === 0) return;
+      if (!runToken.token.cancelled) this.voiceTaps.get(turnId)?.(tail, legacySequenceMarkers);
+      publishSegments(segmenter.push(tail));
+    };
+    const flushSilentHoldIfNotSilent = (): void => {
+      if (silentCheckDecided) return;
+      silentCheckDecided = true;
+      const trimmed = silentHoldBuffer.trim();
+      const buf = silentHoldBuffer;
+      silentHoldBuffer = '';
+      if (trimmed.length === 0 || trimmed === CALL_SILENT_SENTINEL) return;
+      emitTextTail(buf);
+    };
     const publishText = (sdkMessageId: string, blockIndex: number, text: string): void => {
       const key = `${sdkMessageId}:${blockIndex}`;
       const prev = publishedByKey.get(key) ?? '';
@@ -3188,10 +3266,22 @@ export class TurnSupervisor {
       const tail = text.slice(prev.length);
       if (tail.length === 0) return;
       publishedByKey.set(key, text);
+      if (!silentCheckDecided) {
+        silentHoldBuffer += tail;
+        const trimmed = silentHoldBuffer.trimStart();
+        if (trimmed.length === 0) return;
+        if (CALL_SILENT_SENTINEL.startsWith(trimmed)) return;
+        if (trimmed.startsWith(CALL_SILENT_SENTINEL) && trimmed.slice(CALL_SILENT_SENTINEL.length).trim().length === 0) return;
+        // 明确不是安静标记：立即冲刷已暂存前缀
+        silentCheckDecided = true;
+        const toFlush = silentHoldBuffer;
+        silentHoldBuffer = '';
+        emitTextTail(toFlush);
+        return;
+      }
       // RE-02（2026-10-24）：语音抽头与聊天落库同源（同一真实新增 tail，provider 速度）；
       // 取消后代际内不供给（与下方 publishSegments 的 fence 一致）
-      if (!runToken.token.cancelled) this.voiceTaps.get(turnId)?.(tail, legacySequenceMarkers);
-      publishSegments(segmenter.push(tail));
+      emitTextTail(tail);
     };
     let routeSignalHandled = false;
     let fallbackSwitched = false; // F10：模型切换已发生（SDK 观测）——回合按 interrupted 收口并标注原因
@@ -3506,7 +3596,10 @@ export class TurnSupervisor {
     // 普通轮也给出 finalMessages）——续轮 503/失败后，下一普通输入接续已发前缀与
     // 真实工具结果，未执行工具以显式记录收尾，不重放副作用。
     if (result.outcome !== 'completed' && orFinalMessages && d.trajectory && (dv?.kind === 'claude-agent-sdk' ? result.activityStarted : true)) {
-      if (!runToken.token.cancelled) publishSegments([segmenter.flushTail()].filter(Boolean) as string[]);
+      if (!runToken.token.cancelled) {
+        flushSilentHoldIfNotSilent();
+        publishSegments([segmenter.flushTail()].filter(Boolean) as string[]);
+      }
       const base = d.trajectory.forWindow(window.id)?.manifest ?? [];
       const input: ManifestEntry[] = inputMessage ? [{ id: inputMessage.id, revision: effective.revision, seq: inputMessage.sequence, origin: 'dialogue', visible: true }] : [];
       const pending = orPendingToolSeen.map(entry => ({ ...entry, visible: false, pending_dispatch: true as const }));
@@ -3575,7 +3668,10 @@ export class TurnSupervisor {
     // Already published segments survive a deliberate finish. Do not publish
     // an uncommitted trailing segment as an automatic final reply.
     if (readTurnCompletion(d.db, attempt.id, turnId)) segmenter.drop();
-    else publishSegments([segmenter.flushTail()].filter(Boolean) as string[]);
+    else {
+      flushSilentHoldIfNotSilent();
+      publishSegments([segmenter.flushTail()].filter(Boolean) as string[]);
+    }
     d.reasoning.markAttemptStreamEnded({ attemptId: attempt.id }); // 仍 streaming 的块 → complete/stream_only（无完整块核对，不伪装已核对）
     if (!sawReasoningBlock) d.reasoning.markTurnNoBlock({ conversationId: turn.conversation_id, turnId, attemptId: attempt.id, generation });
     const markCompleted = (conn: Db): void => {

@@ -53,21 +53,25 @@ export function CallPanel({ conversationId, onExit, incoming, mode = 'ordinary' 
       onPointerDown={() => resumeOutput()}
     >
       <div className="relative mt-6 w-full text-center">
+        <div className="pointer-events-none px-12 text-[15px] opacity-70" role="status">
+          {callPhaseTitle(phase, status)}
+        </div>
         {live && (
           <button
-            onClick={() => setMinimized(true)}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMinimized(true);
+            }}
             title="缩小为悬浮气泡"
             aria-label="缩小为悬浮气泡"
-            className="absolute right-0 top-0 flex h-9 w-9 items-center justify-center rounded-full bg-white/10 active:scale-95"
+            className="absolute right-0 top-0 z-20 flex h-10 w-10 items-center justify-center rounded-full bg-white/10 active:scale-95"
           >
             <Minimize2 size={16} />
           </button>
         )}
-        <div className="text-[15px] opacity-70" role="status">
-          {callPhaseTitle(phase, status)}
-        </div>
         {phase === 'active' && view.handoffDegraded && (
-          <div className="mt-1 text-[11px] opacity-45">耐心等待模式（未接入语义停顿模型）</div>
+          <div className="mt-1 px-12 text-[11px] opacity-45">耐心等待模式（未接入语义停顿模型）</div>
         )}
         {error && <div className="mt-2 max-w-sm text-[13px] text-[#e08d6d]">{error}</div>}
         {error && secureMicrophoneUrl() && (

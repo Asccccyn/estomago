@@ -48,10 +48,10 @@ export interface SegmentRef {
 
 /** 服务端 → 前端（已收窄） */
 export type ServerFrame =
-  | { t: 'ready'; protocol: number; vad: VadParams; handoffDegraded: boolean; playbackNoProgressMs: number; serverFloorControl: boolean }
+  | { t: 'ready'; protocol: number; vad: VadParams; handoffDegraded: boolean; playbackNoProgressMs: number; serverFloorControl: boolean; floorMode?: 'pause' | 'duck' }
   | { t: 'state'; state: CallLifecycle }
   | { t: 'input_opened'; inputId: string }
-  | { t: 'floor'; action: 'pause' | 'resume'; inputId: string; reason?: string }
+  | { t: 'floor'; action: 'pause' | 'resume' | 'duck' | 'unduck'; inputId: string; reason?: string; gain?: number }
   | { t: 'input_state'; inputId: string; state: InputState; reason?: string }
   /** 当前草稿快照（替换语义）：revision 单调递增，旧 revision 一律丢弃 */
   | { t: 'draft'; inputId: string; revision: number; text: string }
@@ -83,7 +83,7 @@ export type ClientFrame =
   | { t: 'input_start'; input_id: string; onset_pos: number }
   | { t: 'voice'; input_id: string; voiced: boolean; pos: number }
   | { t: 'mute'; muted: boolean; pos: number }
-  | { t: 'playback'; state: 'playing' | 'paused' | 'idle'; reason?: PlaybackReason; pos: number }
+  | { t: 'playback'; state: 'playing' | 'paused' | 'idle'; reason?: PlaybackReason; ducked?: boolean; pos: number }
   | { t: 'playback_progress'; response_id: string; segment_id: string; attempt_id: string; played_samples: number; unplayed_ms: number }
   | { t: 'playback_drained'; response_id: string; segment_id: string; attempt_id: string; played_samples: number }
   | { t: 'playback_failed'; response_id: string; segment_id: string; attempt_id: string | null; played_samples: number; code: string }
@@ -119,14 +119,16 @@ export function parseServerFrame(value: unknown): ServerFrame | null {
     if (!parsedVad || !num(m['protocol']) || typeof m['handoff_degraded'] !== 'boolean' || !nonneg(m['playback_no_progress_ms'])) return null;
     const caps = m['capabilities'] && typeof m['capabilities'] === 'object' ? (m['capabilities'] as Raw) : null;
     const serverFloorControl = caps?.['server_floor_control'] === true;
-    return { t, protocol: m['protocol'], vad: parsedVad, handoffDegraded: m['handoff_degraded'], playbackNoProgressMs: m['playback_no_progress_ms'], serverFloorControl };
+    const floorMode = m['floor_mode'] === 'duck' ? 'duck' : m['floor_mode'] === 'pause' ? 'pause' : undefined;
+    return { t, protocol: m['protocol'], vad: parsedVad, handoffDegraded: m['handoff_degraded'], playbackNoProgressMs: m['playback_no_progress_ms'], serverFloorControl, ...(floorMode ? { floorMode } : {}) };
   }
   if (t === 'state') return str(m['state']) ? { t, state: m['state'] as CallLifecycle } : null;
   if (t === 'input_opened') return id(m['input_id']) ? { t, inputId: m['input_id'] } : null;
   if (t === 'floor') {
     const action = m['action'];
-    return id(m['input_id']) && (action === 'pause' || action === 'resume')
-      ? { t, action, inputId: m['input_id'], ...(str(m['reason']) ? { reason: m['reason'] } : {}) }
+    const gain = num(m['gain']) ? m['gain'] : undefined;
+    return id(m['input_id']) && (action === 'pause' || action === 'resume' || action === 'duck' || action === 'unduck')
+      ? { t, action, inputId: m['input_id'], ...(str(m['reason']) ? { reason: m['reason'] } : {}), ...(gain !== undefined ? { gain } : {}) }
       : null;
   }
   if (t === 'input_state') return id(m['input_id']) && str(m['state']) ? { t, inputId: m['input_id'], state: m['state'] as InputState, ...(str(m['reason']) ? { reason: m['reason'] } : {}) } : null;

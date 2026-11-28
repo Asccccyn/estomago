@@ -363,8 +363,8 @@ export class SirenAdapter {
 
   // —— 协议②（2026-10-24）：通话用户原声取回（服务间只读；绑 est 消息供 oído）——
 
-  /** GET /v1/voice-assets/:id/audio——按 CoreTurnInput.audio_ref=siren:<id> 取回 WAV 字节。 */
-  async fetchVoiceAssetAudio(assetId: string, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<{ bytes: Uint8Array; mime: string } | null> {
+  /** GET /v1/voice-assets/:id/audio——按 CoreTurnInput.audio_ref=siren:<id> 取回 WAV 字节与真实时长。 */
+  async fetchVoiceAssetAudio(assetId: string, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<{ bytes: Uint8Array; mime: string; durationMs: number | null } | null> {
     if (this.status === 'not_configured') return null;
     let res: Response;
     try {
@@ -376,7 +376,13 @@ export class SirenAdapter {
     } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
     if (res.status === 404) return null;
     if (!res.ok) throw new SirenTranscriptionError('SIREN_AUDIO_FETCH_FAILED');
-    return { bytes: new Uint8Array(await res.arrayBuffer()), mime: res.headers.get('content-type') ?? 'audio/wav' };
+    const rawDur = res.headers.get('x-siren-duration-ms');
+    const parsedDur = rawDur !== null && rawDur.trim() !== '' ? Number(rawDur) : Number.NaN;
+    return {
+      bytes: new Uint8Array(await res.arrayBuffer()),
+      mime: res.headers.get('content-type') ?? 'audio/wav',
+      durationMs: Number.isFinite(parsedDur) && parsedDur >= 0 ? Math.round(parsedDur) : null,
+    };
   }
 
   // —— 声音档案与本地声音设计映射（执行稿 §15：正本在 Siren，宿主只做透传映射）——
