@@ -18,10 +18,35 @@ class UplinkProcessor extends AudioWorkletProcessor {
     this.prev = 0;
     this.frame = new Float32Array(FRAME_SAMPLES);
     this.filled = 0;
+    this.muted = false;
+    this.mutedSrcSamples = 0;
+    // 复审 D19：静音后在音频线程直接停止重采样、RMS 计算与跨线程投递，仅累计音频时钟样本数；
+    // 解除静音时回传一次精确缺口长度，从新边界续接。
+    this.port.onmessage = (event) => {
+      const msg = event && event.data;
+      if (msg && msg.type === 'mute') {
+        const nextMuted = Boolean(msg.muted);
+        if (this.muted && !nextMuted && this.mutedSrcSamples > 0) {
+          const skipped = Math.round(this.mutedSrcSamples / this.step);
+          this.mutedSrcSamples = 0;
+          if (skipped > 0) this.port.postMessage({ type: 'gap', samples: skipped });
+        } else if (nextMuted) {
+          this.mutedSrcSamples = 0;
+        }
+        this.muted = nextMuted;
+        this.filled = 0;
+        this.pos = 0;
+        this.prev = 0;
+      }
+    };
   }
 
   process(inputs) {
     const src = inputs[0] && inputs[0][0];
+    if (this.muted) {
+      if (src && src.length > 0) this.mutedSrcSamples += src.length;
+      return true;
+    }
     if (!src || src.length === 0) return true;
     const len = src.length;
     // 只用本块内已有的样本；需要下一块首样本的位置留到下一块再算（不猜、不补）

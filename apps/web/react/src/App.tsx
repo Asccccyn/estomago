@@ -12,6 +12,7 @@ import AlbumPanel from './AlbumPanel'
 import { SystemAlertsButton, SystemAlertsPanel } from './SystemAlerts'
 import { CallPanel } from './CallPanel'
 import { CallInvites } from './CallInvites'
+import { pageAudioOccupancy } from './audio-occupancy'
 import { SurfacedMemories } from './SurfacedMemories'
 import { SurfacingSettings } from './SurfacingSettings'
 import { InlineMessageEditor } from './InlineMessageEditor'
@@ -182,7 +183,7 @@ function ProsodyPages({ analysisId }: { analysisId: string }): React.JSX.Element
 }
 
 const BARS = [4, 9, 14, 8, 16, 11, 6, 13, 18, 10, 7, 15, 12, 5, 9, 14, 8, 11, 6, 4]
-function VoiceBar({ text, ai, src, assetId, instant }: { text: string; ai?: boolean; src?: string; assetId?: string; instant?: boolean }) {
+function VoiceBar({ text, ai, src, assetId, instant, turnId }: { text: string; ai?: boolean; src?: string; assetId?: string; instant?: boolean; turnId?: string }) {
   // RE-15（2026-10-24 返修）：深听 UI 状态隔离——queued/409 不再显示成成功空卡；
   // 概览响应绑定发起时的 asset（消息修订换 v2 后，迟到的 v1 响应作废不挂新源）；
   // 收起再展开复用已有分析（查询），不重复发起新分析；卸载中止在途请求。
@@ -241,16 +242,19 @@ function VoiceBar({ text, ai, src, assetId, instant }: { text: string; ai?: bool
   const [duration, setDuration] = useState<number | null>(null)
   const [failed, setFailed] = useState(false)
   const audioRef = useRef<HTMLAudioElement>(null)
-  useEffect(() => { const audio = audioRef.current; return () => { audio?.pause() } }, [src])
+  useEffect(() => { const audio = audioRef.current; return () => { if (audio) { audio.pause(); pageAudioOccupancy.release(audio) } } }, [src])
   const togglePlay = async () => {
     const audio = audioRef.current
     if (!audio) return
-    if (!audio.paused) audio.pause()
+    if (!audio.paused) { audio.pause(); pageAudioOccupancy.release(audio) }
     else {
+      // D13：统一页面音频占用检查——通话进行中（含气泡态）不并发起播语音条，并先停掉其他在播语音条/试听
+      const lock = pageAudioOccupancy.acquire(audio)
+      if (!lock.ok) return
       // 元素此前加载失败（隧道一次断流等瞬态）：error 态下 play() 不会重新拉源、
       // 永远被拒——先 load() 重取；成功后 loadedmetadata/onPlay 会清 failed
       if (audio.error) audio.load()
-      try { await audio.play() } catch { setFailed(true) }
+      try { await audio.play() } catch { pageAudioOccupancy.release(audio); setFailed(true) }
     }
   }
   const prog = duration ? t / duration : 0
@@ -264,10 +268,10 @@ function VoiceBar({ text, ai, src, assetId, instant }: { text: string; ai?: bool
   }, [shown, text])
   return (
     <div className={`flex max-w-full flex-col gap-1.5 ${ai ? 'items-start' : 'items-end'}`}>
-    <audio hidden ref={audioRef} src={src} preload="metadata"
+    <audio hidden ref={audioRef} src={src} preload="metadata" data-voice-bar="1" data-voice-turn-id={ai && turnId ? turnId : undefined}
       onLoadedMetadata={(e) => { setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : null); setFailed(false) }}
-      onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} onPlay={() => { setPlay(true); setFailed(false) }} onPause={() => setPlay(false)}
-      onEnded={() => { setPlay(false); setT(0) }} onError={() => setFailed(true)} />
+      onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} onPlay={() => { setPlay(true); setFailed(false) }} onPause={(e) => { setPlay(false); pageAudioOccupancy.release(e.currentTarget) }}
+      onEnded={(e) => { setPlay(false); setT(0); pageAudioOccupancy.advanceIfQueued(e.currentTarget) }} onError={(e) => { pageAudioOccupancy.release(e.currentTarget); setFailed(true) }} />
     <button onClick={() => void togglePlay()} className="flex max-w-full shrink-0 items-center gap-2.5 rounded-full bg-[#f0ede5] py-1.5 pl-1.5 pr-4">
       <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white ${ai ? 'bg-[#3d3929]' : 'bg-[#c96442]'}`}>
         {play ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" className="ml-0.5" />}
@@ -358,7 +362,7 @@ function Media({ m, ai, showText = true, onFavorite }: { m: Msg; ai?: boolean; s
   if (m.media && m.media.length > 1) return <div className="flex flex-col gap-1.5">{m.media.map((item, i) => <Media key={item.src} ai={ai} showText={showText} onFavorite={onFavorite} m={{...m, media: [item], kind: item.kind, src: item.src, text: i === 0 ? m.text : item.text || ''}} />)}</div>
   const imageAssetId = m.media?.[0]?.assetId
   const voiceAssetId = m.src?.startsWith('/api/v1/assets/') ? decodeURIComponent(m.src.split('/')[4] ?? '') : ''
-  if (m.kind === 'voice') return <VoiceBar text={showText ? m.text : ''} ai={ai} src={m.src} assetId={voiceAssetId} instant={m.lateMedia} />
+  if (m.kind === 'voice') return <VoiceBar text={showText ? m.text : ''} ai={ai} src={m.src} assetId={voiceAssetId} instant={m.lateMedia} turnId={m.turnId} />
   // M02（包1 2026-11-15）：SVG/HTML 代码作品走沙箱 /preview（同服务端 CSP：脚本
   // 仅在隔离 iframe 内执行，主站不引入其来源）——不作为 <img> 渲染。
   if (m.kind === 'work') return (
@@ -444,16 +448,18 @@ export default function App() {
     }
   }, [state.attachments])
   const pauseAllVoice = () => {
-    document.querySelectorAll('audio').forEach(el => el.pause())
+    pageAudioOccupancy.pauseAll()
     previewAudio.current?.pause()
   }
   const togglePreview = (assetId: string) => {
     let el = previewAudio.current
-    if (el && !el.paused && el.dataset.assetId === assetId) { el.pause(); return }
+    if (el && !el.paused && el.dataset.assetId === assetId) { el.pause(); pageAudioOccupancy.release(el); return }
     if (!el) { el = new Audio(); previewAudio.current = el; }
+    const lock = pageAudioOccupancy.acquire(el)
+    if (!lock.ok) { client.notify('通话进行中，请先挂断再试听'); return }
     el.dataset.assetId = assetId
     el.src = '/api/v1/assets/' + encodeURIComponent(assetId) + '/content'
-    void el.play().catch(() => client.notify('试听失败，请稍后再试'))
+    void el.play().catch(() => { pageAudioOccupancy.release(el!); client.notify('试听失败，请稍后再试') })
   }
   const msgs = state.messages
   const rows = chatRows(msgs)
@@ -469,6 +475,10 @@ export default function App() {
   const [ctxOpen, setCtxOpen] = useState(false)
   const [more, setMore] = useState(false)
   const [callOpen, setCallOpen] = useState(false)
+  useEffect(() => {
+    pageAudioOccupancy.setCallActive(callOpen)
+    return () => pageAudioOccupancy.setCallActive(false)
+  }, [callOpen])
   const [callMode, setCallMode] = useState<'ordinary' | 'deep_listen'>('ordinary') // P6/V02：专属深听电话入口
   const [incomingCall, setIncomingCall] = useState<{ ws_url: string; token: string; call_id: string } | null>(null)
   const [sheet, setSheet] = useState<null | 'bench' | 'log' | 'wake' | 'memory'>(null)
@@ -572,8 +582,8 @@ export default function App() {
               disabled={editing !== null || state.selectionMode} onPick={jumpToDate} />
             <SystemAlertsButton unread={state.unreadAlerts} open={state.openAlerts}
               onClick={()=>{setAlertsOpen(true);setMore(false);setSheet(null)}} />
-            <IconBtn title="电话" onClick={() => { setCallMode('ordinary'); setCallOpen(true); }}><Phone size={18} /></IconBtn>
-            <IconBtn title="深听电话（他的话会做同轮声音观察）" onClick={() => { setCallMode('deep_listen'); setCallOpen(true); }}><AudioLines size={18} /></IconBtn>
+            <IconBtn title="电话" onClick={() => { pauseAllVoice(); setCallMode('ordinary'); setCallOpen(true); }}><Phone size={18} /></IconBtn>
+            <IconBtn title="深听电话（他的话会做同轮声音观察）" onClick={() => { pauseAllVoice(); setCallMode('deep_listen'); setCallOpen(true); }}><AudioLines size={18} /></IconBtn>
             <div className="relative">
               <IconBtn title="更多" onClick={() => setMore(!more)}><MoreHorizontal size={18} /></IconBtn>
               {more && (
@@ -796,7 +806,7 @@ export default function App() {
       </footer>
       {(sheet === 'bench' || sheet === 'log') && <Sheet kind={sheet} onClose={() => setSheet(null)} workbench={state.workbench} activity={state.activity} note={state.panelNote} />}
       {sheet === 'wake' && <BackgroundControls client={client} onClose={() => setSheet(null)} />}
-      <CallInvites onAccept={(conn) => { setIncomingCall(conn); setCallOpen(true); }} />
+      <CallInvites onAccept={(conn) => { pauseAllVoice(); setIncomingCall(conn); setCallOpen(true); }} />
       {callOpen && <CallPanel conversationId="primary" incoming={incomingCall ?? undefined} mode={callMode} onExit={() => { setCallOpen(false); setIncomingCall(null); }} />}
       {sheet === 'memory' && <SurfacingSettings client={client} onClose={() => setSheet(null)} />}
       {alertsOpen && <SystemAlertsPanel alerts={state.alerts} unread={state.unreadAlerts} open={state.openAlerts}

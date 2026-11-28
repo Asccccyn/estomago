@@ -48,9 +48,10 @@ export interface SegmentRef {
 
 /** 服务端 → 前端（已收窄） */
 export type ServerFrame =
-  | { t: 'ready'; protocol: number; vad: VadParams; handoffDegraded: boolean; playbackNoProgressMs: number }
+  | { t: 'ready'; protocol: number; vad: VadParams; handoffDegraded: boolean; playbackNoProgressMs: number; serverFloorControl: boolean }
   | { t: 'state'; state: CallLifecycle }
   | { t: 'input_opened'; inputId: string }
+  | { t: 'floor'; action: 'pause' | 'resume'; inputId: string; reason?: string }
   | { t: 'input_state'; inputId: string; state: InputState; reason?: string }
   /** 当前草稿快照（替换语义）：revision 单调递增，旧 revision 一律丢弃 */
   | { t: 'draft'; inputId: string; revision: number; text: string }
@@ -116,10 +117,18 @@ export function parseServerFrame(value: unknown): ServerFrame | null {
   if (t === 'ready') {
     const parsedVad = vad(m['vad']);
     if (!parsedVad || !num(m['protocol']) || typeof m['handoff_degraded'] !== 'boolean' || !nonneg(m['playback_no_progress_ms'])) return null;
-    return { t, protocol: m['protocol'], vad: parsedVad, handoffDegraded: m['handoff_degraded'], playbackNoProgressMs: m['playback_no_progress_ms'] };
+    const caps = m['capabilities'] && typeof m['capabilities'] === 'object' ? (m['capabilities'] as Raw) : null;
+    const serverFloorControl = caps?.['server_floor_control'] === true;
+    return { t, protocol: m['protocol'], vad: parsedVad, handoffDegraded: m['handoff_degraded'], playbackNoProgressMs: m['playback_no_progress_ms'], serverFloorControl };
   }
   if (t === 'state') return str(m['state']) ? { t, state: m['state'] as CallLifecycle } : null;
   if (t === 'input_opened') return id(m['input_id']) ? { t, inputId: m['input_id'] } : null;
+  if (t === 'floor') {
+    const action = m['action'];
+    return id(m['input_id']) && (action === 'pause' || action === 'resume')
+      ? { t, action, inputId: m['input_id'], ...(str(m['reason']) ? { reason: m['reason'] } : {}) }
+      : null;
+  }
   if (t === 'input_state') return id(m['input_id']) && str(m['state']) ? { t, inputId: m['input_id'], state: m['state'] as InputState, ...(str(m['reason']) ? { reason: m['reason'] } : {}) } : null;
   if (t === 'draft') return id(m['input_id']) && num(m['revision']) && str(m['text']) ? { t, inputId: m['input_id'], revision: m['revision'], text: m['text'] } : null;
   if (t === 'input_committed') {

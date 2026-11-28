@@ -51,6 +51,10 @@ export async function handleCallEventRoutes(req: IncomingMessage, res: ServerRes
     },
     event,
   );
+  // 复审 D04：权威 ended 事件同样立即定向终止本通电话在途/排队的模型工作
+  if (event.type === 'ended' && event.call_id) {
+    d.supervisor?.cancelCallTurns(event.call_id);
+  }
   d.logger?.info('call_event_received', { event_type: event.type, outcome, call_id: event.call_id });
   return json(res, 200, { event_id: event.event_id, accepted: true, outcome });
 }

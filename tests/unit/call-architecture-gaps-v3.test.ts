@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseServerFrame } from '../../apps/web/react/src/call-protocol.ts';
 import { OnsetDetector } from '../../apps/web/react/src/call-vad.ts';
+import { AudioOccupancy } from '../../apps/web/react/src/audio-occupancy.ts';
 import {
   audio,
   audibleSamples,
@@ -144,4 +145,100 @@ test('P1-5：静音打断确认窗时清空候选起声，解除静音后绝不�
   // 静音 2 秒后解除静音（pos=32000），再说 100ms
   const ev = vad.push(0.2, 32000, 1600);
   assert.deepEqual(ev, [{ type: 'onset', pos: 32000 }]);
+});
+
+test('复审 D02/D10：server_floor_control 下原始电平不提前暂停，仅收到 floor:pause 才暂停；正常播放如实上报 playing/idle', async (t) => {
+  const log = recordEvents();
+  const client = newClient(log.events);
+  t.after(() => client.hangup());
+  const connectPromise = client.connect();
+  const socket = audio.socket();
+  socket.open();
+  await connectPromise;
+  socket.json({
+    t: 'ready',
+    protocol: 3,
+    capabilities: { server_handoff: true, segment_playback: true, server_floor_control: true },
+    vad: { confirm_ms: 80, short_burst_ms: 40, unvoiced_after_ms: 120 },
+    handoff_degraded: true,
+    playback_no_progress_ms: 15000
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  // 送入一段正常下行 PCM，客户端必须上报 playback(state='playing')
+  const pcm = new Uint8Array(960);
+  socket.json({ t: 'pcm', response_id: 'r1', segment_id: 'r1:1', sequence: 0, attempt_id: 'a1', rate: 24000, bytes: pcm.byteLength });
+  socket.deliver(pcm.buffer);
+  socket.json({ t: 'segment_end', response_id: 'r1', segment_id: 'r1:1', attempt_id: 'a1', total_samples: 480, completeness: 'complete' });
+  assert.equal(socket.texts('playback').some((p) => (p as { state: string }).state === 'playing'), true);
+
+  // 原始 RMS 触发 onset（只发候选 input_start，不提前暂停播放）
+  audio.mic(120, 0.2);
+  assert.equal(socket.texts('input_start').length, 1);
+  assert.equal(socket.texts('playback').some((p) => (p as { state: string }).state === 'paused'), false);
+  const inputId = (socket.texts('input_start')[0] as { input_id: string }).input_id;
+
+  // 服务端授予 floor:pause 后才正式暂停播放
+  socket.json({ t: 'floor', action: 'pause', input_id: inputId });
+  assert.equal(socket.texts('playback').some((p) => (p as { state: string }).state === 'paused'), true);
+});
+
+test('复审 D19：addWorkletModule 挂起期间挂断立即释放已授权麦克风轨道，不留活跃采集轨', async (t) => {
+  const proto = (globalThis as unknown as { AudioContext: { prototype: { audioWorklet: unknown } } }).AudioContext.prototype;
+  let releaseAddModule!: () => void;
+  let uplinkAddEntered!: () => void;
+  const uplinkAddReady = new Promise<void>((r) => { uplinkAddEntered = r; });
+  let addCount = 0;
+  const origCtor = globalThis.AudioContext;
+  class SlowUplinkAudioContext extends origCtor {
+    override readonly audioWorklet = {
+      addModule: async (): Promise<void> => {
+        addCount += 1;
+        if (addCount === 2) {
+          uplinkAddEntered();
+          await new Promise<void>((resolve) => { releaseAddModule = resolve; });
+        }
+      }
+    };
+  }
+  void proto;
+  (globalThis as unknown as { AudioContext: typeof origCtor }).AudioContext = SlowUplinkAudioContext;
+  t.after(() => { (globalThis as unknown as { AudioContext: typeof origCtor }).AudioContext = origCtor; });
+
+  const log = recordEvents();
+  const client = newClient(log.events);
+  const connectPromise = client.connect();
+  const socket = audio.socket();
+  socket.open();
+  await connectPromise;
+  socket.json({
+    t: 'ready',
+    protocol: 3,
+    vad: { confirm_ms: 80, short_burst_ms: 40, unvoiced_after_ms: 120 },
+    handoff_degraded: true,
+    playback_no_progress_ms: 15000
+  });
+  await uplinkAddReady;
+  // getUserMedia 已返回、CallCapture.attach 正在 await addWorkletModule 时用户点击挂断
+  await client.hangup();
+  assert.equal(audio.micTracksStopped, 1, 'addWorkletModule 挂起期间挂断必须立即释放已授权麦克风轨道');
+  releaseAddModule();
+  await new Promise((r) => setTimeout(r, 20));
+});
+
+test('复审 D13：AudioOccupancy 统一通话与语音条占用，通话中拒绝并发起播、挂断后恢复', () => {
+  const occ = new AudioOccupancy();
+  let pausedA = 0;
+  let pausedB = 0;
+  const fakeA = { paused: false, pause() { pausedA += 1; this.paused = true; } } as unknown as HTMLAudioElement;
+  const fakeB = { paused: false, pause() { pausedB += 1; this.paused = true; } } as unknown as HTMLAudioElement;
+  assert.deepEqual(occ.acquire(fakeA), { ok: true });
+  assert.deepEqual(occ.acquire(fakeB), { ok: true });
+  assert.equal(pausedA, 1);
+  // 进入通话：立即暂停当前语音条，并拒绝通话期间新起播
+  occ.setCallActive(true);
+  assert.equal(pausedB, 1);
+  assert.deepEqual(occ.acquire(fakeA), { ok: false, reason: 'call_active' });
+  // 挂断后恢复可播
+  occ.setCallActive(false);
+  assert.deepEqual(occ.acquire(fakeA), { ok: true });
 });

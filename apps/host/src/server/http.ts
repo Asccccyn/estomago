@@ -194,6 +194,9 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (route === 'POST /v1/chat/stream') {
       return await handleVoiceChatStream(req, res, d);
     }
+    if (route === 'POST /v1/chat/stream/cancel') {
+      return await handleVoiceChatStreamCancel(req, res, d);
+    }
     // 语音升级（2026-11-27，协议 v3）：通话真实状态由 Siren 以事件主动送达（至少一次），
     // 取代旧的"登记 / 结束通话"服务间回调（Siren 自 v3 起不再调用）。
     if (route === 'POST /v1/call-events' || /^POST \/v1\/call-events\/opportunities\/[^/]+\/cancel$/.test(route)) {
@@ -439,7 +442,7 @@ import { handleAssetsRoutes } from './routes/assets.ts';
 import { handleDialRoutes } from './routes/dial.ts';
 import { handleSystemRoutes } from './routes/system.ts';
 import { handleTurnRoutes, handleSse, toSseDto } from './routes/events.ts';
-import { handleVoiceChatStream } from './routes/voice-stream.ts';
+import { handleVoiceChatStream, handleVoiceChatStreamCancel } from './routes/voice-stream.ts';
 export { handleVoiceChatStream }; // P07.2：正本迁 routes/voice-stream.ts——re-export 供既有 ingress/b8/reaudit 测试直调
 export { handleSse, toSseDto }; // P07.2：SSE 正本迁 routes/events.ts——re-export 供组件级背压回归（AUD-29）
 import { json, readJson, ClientBodyError, estimateContextFor } from './http-leaf.ts';

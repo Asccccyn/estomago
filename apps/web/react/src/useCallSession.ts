@@ -58,6 +58,7 @@ export function useCallSession(options: CallSessionOptions): CallSession {
   const clientRef = useRef<CallClient | null>(null);
   const callIdRef = useRef<string | null>(null);
   const hangupDone = useRef(false);
+  const releasedRef = useRef(false);
   const cancelledRef = useRef(false);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onExitRef = useRef(onExit);
@@ -77,8 +78,10 @@ export function useCallSession(options: CallSessionOptions): CallSession {
       .catch(() => undefined);
   }, []);
 
-  /** 本地立即停、再让宿主确认收口。只做清理，不动界面状态（面板卸载时也走这里） */
+  /** 本地立即停、再让宿主确认收口。只做清理，不动界面状态（D15：显式挂断与卸载共用一次性幂等释放） */
   const releaseCall = useCallback((note?: (text: string) => void): void => {
+    if (releasedRef.current) return;
+    releasedRef.current = true;
     void clientRef.current?.hangup();
     const callId = callIdRef.current;
     if (!callId) {

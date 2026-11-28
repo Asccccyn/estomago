@@ -53,6 +53,9 @@ export class CallCapture {
   private source: MediaStreamAudioSourceNode | null = null;
   private stream: MediaStream | null = null;
   private muted = false;
+  private mutedAtMs = 0;
+  private mutedGapReceived = false;
+  private estimatedMuteGap = 0;
   private pos = 0;
   private stopped = false;
   private lostReported = false;
@@ -63,12 +66,24 @@ export class CallCapture {
     this.captureId = `cap_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   }
 
-  /** 把已授权的麦克风流接入给定的 AudioContext（接入失败时释放轨道并如实上抛） */
-  static async attach(ctx: AudioContext, stream: MediaStream, workletSource: string, onFrame: (frame: CaptureFrame) => void, onLost: (detail: string) => void): Promise<CallCapture> {
+  /** 把已授权的麦克风流接入给定的 AudioContext（D19：立即认领流所有权，await 期间取消或失败均立即释放轨道） */
+  static async attach(
+    ctx: AudioContext,
+    stream: MediaStream,
+    workletSource: string,
+    onFrame: (frame: CaptureFrame) => void,
+    onLost: (detail: string) => void,
+    isCancelled?: () => boolean
+  ): Promise<CallCapture> {
     const capture = new CallCapture(onFrame, onLost);
+    // D19：流在进入任何 await 之前即归属 capture，防止 addWorkletModule 期间挂断漏释放轨道
+    capture.stream = stream;
     try {
       await addWorkletModule(ctx, workletSource);
-      capture.stream = stream;
+      if (isCancelled?.()) {
+        capture.stop();
+        throw new Error('capture_cancelled');
+      }
       for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => capture.lose('麦克风轨道已结束'));
       capture.source = ctx.createMediaStreamSource(stream);
       capture.node = new AudioWorkletNode(ctx, 'estomago-uplink', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
@@ -86,13 +101,47 @@ export class CallCapture {
     }
   }
 
-  /** 当前上行采样位置（16k 采样帧）：静音期间照常前进 */
+  /** 当前上行采样位置（16k 采样帧）：静音期间按真实经过时长推进缺口位置，解除后从新位置续接 */
   get position(): number {
+    if (this.muted && this.mutedAtMs > 0) {
+      const elapsedSamples = Math.max(0, Math.round(((Date.now() - this.mutedAtMs) * UPLINK_RATE) / 1000));
+      return this.pos + elapsedSamples;
+    }
     return this.pos;
   }
 
   setMuted(muted: boolean): void {
-    this.muted = muted;
+    if (this.muted === muted) return;
+    if (muted) {
+      this.muted = true;
+      this.mutedAtMs = Date.now();
+      this.mutedGapReceived = false;
+      this.estimatedMuteGap = 0;
+      if (this.stream) {
+        for (const track of this.stream.getAudioTracks()) track.enabled = false;
+      }
+      try {
+        this.node?.port.postMessage({ type: 'mute', muted: true });
+      } catch { /* 已关闭 */ }
+      return;
+    }
+    // 解除静音：先通知音频线程吐出精确音频时钟缺口（同步测试端口会立即回传），
+    // 若浏览器异步端口尚未回传则用真实经过时长做单调估计，待 gap 到达时只补差值。
+    this.muted = false;
+    this.mutedGapReceived = false;
+    this.estimatedMuteGap = 0;
+    if (this.stream) {
+      for (const track of this.stream.getAudioTracks()) track.enabled = true;
+    }
+    try {
+      this.node?.port.postMessage({ type: 'mute', muted: false });
+    } catch { /* 已关闭 */ }
+    if (!this.mutedGapReceived && this.mutedAtMs > 0) {
+      const elapsedSamples = Math.max(0, Math.round(((Date.now() - this.mutedAtMs) * UPLINK_RATE) / 1000));
+      this.estimatedMuteGap = elapsedSamples;
+      this.pos += elapsedSamples;
+    }
+    this.mutedAtMs = 0;
   }
 
   stop(): void {
@@ -108,10 +157,18 @@ export class CallCapture {
     this.stream = null;
   }
 
-  private receive(message: { samples?: unknown; rms?: unknown } | null): void {
-    const samples = message?.samples;
-    if (this.stopped || !(samples instanceof Float32Array) || samples.length === 0) return;
-    const rms = typeof message?.rms === 'number' && Number.isFinite(message.rms) ? message.rms : 0;
+  private receive(message: { type?: unknown; samples?: unknown; rms?: unknown } | null): void {
+    if (this.stopped || !message) return;
+    if (message.type === 'gap' && typeof message.samples === 'number' && Number.isFinite(message.samples) && message.samples > 0) {
+      this.mutedGapReceived = true;
+      const delta = Math.max(0, Math.round(message.samples) - this.estimatedMuteGap);
+      this.estimatedMuteGap = 0;
+      this.pos += delta;
+      return;
+    }
+    const samples = message.samples;
+    if (!(samples instanceof Float32Array) || samples.length === 0) return;
+    const rms = typeof message.rms === 'number' && Number.isFinite(message.rms) ? message.rms : 0;
     if (!this.muted) this.onFrame({ pcm: floatToPcm16(samples), pos: this.pos, rms });
     this.pos += samples.length;
   }

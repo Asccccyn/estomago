@@ -78,6 +78,8 @@ export class CallClient {
   private ws: WebSocket | null = null;
   private ctx: AudioContext | null = null;
   private capture: CallCapture | null = null;
+  /** D19：getUserMedia 授权成功后立即登记流归属，确保 addWorkletModule 期间挂断也能即时 stopTracks */
+  private pendingStream: MediaStream | null = null;
   private player: CallPlayer | null = null;
   private vad: OnsetDetector | null = null;
   private pendingPcm: PcmHeader | null = null;
@@ -90,10 +92,14 @@ export class CallClient {
   private modelBusy = false;
   private mediaRequested = false;
   private handoffDegraded = false;
+  /** D02：服务端声明 server_floor_control 时，前端仅报候选起声，由服务端授予 floor:pause 后才正式暂停播放 */
+  private serverFloorControl = false;
   private outputBlocked = false;
   private outputStalled = false;
   private pausedForUser = false;
   private starved = false;
+  /** D10：记录已向服务端上报的播放状态，保证正常播放开始/结束真实上报 playing / idle */
+  private reportedPlaybackState: 'playing' | 'paused' | 'idle' = 'idle';
   private playbackNoProgressMs = 15000;
   /** 只在出声期间运行：定期向服务端同步未播水位，并检查输出有没有推进 */
   private outputTimer: ReturnType<typeof setInterval> | null = null;
@@ -207,6 +213,7 @@ export class CallClient {
         if (this.mediaRequested) return;
         this.mediaRequested = true;
         this.handoffDegraded = frame.handoffDegraded;
+        this.serverFloorControl = frame.serverFloorControl;
         this.playbackNoProgressMs = frame.playbackNoProgressMs > 0 ? frame.playbackNoProgressMs : 15000;
         void this.openMedia(frame.vad);
         break;
@@ -225,6 +232,14 @@ export class CallClient {
           this.lastDraftRevision = -1;
         }
         this.refreshState();
+        break;
+      case 'floor':
+        // 复审 D02：服务端统一授予/释放发言权，前端按指令执行真实媒体暂停/恢复
+        if (frame.action === 'pause' && frame.inputId === this.inputId) {
+          this.pausePlaybackForUser();
+        } else if (frame.action === 'resume' && frame.inputId === this.inputId) {
+          this.resumePlaybackAfterUser();
+        }
         break;
       case 'input_state':
         this.onInputState(frame.inputId, frame.state, frame.reason);
@@ -368,19 +383,26 @@ export class CallClient {
       });
       if (this.ended) return;
       const stream = await requestMicrophone();
-      // 授权在通话收口之后才回来：轨道立即释放，不再接入
+      // D19：授权返回瞬间立刻归属本会话，哪怕在 CallCapture.attach 的 await 期间挂断也能立即 stopTracks
       if (this.ended) {
         stopTracks(stream);
         return;
       }
-      this.capture = await CallCapture.attach(
+      this.pendingStream = stream;
+      const attached = await CallCapture.attach(
         ctx,
         stream,
         worklets.uplink,
         (frame) => this.onCaptureFrame(frame),
-        (detail) => this.onCaptureLost(detail)
+        (detail) => this.onCaptureLost(detail),
+        () => this.ended
       );
-      if (this.ended) return;
+      this.pendingStream = null;
+      if (this.ended) {
+        attached.stop();
+        return;
+      }
+      this.capture = attached;
       ctx.onstatechange = () => this.onContextState();
       const captureId = this.capture.captureId;
       this.send({ t: 'capture', event: 'started', capture_id: captureId });
@@ -442,15 +464,32 @@ export class CallClient {
     this.inputState = 'speech';
     this.lastDraftRevision = -1;
     this.send({ t: 'input_start', input_id: inputId, onset_pos: onsetPos });
-    // 她起声：即使此刻播放队列短暂为空也要立即置暂停，防止她说话/思考期间到达的旧回复 PCM 抢播（§7.8 / §10.1）
-    if (this.player) {
-      const hadAudio = !this.player.isEmpty;
-      this.pausedForUser = true;
-      this.player.pause();
-      if (hadAudio) this.player.reportNow();
-      this.sendPlayback('paused', 'user_speaking');
+    // D02：当服务端支持 server_floor_control 时，前端只保护采样并上报候选，
+    // 等服务端确认有效语音/本人身份发来 floor:pause 后再暂停播放，彻底消除旁人/脉冲误停播；
+    // 旧测试替身未声明 server_floor_control 时仍沿用本地立即暂停。
+    if (!this.serverFloorControl) {
+      this.pausePlaybackForUser();
     }
     this.events.onInputState?.('speech');
+    this.afterPlaybackChange();
+  }
+
+  private pausePlaybackForUser(): void {
+    if (!this.player || this.pausedForUser) return;
+    const hadAudio = !this.player.isEmpty;
+    this.pausedForUser = true;
+    this.player.pause();
+    if (hadAudio) this.player.reportNow();
+    this.sendPlayback('paused', 'user_speaking');
+    this.afterPlaybackChange();
+  }
+
+  private resumePlaybackAfterUser(): void {
+    if (!this.pausedForUser) return;
+    this.pausedForUser = false;
+    this.player?.resume();
+    this.player?.reportNow();
+    this.sendPlayback(this.player && !this.player.isEmpty ? 'playing' : 'idle');
     this.afterPlaybackChange();
   }
 
@@ -463,12 +502,10 @@ export class CallClient {
     this.events.onInputState?.(null);
     this.vad?.reset(this.capture?.position ?? 0);
     if (this.pausedForUser) {
-      this.pausedForUser = false;
-      this.player?.resume();
-      this.player?.reportNow();
-      this.sendPlayback(this.player && !this.player.isEmpty ? 'playing' : 'idle');
+      this.resumePlaybackAfterUser();
+    } else {
+      this.afterPlaybackChange();
     }
-    this.afterPlaybackChange();
   }
 
   // -------------------------------------------------------------------------
@@ -490,12 +527,18 @@ export class CallClient {
   }
 
   private sendPlayback(state: 'playing' | 'paused' | 'idle', reason?: PlaybackReason): void {
+    this.reportedPlaybackState = state;
     this.send({ t: 'playback', state, ...(reason ? { reason } : {}), pos: this.capture?.position ?? 0 });
   }
 
-  /** 播放状态变化后：刷新界面状态；水位同步与无进展看门狗只在真正出声时运行 */
+  /** 播放状态变化后：刷新界面状态；水位同步与无进展看门狗只在真正出声时运行；D10 上报真实 playing/idle 转换 */
   private afterPlaybackChange(): void {
     const audible = this.player?.isAudible === true;
+    if (audible && this.reportedPlaybackState !== 'playing') {
+      this.sendPlayback('playing');
+    } else if (!audible && !this.pausedForUser && !this.starved && !this.outputBlocked && this.player?.isEmpty && this.reportedPlaybackState === 'playing') {
+      this.sendPlayback('idle');
+    }
     if (audible && this.outputTimer === null) {
       this.lastAdvanceAt = Date.now();
       this.outputTimer = setInterval(() => {
@@ -555,6 +598,10 @@ export class CallClient {
     // 本地立即停采集与播放
     if (this.outputTimer !== null) clearInterval(this.outputTimer);
     this.outputTimer = null;
+    if (this.pendingStream) {
+      stopTracks(this.pendingStream);
+      this.pendingStream = null;
+    }
     this.capture?.stop();
     this.player?.stop();
     const ctx = this.ctx;

@@ -299,3 +299,56 @@ test('P6：environment_observation 带 TTL 快照注入通话上下文，过期/
     await c.supervisor.stopAll(); c.close();
   }
 });
+
+test('复审 D04：权威通话硬挂断（/v1/chat/stream/cancel）定向中止已派发的运行中模型，不再被 GENERATION_IN_FLIGHT 放任跑完', async () => {
+  let streamAborted = false;
+  let firstDeltaSent!: () => void;
+  const firstDeltaReady = new Promise<void>((r) => { firstDeltaSent = r; });
+  const transport: OrTransport = async (_p, signal) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(ctrl) {
+        const enc = new TextEncoder();
+        ctrl.enqueue(enc.encode(sse({ id: 'd04', choices: [{ delta: { content: '第一句。' } }] })));
+        firstDeltaSent();
+        signal.addEventListener('abort', () => {
+          streamAborted = true;
+          try { ctrl.error(new Error('CALL_HARD_HANGUP')); } catch { /* closed */ }
+        }, { once: true });
+      },
+    });
+    return { status: 200, headers: new Map(), body };
+  };
+  const c = compose(tempRoot('d04-hangup-'), transport);
+  const oldTok = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
+  process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'd04-tok';
+  const auth = { authorization: 'Bearer d04-tok' };
+  try {
+    await c.post('/v1/call-events', {
+      event_id: 'cevt-d04-1', type: 'connected', call_id: 'call-d04', conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 1, initiator: 'user',
+    }, auth);
+    const stream = c.postStream('/v1/chat/stream', {
+      conversation_id: 'primary', call_id: 'call-d04', turn_id: 't-d04-1', modality: 'voice_call', text: '在吗？',
+    }, auth);
+    await firstDeltaReady;
+    const vst = c.db.prepare('SELECT est_turn_id FROM voice_stream_turns WHERE call_id=? AND turn_key=?').get('call-d04', 't-d04-1') as { est_turn_id: string };
+    // 普通 stop() 仍保留 GENERATION_IN_FLIGHT 规则
+    const plainStop = c.supervisor.stop(vst.est_turn_id);
+    assert.equal(plainStop.stopped, false);
+    assert.equal(plainStop.reason, 'GENERATION_IN_FLIGHT');
+    assert.equal(streamAborted, false);
+
+    // 权威通话硬挂断取消入口 → 立即定向中止已派发的运行中模型
+    const cancelRes = await c.post('/v1/chat/stream/cancel', { call_id: 'call-d04', turn_id: 't-d04-1', reason: 'call_hard_hangup' }, auth);
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.json()['cancelled'], true);
+    await stream.done.catch(() => undefined);
+    await c.supervisor.waitIdle();
+    assert.equal(streamAborted, true, '硬挂断必须真实中止在途模型请求');
+    const turnRow = c.db.prepare('SELECT state FROM turns WHERE id=?').get(vst.est_turn_id) as { state: string };
+    assert.notEqual(turnRow.state, 'completed', '被硬挂断中止的运行中回合不得继续跑到 completed');
+  } finally {
+    if (oldTok === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldTok;
+    await c.supervisor.stopAll(); c.close();
+  }
+});

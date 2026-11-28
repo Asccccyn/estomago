@@ -79,6 +79,7 @@ export function CallBubble({ live, title, status, micLevel, listening, onExpand,
   positionRef.current = position;
   const drag = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
+  const suppressClickAt = useRef(0);
 
   // 初始位置：恢复本机偏好（越界的旧坐标会被拉回可见范围），否则停在右下角
   useLayoutEffect(() => {
@@ -131,12 +132,16 @@ export function CallBubble({ live, title, status, micLevel, listening, onExpand,
   };
 
   const onPointerEnd = (event: React.PointerEvent<HTMLDivElement>): void => {
+    // 复审 D15：子元素（如展开按钮）在根节点接管指针时触发的 lostpointercapture 冒泡到根节点，
+    // 绝不能提前结束本次拖动并种下错误的 suppressClick
+    if (event.type === 'lostpointercapture' && event.target !== event.currentTarget) return;
     const state = drag.current;
     if (!state || state.pointerId !== event.pointerId) return;
     drag.current = null;
     if (event.type === 'pointercancel' || !state.moved) return;
-    // 松手后浏览器还会派发一次 click：它属于这次拖动，不能当成"展开"
+    // 松手后浏览器只会在极短时间内对拖动源派发一次 click：限定时间窗且会被下一次新 pointerdown 清除
     suppressClick.current = true;
+    suppressClickAt.current = Date.now();
     const root = rootRef.current;
     const current = positionRef.current;
     if (!root || !current) return;
@@ -146,9 +151,17 @@ export function CallBubble({ live, title, status, micLevel, listening, onExpand,
 
   const onClickCapture = (event: React.MouseEvent): void => {
     if (!suppressClick.current) return;
+    const stale = Date.now() - suppressClickAt.current > 400;
     suppressClick.current = false;
+    if (stale) return;
     event.preventDefault();
     event.stopPropagation();
+  };
+
+  const onHangupPointerDown = (event: React.PointerEvent): void => {
+    // D15：挂断按钮的新按压一定属于新的独立点击，立即清除上一次拖动遗留的抑制标记
+    suppressClick.current = false;
+    stopPointer(event);
   };
 
   return (
@@ -177,7 +190,7 @@ export function CallBubble({ live, title, status, micLevel, listening, onExpand,
       </button>
       <button
         type="button"
-        onPointerDown={stopPointer}
+        onPointerDown={onHangupPointerDown}
         onClick={onHangup}
         title="挂断"
         aria-label="挂断"

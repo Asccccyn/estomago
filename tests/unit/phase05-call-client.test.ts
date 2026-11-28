@@ -124,9 +124,11 @@ test('假起声：服务端作废回合后只恢复旧播放，不产生用户�
   socket.json({ t: 'input_state', input_id: inputId, state: 'cancelled', reason: 'no_speech' });
   assert.deepEqual(log.inputs.at(-1), [null, undefined]);
   assert.deepEqual(log.finals, []);
+  assert.equal(socket.texts('playback').at(-1)!['state'], 'playing');
   const out = audio.renderMs(1900);
   assert.equal(countAt(out, LEVEL), 1800 * PER_MS); // 续播剩余的 1800ms
-  assert.equal(socket.texts('playback').at(-1)!['state'], 'playing');
+  // D10：整段播完排空后如实上报 idle
+  assert.equal(socket.texts('playback').at(-1)!['state'], 'idle');
   // 旧协议的取消/结束类上行帧已删除：整个通话里只能有这些类型
   const allowed = new Set(['ready', 'capture', 'media_ready', 'input_start', 'voice', 'playback', 'playback_progress', 'playback_drained', 'playback_failed', 'mute', 'hangup', 'ping']);
   for (const frame of socket.sent) if (frame.kind === 'text') assert.ok(allowed.has(String(frame.obj['t'])), `unexpected frame ${String(frame.obj['t'])}`);

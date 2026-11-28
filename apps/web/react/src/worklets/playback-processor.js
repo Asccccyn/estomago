@@ -86,7 +86,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
         let b = a;
         if (frac !== 0) {
           if (offset + 1 < chunk.data.length) b = chunk.data[offset + 1];
-          else if (whole + 1 < segment.total) b = this.locate(segment, whole + 1).data[0];
+          else if (whole + 1 < segment.total) b = this.peekSample(segment, whole + 1);
           else if (segment.ended) b = a; // 片段最后一个采样之后的尾量
           else break; // 等下一块，不补
         }
@@ -131,6 +131,17 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     if (index < 0) return;
     const [segment] = this.queue.splice(index, 1);
     this.port.postMessage({ type: 'dropped', id, played: this.playedOf(segment) });
+  }
+
+  /** D09：非破坏性前瞻读取样本 k，绝不移动 segment.base / segment.first（防止 44.1/96kHz 回读越界产生 NaN） */
+  peekSample(segment, k) {
+    let base = segment.base;
+    for (let i = segment.first; i < segment.chunks.length; i++) {
+      const chunk = segment.chunks[i];
+      if (k - base < chunk.data.length) return chunk.data[k - base];
+      base += chunk.data.length;
+    }
+    return 0;
   }
 
   /** 定位包含源采样 k 的块，并把已经完全消费的块释放掉 */

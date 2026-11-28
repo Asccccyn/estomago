@@ -308,8 +308,8 @@ export class TurnSupervisor {
    *  与聊天落库同源）逐段供给 voice ingress；不经公共事件总线（不进 SSE/UI 面）。
    *  取消后代际内不再供给（与 publishSegments 同一 fence）。 */
   private voiceTaps = new Map<string, (text: string, legacySequenceMarkers: boolean) => void>();
-  /** 只属于某一个话轮的宿主事实（如"上一条回复她听到哪"），随该话轮的提示词进入，派发后随回合收口清除 */
-  private readonly turnNotes = new Map<string, string>();
+  /** 只属于某一个话轮的宿主事实（如"上一条回复她听到哪"或懒求值环境快照），派发前按最新状态求值，收口清除 */
+  private readonly turnNotes = new Map<string, string | (() => string | null)>();
   registerVoiceTap(turnId: string, onTap: (text: string, legacySequenceMarkers: boolean) => void): () => void {
     this.voiceTaps.set(turnId, onTap);
     return () => {
@@ -317,8 +317,8 @@ export class TurnSupervisor {
     };
   }
 
-  /** 给一个尚未派发的话轮附一条宿主事实（[program_fact] 块；不是用户发言，不写 messages） */
-  noteTurn(turnId: string, fact: string): void {
+  /** 给一个尚未派发的话轮附一条宿主事实或派发前求值函数（[program_fact] 块；不是用户发言，不写 messages） */
+  noteTurn(turnId: string, fact: string | (() => string | null)): void {
     this.turnNotes.set(turnId, fact);
   }
 
@@ -337,7 +337,11 @@ export class TurnSupervisor {
     return r.stopped ? { stoppedTurnId: row.id } : null;
   }
 
-  stop(turnId: string): { stopped: boolean; generation: number | null; reason?: 'GENERATION_IN_FLIGHT' } {
+  stop(
+    turnId: string,
+    opts?: { reason?: 'user_stop' | 'call_hard_hangup' },
+  ): { stopped: boolean; generation: number | null; reason?: 'GENERATION_IN_FLIGHT' } {
+    const isHardCallHangup = opts?.reason === 'call_hard_hangup';
     const run = this.active.get(turnId);
     if (!run) {
       // 排队中（无活动代）。F01（四仓审计 20261104，P1）：停止确认**直接持久落终态**
@@ -351,8 +355,9 @@ export class TurnSupervisor {
       if (queued) {
         const conv = this.d.db.prepare('SELECT conversation_id FROM turns WHERE id = ?').get(turnId) as { conversation_id: string } | undefined;
         if (conv) {
-          this.d.events.publish('turn.status', { conversationId: conv.conversation_id, turnId, scope: 'private', payload: { state: 'failed', reason: 'CANCELLED_BEFORE_DISPATCH' } });
-          this.failTurnQuietly(turnId, 'CANCELLED_BEFORE_DISPATCH');
+          const reasonCode = isHardCallHangup ? 'CALL_HARD_HANGUP' : 'CANCELLED_BEFORE_DISPATCH';
+          this.d.events.publish('turn.status', { conversationId: conv.conversation_id, turnId, scope: 'private', payload: { state: 'failed', reason: reasonCode } });
+          this.failTurnQuietly(turnId, reasonCode);
           this.abandonObservationsForTurn(turnId);
           this.voiceTaps.delete(turnId);
           this.turnNotes.delete(turnId);
@@ -361,17 +366,44 @@ export class TurnSupervisor {
       }
       return { stopped: false, generation: null };
     }
-    // 她 2026-11-15 裁定：模型请求已派发（回复开始生成）后不再可打断——本轮跑完，
-    // 保住 SDK 会话锚与缓存；打断只在派发前有效（无任何产出，锚由 runner 保留）。
-    const inFlight = this.d.db.prepare(
-      "SELECT 1 FROM attempts a JOIN provider_requests pr ON pr.attempt_id = a.id WHERE a.turn_id = ? AND a.state = 'running' AND pr.dispatch_started_at IS NOT NULL LIMIT 1",
-    ).get(turnId);
-    if (inFlight) return { stopped: false, generation: run.generation, reason: 'GENERATION_IN_FLIGHT' };
+    // 她 2026-11-15 裁定：普通聊天/单次断线在模型请求已派发后不打断，保住 SDK 锚与缓存；
+    // 复审 D04（U10 裁定）：权威通话硬挂断（call_hard_hangup）必须定向终止该通话的运行中模型与可取消工具，
+    // 绝不改用全局 stopAll，也不影响普通聊天轮或其他通话。
+    if (!isHardCallHangup) {
+      const inFlight = this.d.db.prepare(
+        "SELECT 1 FROM attempts a JOIN provider_requests pr ON pr.attempt_id = a.id WHERE a.turn_id = ? AND a.state = 'running' AND pr.dispatch_started_at IS NOT NULL LIMIT 1",
+      ).get(turnId);
+      if (inFlight) return { stopped: false, generation: run.generation, reason: 'GENERATION_IN_FLIGHT' };
+    }
     this.d.surfacing?.cancelForTurn?.(turnId);
     this.abandonObservationsForTurn(turnId);
+    this.voiceTaps.delete(turnId);
+    this.turnNotes.delete(turnId);
     run.token.cancelled = true; // generation fence：迟到 chunk 一律丢弃
-    run.controller.abort(); // 同时触发 await 处的 grace 计时（§11：不合作 runner 的有界终止）
+    run.controller.abort(isHardCallHangup ? new Error('CALL_HARD_HANGUP') : undefined); // 触发运行中模型/工具与 grace 终止
     return { stopped: true, generation: run.generation };
+  }
+
+  /**
+   * 复审 D04：权威通话硬挂断——仅定向取消属于该 call_id 的所有未终态通话轮（运行中与排队中），
+   * 绝不动普通文字聊天或其他通话。
+   */
+  cancelCallTurns(callId: string): { cancelledTurnIds: string[] } {
+    const rows = this.d.db.prepare(
+      `SELECT DISTINCT t.id
+         FROM turns t
+        WHERE t.state IN ('pending', 'queued', 'running', 'route_owner_pending')
+          AND (
+            t.id IN (SELECT est_turn_id FROM voice_stream_turns WHERE call_id = ? AND est_turn_id IS NOT NULL)
+            OR t.id IN (SELECT turn_id FROM voice_call_opportunities WHERE call_id = ?)
+          )`,
+    ).all(callId, callId) as Array<{ id: string }>;
+    const cancelledTurnIds: string[] = [];
+    for (const row of rows) {
+      const res = this.stop(row.id, { reason: 'call_hard_hangup' });
+      if (res.stopped) cancelledTurnIds.push(row.id);
+    }
+    return { cancelledTurnIds };
   }
 
   /** RV01（复审 20261106）：轮次停止/取消＝该轮输入修订的观察资格终结（abandoned）——
@@ -2974,7 +3006,8 @@ export class TurnSupervisor {
     // 只有经 Siren 实时入口登记、实际接着本轮回复流的用户发言回合才声明电话模式；
     // 程序触发的开口机会（接通开场 / 主动发言）没有 inputMessage，其通话说明已在 programFact 中唯一提供。
     const liveCallFact = this.voiceTaps.has(turnId) && inputMessage ? `[program_fact]\n${TurnSupervisor.LIVE_CALL_FACT}` : null;
-    const turnNote = this.turnNotes.get(turnId) ?? null;
+    const rawTurnNote = this.turnNotes.get(turnId);
+    const turnNote = typeof rawTurnNote === 'function' ? rawTurnNote() : (rawTurnNote ?? null);
     const prompt = [
       ...assembledContext.segments.flatMap((seg) => {
         const block = `[${seg.source}]\n${seg.text}`;

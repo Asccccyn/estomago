@@ -107,8 +107,13 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
   d.db.prepare('UPDATE voice_calls SET connected_at=COALESCE(connected_at, ?) WHERE call_id=?').run(nowIso, callId);
 
   const playbackNote = playbackReportNote(input.playback_report);
-  const envNote = d.callEnvironment?.snapshotNote(callId) ?? null;
-  const turnNote = [playbackNote, envNote].filter((x): x is string => Boolean(x)).join('\n') || null;
+  // 复审 D10：环境观察不在接纳时固化为静态字符串——改为派发前懒求值，
+  // 真正取得会话锁准备派发模型时重新检查通话仍 active 且观察仍在 TTL 内，过期或挂断则不注入。
+  const buildTurnNote = (): string | null => {
+    const liveCall = d.db.prepare('SELECT state FROM voice_calls WHERE call_id=?').get(callId) as { state: string } | undefined;
+    const freshEnv = liveCall?.state === 'active' ? (d.callEnvironment?.snapshotNote(callId) ?? null) : null;
+    return [playbackNote, freshEnv].filter((x): x is string => Boolean(x)).join('\n') || null;
+  };
 
   // —— 审计修复（电话准备阶段取消失效）：幂等接纳完成后、第一次异步操作之前，
   //    建立本请求的取消处理。响应**非正常关闭**（res.close 且 !writableEnded）=客户端断开；
@@ -127,8 +132,11 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     prepareAbort.abort(new Error('client disconnected'));
     // 接纳记录非终态收口为 cancelled（同键重试返回原终态）；不新建取消轮，不顺手结束 voice_calls
     closeAdmission('cancelled');
-    // 已有 turn 才停止（准备阶段 turnId 可为空）
-    if (estTurnId) void d.supervisor.stop(estTurnId);
+    // 已有 turn 才停止（准备阶段 turnId 可为空）；若该通电话已落权威 ended 终态，走 call_hard_hangup 定向取消
+    if (estTurnId) {
+      const callEnded = Boolean(d.db.prepare("SELECT 1 FROM voice_calls WHERE call_id=? AND state='ended'").get(callId));
+      void d.supervisor.stop(estTurnId, callEnded ? { reason: 'call_hard_hangup' } : undefined);
+    }
     // 流阶段资源（timer/voiceTap/事件订阅/响应）存在才释放；准备阶段无可释放
     if (streamingCleanup) streamingCleanup();
   };
@@ -167,7 +175,7 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
       .run(trigger.opportunityId, callId, turnId, trigger.kind, new Date().toISOString());
     d.db.prepare("UPDATE voice_stream_turns SET est_turn_id=?, state='running', updated_at=? WHERE call_id=? AND turn_key=?")
       .run(turnId, new Date().toISOString(), callId, turnKey);
-    if (turnNote) d.supervisor.noteTurn(turnId, turnNote);
+    d.supervisor.noteTurn(turnId, buildTurnNote);
   } else {
     // —— 协议②（2026-10-24）：本轮用户原声——Siren 已按 audio_ref=siren:<asset_id> 落资产，
     //    est 取回字节存本地 chat_voice 资产并绑定为该消息附件（oído 快证据/按需深听可用）。
@@ -244,11 +252,12 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     }
     d.db.prepare("UPDATE voice_stream_turns SET est_turn_id=?, state='running', updated_at=? WHERE call_id=? AND turn_key=?")
       .run(turnId, new Date().toISOString(), callId, turnKey);
-    if (turnNote) d.supervisor.noteTurn(turnId, turnNote);
+    d.supervisor.noteTurn(turnId, buildTurnNote);
   }
 
   if (clientGone) {
-    void d.supervisor.stop(turnId);
+    const callEnded = Boolean(d.db.prepare("SELECT 1 FROM voice_calls WHERE call_id=? AND state='ended'").get(callId));
+    void d.supervisor.stop(turnId, callEnded ? { reason: 'call_hard_hangup' } : undefined);
     return;
   }
 
@@ -333,7 +342,7 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
         const state = row['state'] as string | undefined;
         const reason = row['reason'] as string | undefined;
         if (state === 'failed' || state === 'blocked') {
-          if (trigger && state === 'failed' && typeof reason === 'string' && (reason.startsWith('CANCELLED_BEFORE_DISPATCH') || reason.startsWith('CALL_OPPORTUNITY_SUPERSEDED'))) {
+          if (trigger && state === 'failed' && typeof reason === 'string' && (reason.startsWith('CANCELLED_BEFORE_DISPATCH') || reason.startsWith('CALL_OPPORTUNITY_SUPERSEDED') || reason.startsWith('CALL_HARD_HANGUP'))) {
             // 机会话轮在派发前被取消或因通话已结束失效：按正常结束收口，不向 Siren 报错误帧
             send({ type: 'done', cancelled: true });
             admissionClose('cancelled');
@@ -349,4 +358,45 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     }
   }, 25);
   d.supervisor.enqueue(turnId);
+}
+
+/**
+ * 复审 D04：权威通话硬挂断取消入口（Siren HttpCoreBridge.cancel 经专用语音凭据调用）。
+ * 仅按 (call_id, turn_id) 定向停止该通话未终态轮（含已派发的运行中模型与可取消工具），
+ * 不动普通文字聊天、不动其他通话、不使用全局 stopAll。
+ */
+export async function handleVoiceChatStreamCancel(req: IncomingMessage, res: ServerResponse, d: RequestDeps): Promise<void> {
+  const token = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
+  if (!token || !token.trim()) return json(res, 503, { error: { code: 'voice_ingress_not_configured', message: 'voice ingress not configured' } });
+  if (String(req.headers.authorization ?? '') !== `Bearer ${token}`) return json(res, 401, { error: { code: 'unauthorized', message: 'unauthorized' } });
+  let body: { call_id?: unknown; turn_id?: unknown; reason?: unknown };
+  try {
+    body = (await readJson(req, d, 16 * 1024)) as typeof body;
+  } catch (err) {
+    const status = err instanceof ClientBodyError ? err.status : 400;
+    return json(res, status, { error: { code: 'invalid_body', message: 'invalid body' } });
+  }
+  const callId = typeof body.call_id === 'string' ? body.call_id.trim() : '';
+  const turnKey = typeof body.turn_id === 'string' ? body.turn_id.trim() : '';
+  if (!callId || callId.length > 128) {
+    return json(res, 422, { error: { code: 'invalid_call_id', message: 'call_id is required' } });
+  }
+  const nowIso = new Date().toISOString();
+  const cancelledTurnIds: string[] = [];
+  if (turnKey) {
+    const row = d.db.prepare('SELECT est_turn_id FROM voice_stream_turns WHERE call_id=? AND turn_key=?')
+      .get(callId, turnKey) as { est_turn_id: string | null } | undefined;
+    d.db.prepare("UPDATE voice_stream_turns SET state='cancelled', updated_at=? WHERE call_id=? AND turn_key=? AND state NOT IN ('completed','failed','cancelled')")
+      .run(nowIso, callId, turnKey);
+    if (row?.est_turn_id) {
+      const stopped = d.supervisor.stop(row.est_turn_id, { reason: 'call_hard_hangup' });
+      if (stopped.stopped) cancelledTurnIds.push(row.est_turn_id);
+    }
+  } else {
+    d.db.prepare("UPDATE voice_stream_turns SET state='cancelled', updated_at=? WHERE call_id=? AND state NOT IN ('completed','failed','cancelled')")
+      .run(nowIso, callId);
+    const out = d.supervisor.cancelCallTurns(callId);
+    cancelledTurnIds.push(...out.cancelledTurnIds);
+  }
+  return json(res, 200, { call_id: callId, cancelled: cancelledTurnIds.length > 0, cancelled_turn_ids: cancelledTurnIds });
 }

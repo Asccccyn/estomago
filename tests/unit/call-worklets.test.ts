@@ -198,3 +198,41 @@ test('播放处理器：断粮后数据到达，从断点继续并再次上报�
   for (let i = 1; i < progress.length; i++) assert.ok(progress[i]! >= progress[i - 1]!);
   assert.equal((unit.toMain as Message[]).some((m) => m.type === 'drained' && m.played === 5280), true);
 });
+
+test('复审 D09：播放处理器 24kHz 跨块插值在 44.1kHz / 48kHz / 96kHz 下零非有限采样（NaN/Infinity）', () => {
+  const savedRate = (globalThis as unknown as { sampleRate: number }).sampleRate;
+  try {
+    for (const outRate of [44100, 48000, 96000]) {
+      (globalThis as unknown as { sampleRate: number }).sampleRate = outRate;
+      const unit = standaloneProcessor('estomago-playback');
+      for (let i = 0; i < 12; i++) {
+        unit.send({ type: 'push', id: 1, rate: 24000, samples: new Float32Array(480).fill(0.5) });
+      }
+      unit.send({ type: 'end', id: 1 });
+      const totalQuanta = Math.ceil((12 * 480 * (outRate / 24000)) / QUANTUM) + 4;
+      const rendered = render(unit.processor, totalQuanta);
+      let nonFinite = 0;
+      for (let i = 0; i < rendered.length; i++) {
+        if (!Number.isFinite(rendered[i]!)) nonFinite += 1;
+      }
+      assert.equal(nonFinite, 0, `rate=${outRate} produced ${nonFinite} non-finite samples`);
+      assert.equal((unit.toMain as Message[]).some((m) => m.type === 'drained' && m.id === 1), true);
+    }
+  } finally {
+    (globalThis as unknown as { sampleRate: number }).sampleRate = savedRate;
+  }
+});
+
+test('复审 D19：上行处理器静音后停止重采样与跨线程投递，解除静音再恢复', () => {
+  const { processor, toMain, send } = standaloneProcessor('estomago-uplink');
+  send({ type: 'mute', muted: true });
+  for (let i = 0; i < 40; i++) {
+    processor.process([[new Float32Array(QUANTUM).fill(0.5)]], []);
+  }
+  assert.equal(toMain.length, 0);
+  send({ type: 'mute', muted: false });
+  for (let i = 0; i < 15; i++) {
+    processor.process([[new Float32Array(QUANTUM).fill(0.5)]], []);
+  }
+  assert.ok(toMain.length > 0);
+});
