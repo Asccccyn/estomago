@@ -9,7 +9,13 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { tempRoot, writeApprovedIdentity, readyRuntimePatch } from '../helpers.ts';
+import { assembleTestTools, makeDb, tempRoot, writeApprovedIdentity, readyRuntimePatch } from '../helpers.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { RotationReviewService } from '../../apps/host/src/context/rotation-review.ts';
+import { HoldCheckpointService } from '../../apps/host/src/memory/hold-checkpoint.ts';
+import { WindowTrajectoryService } from '../../apps/host/src/runtime/window-trajectory.ts';
+import { freezeWindowTools } from '../../apps/host/src/runtime/tool-discovery.ts';
+import { auditAndBackfillOriginTriggers } from '../../scripts/backfill-origin-trigger.ts';
 import { Host } from '../../apps/host/src/app-context.ts';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client.ts';
@@ -359,4 +365,75 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   const diaryFull = await getJson(`/api/v1/calendar/diary/${encodeURIComponent(memDiary.receipt!.memory_id)}`);
   assert.equal(diaryFull.text, '今天的日记正文');
   assert.equal(diaryFull.author, 'jiaming');
+});
+
+test('历史 hold 归因贯通真实工具分发、M 领域回执及关联纠错', { skip: !CAN_RUN_CROSS_REPO }, async (t) => {
+  const { db, root } = makeDb();
+  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' });
+  const { tools, registry } = assembleTestTools({
+    db, mariposa: m, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db),
+  });
+  const existing = await m.planCreate({ title: '已有计划', dueAt: '2026-12-01', operationId: 'historical-existing' });
+  assert.ok(existing.ok);
+  const existingId = String(existing.result.plan_id);
+  const roomId = 'origin-history';
+  db.prepare("INSERT INTO conversations(id,created_at) VALUES(?,datetime('now'))").run(roomId);
+  const trajectory = new WindowTrajectoryService(db);
+  const storedPlans = new Map<string, string>();
+  for (const scenario of ['direct', 'wrapped', 'corrected', 'linked', 'mismatch']) {
+    const windowId = 'window-' + scenario, turnId = 'turn_' + scenario, callId = 'call-' + scenario;
+    db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE','now','now')").run(windowId, roomId);
+    db.prepare("INSERT INTO turns(id,conversation_id,trigger,state,created_at) VALUES(?,?,'user_message','running','now')").run(turnId, roomId);
+    const deferred = scenario === 'wrapped';
+    freezeWindowTools(db, windowId, registry.currentCatalog(), deferred ? 'deferred' : 'direct', { memory_hold: 'C' });
+    const args = { original_title: '历史计划', text: '合成计划', categories: ['plan'], creation_mode: 'contemporaneous',
+      ...(scenario === 'linked' ? { plan_ids: [existingId] } : { plan_due_at: '2026-12-01' }) };
+    const name = deferred ? 'tool_invoke' : 'memory_hold';
+    const input = deferred ? { name: 'memory_hold', arguments: args } : args;
+    const executed = await tools.execute(name, input, {
+      roomId, windowId, turnId, requestId: 'request-' + scenario, toolCallId: callId,
+      activeReviewId: null, purpose: 'chat', seenSequence: 0, seenMessages: [],
+    });
+    assert.ok(executed.ok, JSON.stringify(executed.output));
+    const effect = db.prepare("SELECT operation_id,args_json FROM tool_side_effects WHERE tool_call_id=? AND verified=1 AND state='committed'").get(callId);
+    assert.equal(effect?.args_json, null);
+    const { receipt } = await m.holdStatus(String(effect!.operation_id));
+    assert.equal(receipt?.plan_ids?.length, 1);
+    const pid = receipt!.plan_ids![0]!;
+    storedPlans.set(scenario, pid);
+    const recorded = scenario === 'mismatch' ? { ...args, text: '不匹配的正文' } : input;
+    const messages = [{ role: 'assistant', content: '', tool_calls: [
+      { id: callId, type: 'function', function: { name, arguments: JSON.stringify(recorded) } },
+    ] }];
+    if (scenario === 'corrected') {
+      db.prepare(`INSERT INTO provider_requests(id,window_id,turn_id,purpose,seen_manifest_json,payload_json,created_at)
+                  VALUES(?,?,?,'chat','[]',?,datetime('now'))`)
+        .run('request-' + scenario, windowId, turnId, JSON.stringify({ messages }));
+      const detail = await m.planGet(pid, true);
+      assert.ok(detail.ok);
+      const [link] = detail.result.links as Array<{ link_id: string }>;
+      assert.ok((await m.planMemoryCorrect({ linkId: link!.link_id, correctionAction: 'remove_wrong_binding', operationId: 'historical-unlink' })).ok);
+    } else {
+      trajectory.init(windowId, messages, []);
+    }
+  }
+
+  // Simulate the migration's unknown column on real rows. No test code supplies the M hash.
+  const mariposaDb = path.join(mRoot, 'runtime/formal/mariposa.sqlite3');
+  const mDb = new DatabaseSync(mariposaDb);
+  t.after(() => mDb.close());
+  const reset = mDb.prepare("UPDATE plans SET origin_trigger='unknown' WHERE id=?");
+  const origin = mDb.prepare('SELECT origin_trigger FROM plans WHERE id=?');
+  for (const id of storedPlans.values()) reset.run(id);
+  const opts = { estomagoDb: path.join(root, 'data/chat.sqlite3'), mariposaDb };
+  const dry = auditAndBackfillOriginTriggers(opts);
+  assert.equal(dry.mariposa_plans!.applied, 0);
+  for (const id of storedPlans.values()) assert.equal(origin.get(id)!.origin_trigger, 'unknown');
+  assert.equal(auditAndBackfillOriginTriggers({ ...opts, apply: true }).mariposa_plans!.applied, 3);
+  for (const [scenario, id] of storedPlans) {
+    const expected = ['linked', 'mismatch'].includes(scenario) ? 'unknown' : 'chat';
+    assert.equal(origin.get(id)!.origin_trigger, expected, scenario);
+  }
+  assert.equal(auditAndBackfillOriginTriggers({ ...opts, apply: true }).mariposa_plans!.applied, 0);
 });

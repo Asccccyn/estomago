@@ -1,6 +1,6 @@
 import type { Db } from '../db/connection.ts';
 import type { ToolSchemaMode } from '../config/schema.ts';
-import { describeLiteralHanFields } from '../capabilities/model-arguments.ts';
+import { describeLiteralHanFields, unwrapToolInvocation } from '../capabilities/model-arguments.ts';
 import { definitionId, renderDefinition } from '../capabilities/definition.ts';
 export { definitionId } from '../capabilities/definition.ts';
 import type { ToolGroup } from '../capabilities/registry.ts';
@@ -287,9 +287,8 @@ export function recordToolContext(db: Db, requestId: string, windowId: string, m
   db.prepare('UPDATE provider_requests SET tool_context_json=? WHERE id=?').run(JSON.stringify(proofs),requestId);
 }
 
-export function effectiveToolName(name:string,raw:unknown):string {
-  if(name!=='tool_invoke')return name;
-  try{const a=typeof raw==='string'?JSON.parse(raw):raw;return typeof a?.name==='string'?a.name:name}catch{return name}
+export function effectiveToolName(name: string, raw: unknown): string {
+  return name === 'tool_invoke' ? unwrapToolInvocation(name, raw).name : name;
 }
 
 /** 冷启动目录同步（她 2026-11-25 裁定：不换窗也要能用最新版工具）。

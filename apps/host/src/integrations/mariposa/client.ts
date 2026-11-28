@@ -198,6 +198,20 @@ function parseHoldReceiptShape(r0: Partial<HoldReceipt>): HoldReceipt | null {
   };
 }
 
+/** JSON encoding used for both Mariposa's byte budgets and its atomic_write receipt hashes. */
+export function serverCanonicalJson(v: unknown): string {
+  if (v === null) return 'null';
+  if (typeof v === 'number' || typeof v === 'boolean') return JSON.stringify(v);
+  if (typeof v === 'string') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(serverCanonicalJson).join(', ') + ']';
+  if (typeof v === 'object') {
+    const rec = v as Record<string, unknown>;
+    const keys = Object.keys(rec).sort();
+    return '{' + keys.map((k) => JSON.stringify(k) + ': ' + serverCanonicalJson(rec[k])).join(', ') + '}';
+  }
+  return JSON.stringify(String(v)); // default=str 兜底（estómago 字段均为 JSON 类型）
+}
+
 /** F-J-12（联合审计 2026-10-06）：按 mariposa 服务端规范化口径计字节——
  * 服务端对规范化 payload 做 json.dumps(ensure_ascii=False, sort_keys=True,
  * default=str)（Python 默认分隔符 ', '/': '）后 UTF-8 计数并与 1MiB 门比较。
@@ -207,19 +221,7 @@ function parseHoldReceiptShape(r0: Partial<HoldReceipt>): HoldReceipt | null {
  * tests/unit/joint-audit-b4-contract.test.ts 的跨语言黄金夹具互证。
  */
 export function serverNormalizedBytes(payload: unknown): number {
-  const pyJson = (v: unknown): string => {
-    if (v === null) return 'null';
-    if (typeof v === 'number' || typeof v === 'boolean') return JSON.stringify(v);
-    if (typeof v === 'string') return JSON.stringify(v);
-    if (Array.isArray(v)) return '[' + v.map(pyJson).join(', ') + ']';
-    if (typeof v === 'object') {
-      const rec = v as Record<string, unknown>;
-      const keys = Object.keys(rec).sort();
-      return '{' + keys.map((k) => JSON.stringify(k) + ': ' + pyJson(rec[k])).join(', ') + '}';
-    }
-    return JSON.stringify(String(v)); // default=str 兜底（estómago 字段均为 JSON 类型）
-  };
-  return Buffer.byteLength(pyJson(payload), 'utf8');
+  return Buffer.byteLength(serverCanonicalJson(payload), 'utf8');
 }
 
 export class MariposaClient {

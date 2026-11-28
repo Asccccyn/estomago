@@ -2,6 +2,7 @@
 // 原 HostToolExecutor 方法逐字迁移：三层详情/已见 ref/独立 surface 凭据/分页固定结果集/
 // 否定续查/来源核证（resolveQuoteRefs+receiptOf）/未知写结果恢复（recoverUnknownEffects）。
 // 已见窗口视野来自 ctx.seenMessages（发起请求实际装载清单），不以库高水位替代（D13/04 §C）。
+import { buildMemoryHoldPayload } from './hold-contract.ts';
 import type { Db } from '../../db/connection.ts';
 import type { MariposaClient, MariposaCallResult } from '../../integrations/mariposa/client.ts';
 import type { RotationReviewService } from '../../context/rotation-review.ts';
@@ -337,28 +338,12 @@ export class MemoryToolsService {
 
     const operationId = memoryHoldOperationId(ctx.turnId ?? ctx.requestId, toolCallId);
     const effectId = this.reviews.openEffect({ reviewId: ctx.activeReviewId, turnId: ctx.turnId, windowId: ctx.windowId, kind: 'hold', operationId, toolCallId, seenSequence: ctx.seenSequence });
-    const holdPayload: Record<string, unknown> = { original_title: args.original_title, categories: args.categories, text: args.text };
-    for (const k of ['plan_ids', 'plan_due_at', 'creation_mode', 'memory_date', 'date_confidence']) {
-      if (args[k] !== undefined) holdPayload[k] = args[k];
+    if ((args.mood_tags !== undefined || args.mood_note !== undefined)
+      && (args.creation_mode === undefined || args.creation_mode === 'retrospective')) {
+      this.reviews.settleEffect(effectId, 'failed_resolved', false, null);
+      return { ok: false, output: { error_code: 'HOLD_MOOD_WINDOW_REQUIRED', operation_id: operationId, message: '带当时心情必须显式 creation_mode="contemporaneous"（当下聊到随手记）；补记过去的事（retrospective）不能带当时心情' } };
     }
-    // 心情（2026-10-05 词表终版接入）：任一给了才组 mood——都不给=不带
-    // mood（mariposa 侧空心情合法）；tags 只收大类，note 自由文字。
-    // D15（审计 3655d60）：没给 note 时**省略 text 字段**（mood.text 只允许 string，发 null 会被服务端拒）
-    if (args.mood_tags !== undefined || args.mood_note !== undefined) {
-      // 审计 1005B：mariposa 已收紧——带心情必须显式 creation_mode="contemporaneous"
-      //（缺省不再默认同期，防补记心情绕过 V2-REC-04 窗口裁定）。宿主前置拦截
-      // 省一次远端调用，错误码与服务端一致，模型可自纠后重试。
-      // F-J-38（联合审计 2026-10-06）：retrospective+mood 组合也在宿主预拒（与文案一致）——
-      // 此前只拦缺省，补记+心情放过本地门靠服务端兜底（多一次远端）
-      if (args.creation_mode === undefined || args.creation_mode === 'retrospective') {
-        this.reviews.settleEffect(effectId, 'failed_resolved', false, null);
-        return { ok: false, output: { error_code: 'HOLD_MOOD_WINDOW_REQUIRED', operation_id: operationId, message: '带当时心情必须显式 creation_mode="contemporaneous"（当下聊到随手记）；补记过去的事（retrospective）不能带当时心情' } };
-      }
-      holdPayload.mood = {
-        tags: Array.isArray(args.mood_tags) ? args.mood_tags : [],
-        ...(typeof args.mood_note === 'string' ? { text: args.mood_note } : {}),
-      };
-    }
+    const holdPayload = buildMemoryHoldPayload(args);
     // WP-04（JFA-C05）：同窗存在结果未知的 hold 时，先逐个核查服务端状态
     //（复用 recoverUnknownEffects 的对账路径）——盲重发会造重复记忆
     //（核查后仍未知=阻断本工具调用，如实提示等待）

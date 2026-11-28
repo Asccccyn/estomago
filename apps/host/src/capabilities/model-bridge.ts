@@ -16,7 +16,7 @@ import type { HostToolSpec, SeenRef, ToolExecContext, ToolExecResult } from './c
 import type { CapabilityRegistry } from './registry.ts';
 import { executeRegisteredCapability } from './executor.ts';
 import { validateArgsAgainstSchema } from './validation.ts';
-import { decodeModelArguments, escapedHanArgumentField } from './model-arguments.ts';
+import { decodeModelArguments, escapedHanArgumentField, unwrapToolInvocation } from './model-arguments.ts';
 export { DISCOVERY_META, isDiscoveryFree } from './model-bridge-meta.ts';
 import { DISCOVERY_META, isDiscoveryFree, toolPresentation } from './model-bridge-meta.ts';
 
@@ -220,7 +220,8 @@ export class ModelToolBridge {
     if (typeof args.definition_id === 'string' && args.definition_id !== definitionId(spec) && args.definition_id !== definitionId(frozen)) {
       return deny('TOOL_DEFINITION_STALE');
     }
-    const input = decodeModelArguments(spec.function.name, args.arguments);
+    const invocation = unwrapToolInvocation(name, args);
+    const input = decodeModelArguments(spec.function.name, invocation.arguments);
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return { ok: false, output: { error_code: 'TOOL_ARG_TYPE', field: 'arguments', retryable: true,
         detail: '未执行工具。请按工具定义重新提交 arguments 参数对象。' } };

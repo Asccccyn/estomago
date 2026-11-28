@@ -58,6 +58,21 @@ export function describeLiteralHanFields(spec: HostToolSpec): HostToolSpec {
     parameters: { ...spec.function.parameters, properties: projected } } } : spec;
 }
 
+/** Recover the domain name and argument envelope from either supported tool protocol.
+ * Authorization and validation still belong to the execution path. */
+export function unwrapToolInvocation(name: string, raw: unknown): { name: string; arguments: unknown } {
+  if (name === 'tool_invoke') {
+    let envelope = raw;
+    if (typeof raw === 'string') {
+      try { envelope = JSON.parse(raw); } catch { envelope = null; }
+    }
+    if (envelope && typeof envelope === 'object' && 'name' in envelope && typeof envelope.name === 'string') {
+      return { name: envelope.name, arguments: 'arguments' in envelope ? envelope.arguments : undefined };
+    }
+  }
+  return { name, arguments: raw };
+}
+
 type SourceReviver = (this: object, key: string, value: unknown, context?: { source?: string }) => unknown;
 
 export function decodeModelArguments(name: string, input: unknown, reviver?: SourceReviver): unknown {

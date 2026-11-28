@@ -6,20 +6,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
-import { openDatabase } from '../../apps/host/src/db/connection.ts';
-import { migrate } from '../../apps/host/src/db/migrations.ts';
-import { sha256Hex } from '../../apps/host/src/util/id.ts';
-import { RotationReviewService } from '../../apps/host/src/context/rotation-review.ts';
-import { HoldCheckpointService } from '../../apps/host/src/memory/hold-checkpoint.ts';
-import { WindowTrajectoryService } from '../../apps/host/src/runtime/window-trajectory.ts';
-import { MemoryToolsService } from '../../apps/host/src/modules/memory/service.ts';
-import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client.ts';
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
-import {
-  auditAndBackfillOriginTriggers,
-  computeHoldDomainPayloadHash,
-  holdPayloadFromToolArgs,
-} from '../../scripts/backfill-origin-trigger.ts';
+import { auditAndBackfillOriginTriggers } from '../../scripts/backfill-origin-trigger.ts';
 
 /** 极简 DOM 桩，用于直接运行仓内原始 apps/web/src/home/calendar.js 验证前端交互与合并逻辑。 */
 class MiniElement {
@@ -604,9 +592,9 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
       INSERT INTO provider_requests VALUES ('pr3', 'turn_auto_1', 'proactive_turn', 'run_auto_1');
 
       -- 1) 唯一 chat 自动新建计划证据（args_json 含 plan 分类且无 plan_ids + created_at 同事务一致）
-      INSERT INTO tool_side_effects VALUES ('e1', 'turn_chat_1', 'hold', 'committed', 1, 'mem_chat', 'op_chat_1', '{"categories":["plan"],"original_title":"新计划"}');
+      INSERT INTO tool_side_effects VALUES ('e1', 'turn_chat_1', 'hold', 'committed', 1, 'mem_chat', 'op_chat_1', '{"text":"合成正文","categories":["plan"],"original_title":"新计划","creation_mode":"retrospective"}');
       -- 2) 反例2：chat hold 仅关联已有 plan_existing（args_json 传了 plan_ids），绝不能把 plan_existing 归为 chat
-      INSERT INTO tool_side_effects VALUES ('e1b', 'turn_chat_1', 'hold', 'committed', 1, 'mem_link_old_plan', 'op_chat_link', '{"categories":["plan"],"plan_ids":["plan_existing"]}');
+      INSERT INTO tool_side_effects VALUES ('e1b', 'turn_chat_1', 'hold', 'committed', 1, 'mem_link_old_plan', 'op_chat_link', '{"text":"合成正文","categories":["plan"],"original_title":"关联计划","creation_mode":"retrospective","plan_ids":["plan_existing"]}');
       -- 唯一 heartbeat 证据
       INSERT INTO tool_side_effects VALUES ('e2', 'turn_hb_1', 'hold', 'committed', 1, 'mem_hb', 'op_hb_1', '{"categories":["daily"]}');
       -- 冲突证据（chat + heartbeat 指向同一 mem_conflict）
@@ -629,7 +617,10 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
       CREATE TABLE memory_versions(memory_id TEXT, version_no INTEGER, authored_by TEXT);
       CREATE TABLE plans(id TEXT PRIMARY KEY, current_version_no INTEGER, created_at TEXT, origin_trigger TEXT);
       CREATE TABLE plan_versions(plan_id TEXT, version_no INTEGER, created_by TEXT);
-      CREATE TABLE idempotency_records(capability TEXT, idempotency_key TEXT, status TEXT, result_ref TEXT);
+      CREATE TABLE idempotency_records(principal_id TEXT, capability TEXT, idempotency_key TEXT, payload_hash TEXT, status TEXT, result_ref TEXT);
+      CREATE TABLE plan_memory_links(memory_id TEXT, plan_id TEXT);
+      CREATE TABLE relation_corrections(domain TEXT, endpoint_a TEXT, endpoint_b TEXT);
+      INSERT INTO plan_memory_links VALUES ('mem_chat','plan_chat_auto'), ('mem_link_old_plan','plan_existing');
 
       INSERT INTO memories VALUES
         ('mem_chat', 1, '2026-11-20T10:00:00Z', 'unknown'),
@@ -661,9 +652,10 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
         ('plan_edited_by_qs', 2, 'qiaosheng'),
         ('plan_direct', 1, 'qiaosheng'),
         ('plan_no_ev', 1, 'jiaming');
+      -- Stored hashes computed with M's Python hold_domain_payload and atomic_write serialization.
       INSERT INTO idempotency_records VALUES
-        ('memory.hold', 'op:op_chat_1', 'completed', '{"memory_id":"mem_chat","plan_ids":["plan_chat_auto"]}'),
-        ('memory.hold', 'op:op_chat_link', 'completed', '{"memory_id":"mem_link_old_plan","plan_ids":["plan_existing"]}');
+        ('jiaming', 'memory.hold', 'op:op_chat_1', 'bd04e50ad763fb81d59ae882912f155a7880b40bf30345089d000660bd50fbb3', 'completed', '{"memory_id":"mem_chat","plan_ids":["plan_chat_auto"]}'),
+        ('jiaming', 'memory.hold', 'op:op_chat_link', 'c0e1a1a707bafd694569201911b1b560f915e20643e924b292afcd3bd480e031', 'completed', '{"memory_id":"mem_link_old_plan","plan_ids":["plan_existing"]}');
     `);
     mDb.close();
 
@@ -677,7 +669,12 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
         ('star_qs', 'qiaosheng', '2026-11-21T10:00:00', 'qiaosheng', 'unknown', NULL),
         ('star_no_ev', 'jiaming', NULL, NULL, 'unknown', NULL);
       -- stars.respond 绝不能被误判成 star_no_ev 的写入来源
+      INSERT INTO stars VALUES
+        ('session_ok','qiaosheng','now','jiaming','direct',NULL),
+        ('session_other_turn','qiaosheng','now','jiaming','direct',NULL);
       INSERT INTO idempotency_keys VALUES
+        ('jiaming','ws:turn_chat_1:pr1:ro','sessions.take_next','{"id":"session_ok"}','now'),
+        ('jiaming','ws:turn_auto_1:pr1:ro','sessions.take_next','{"id":"session_other_turn"}','now'),
         ('jiaming', 'op_star_reply', 'stars.respond', '{"id":"star_no_ev"}', '2026-11-20T12:00:00');
     `);
     sDb.close();
@@ -692,14 +689,14 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
     assert.equal(dry.mariposa_plans!.no_evidence, 3);          // plan_existing, plan_edited_by_qs, plan_no_ev
     assert.equal(dry.superposition_stars_written!.uniquely_provable, 3); // star_hb, star_auto, star_qs (NOT star_no_ev!)
     assert.equal(dry.superposition_stars_written!.no_evidence, 1);
-    assert.equal(dry.superposition_stars_opened!.uniquely_provable, 2);  // star_hb (via star_accept!), star_qs (direct)
+    assert.equal(dry.superposition_stars_opened!.uniquely_provable, 3);  // star_accept, session take, qiaosheng direct
 
     // 2. --apply 精确回填
     const applied = auditAndBackfillOriginTriggers({ estomagoDb: ePath, mariposaDb: mPath, superpositionDb: sPath, apply: true });
     assert.equal(applied.mariposa_memories!.applied, 4);
     assert.equal(applied.mariposa_plans!.applied, 2);
     assert.equal(applied.superposition_stars_written!.applied, 3);
-    assert.equal(applied.superposition_stars_opened!.applied, 2);
+    assert.equal(applied.superposition_stars_opened!.applied, 3);
 
     const mCheck = new DatabaseSync(mPath, { readOnly: true });
     const memMap = Object.fromEntries(
@@ -736,6 +733,8 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
     );
     sCheck.close();
     assert.deepEqual(sMap, {
+      session_ok: { written: 'direct', opened: 'chat' },
+      session_other_turn: { written: 'direct', opened: null },
       star_hb: { written: 'heartbeat', opened: 'chat' },
       star_auto: { written: 'autonomous', opened: null },
       star_qs: { written: 'direct', opened: 'direct' },
@@ -747,224 +746,6 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
     assert.equal(again.mariposa_memories!.applied, 0);
     assert.equal(again.mariposa_plans!.applied, 0);
     assert.equal(again.superposition_stars_written!.applied, 0);
-    assert.equal(again.superposition_stars_opened!.applied, 0);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('三轮 P0 & P1-2：真实 MemoryToolsService.memoryHold（args_json=NULL）经 window_trajectories + M payload_hash 回填自动建 Plan；真实 S sessions.take_next 经 ws:<turn>:<prq>:ro 回填拆星来源', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'est-r3-real-bf-'));
-  try {
-    const eDataDir = path.join(dir, 'est-data');
-    const mPath = path.join(dir, 'mariposa.sqlite3');
-    const sPath = path.join(dir, 'superposition.sqlite3');
-
-    const eDb = openDatabase(eDataDir);
-    migrate(eDb, sha256Hex);
-    const nowIso = '2026-11-26T10:00:00.000Z';
-    eDb.prepare('INSERT INTO conversations(id, title, created_at) VALUES (?,NULL,?)').run('primary', nowIso);
-    eDb.prepare("INSERT INTO windows(id, conversation_id, status, created_at, updated_at) VALUES ('win_r3','primary','ACTIVE',?,?)")
-      .run(nowIso, nowIso);
-    eDb.prepare("INSERT INTO turns(id, conversation_id, trigger, state, created_at) VALUES ('turn_r3_chat','primary','user_message','completed',?)")
-      .run(nowIso);
-    eDb.prepare("INSERT INTO turns(id, conversation_id, trigger, state, created_at) VALUES ('turn_r3_other','primary','proactive_turn','completed',?)")
-      .run(nowIso);
-    eDb.prepare("INSERT INTO attempts(id, turn_id, attempt_no, state) VALUES ('att_r3','turn_r3_chat',1,'completed')").run();
-    eDb.prepare("INSERT INTO provider_requests(id, window_id, attempt_id, turn_id, purpose, seen_manifest_json, created_at) VALUES ('prq_r3_chat','win_r3','att_r3','turn_r3_chat','chat','[]',?)")
-      .run(nowIso);
-
-    const reviews = new RotationReviewService(eDb);
-    const checkpoint = new HoldCheckpointService(eDb);
-    const trajectory = new WindowTrajectoryService(eDb);
-
-    // 真实 MemoryToolsService.memoryHold 写入路径（验证 args_json 保持 NULL），同时把实际发送载荷落进 M idempotency_records
-    const capturedHolds: Array<{ opId: string; payload: Record<string, unknown>; memId: string; planIds: string[]; ts: string }> = [];
-    let holdSeq = 0;
-    const mariposa = new MariposaClient({
-      transport: async (cap, payload) => {
-        assert.equal(cap, 'memory.hold');
-        holdSeq += 1;
-        const opId = String(payload.operation_id);
-        const memId = `mem_r3_${holdSeq}`;
-        const hasExistingPlan = Array.isArray(payload.plan_ids) && payload.plan_ids.length > 0;
-        const planIds = hasExistingPlan
-          ? (payload.plan_ids as string[])
-          : [`plan_r3_auto_${holdSeq}`];
-        const ts = `2026-11-26T10:0${holdSeq}:00+00:00`;
-        const { operation_id: _op, ...holdPayload } = payload;
-        void _op;
-        capturedHolds.push({ opId, payload: holdPayload, memId, planIds, ts });
-        return {
-          ok: true,
-          status: 200,
-          result: {
-            operation_id: opId,
-            memory_id: memId,
-            version: 1,
-            plan_ids: planIds,
-            binding_ids: [],
-            committed_at: ts,
-            commit_observed_at: ts,
-          },
-        };
-      },
-    });
-
-    const memTools = new MemoryToolsService({ db: eDb, mariposa, reviews, checkpoint });
-    const baseCtx = {
-      roomId: 'primary',
-      windowId: 'win_r3',
-      turnId: 'turn_r3_chat',
-      attemptId: 'att_r3',
-      requestId: 'prq_r3_chat',
-      activeReviewId: null,
-      seenSequence: 1,
-      seenMessages: [],
-      purpose: 'chat' as const,
-      signal: new AbortController().signal,
-    };
-
-    const autoArgs = {
-      original_title: '周末买花',
-      categories: ['plan'],
-      text: '周六下午一起去花市买向日葵。',
-      creation_mode: 'contemporaneous',
-      memory_date: '2026-11-26',
-    };
-    const linkArgs = {
-      original_title: '继续准备旅行',
-      categories: ['plan'],
-      plan_ids: ['plan_r3_existing'],
-      text: '酒店已经订好了。',
-      creation_mode: 'contemporaneous',
-      memory_date: '2026-11-26',
-    };
-    const tamperedArgs = {
-      original_title: '指纹不匹配的计划',
-      categories: ['plan'],
-      text: '假装同事务自动新建，但 M 指纹其实是关联已有计划。',
-      creation_mode: 'contemporaneous',
-      memory_date: '2026-11-26',
-    };
-
-    const r1 = await memTools.memoryHold(autoArgs, { ...baseCtx, toolCallId: 'call_r3_auto' });
-    assert.equal(r1.ok, true);
-    const r2 = await memTools.memoryHold(linkArgs, { ...baseCtx, toolCallId: 'call_r3_link' });
-    assert.equal(r2.ok, true);
-    const r3 = await memTools.memoryHold(tamperedArgs, { ...baseCtx, toolCallId: 'call_r3_tampered' });
-    assert.equal(r3.ok, true);
-
-    // 确认真实旧生产者确实把 tool_side_effects.args_json 落为 NULL
-    const effRows = eDb.prepare("SELECT tool_call_id, args_json FROM tool_side_effects WHERE kind='hold'").all() as Array<{ tool_call_id: string; args_json: string | null }>;
-    assert.equal(effRows.length, 3);
-    assert.ok(effRows.every((r) => r.args_json === null), '真实 MemoryToolsService.memoryHold 写入的 args_json 应为 NULL');
-
-    // 按 supervisor 真实格式把工具调用持久化进 window_trajectories
-    trajectory.init('win_r3', [
-      { role: 'user', content: '周末我们去买花吧' } as never,
-      {
-        role: 'assistant',
-        content: null,
-        tool_calls: [
-          { id: 'call_r3_auto', type: 'function', function: { name: 'memory_hold', arguments: JSON.stringify(autoArgs) } },
-          { id: 'call_r3_link', type: 'function', function: { name: 'memory_hold', arguments: JSON.stringify(linkArgs) } },
-          { id: 'call_r3_tampered', type: 'function', function: { name: 'memory_hold', arguments: JSON.stringify(tamperedArgs) } },
-        ],
-      } as never,
-    ], []);
-    const eDbPath = path.join(eDataDir, 'chat.sqlite3');
-    eDb.close();
-
-    // 构造 M 隔离库（含真实 payload_hash + plan_memory_links）
-    const mDb = new DatabaseSync(mPath);
-    mDb.exec(`
-      CREATE TABLE memories(memory_id TEXT PRIMARY KEY, current_version_no INTEGER, created_at TEXT, origin_trigger TEXT);
-      CREATE TABLE memory_versions(memory_id TEXT, version_no INTEGER, authored_by TEXT);
-      CREATE TABLE plans(id TEXT PRIMARY KEY, current_version_no INTEGER, created_at TEXT, origin_trigger TEXT);
-      CREATE TABLE plan_versions(plan_id TEXT, version_no INTEGER, created_by TEXT);
-      CREATE TABLE plan_memory_links(link_id TEXT PRIMARY KEY, plan_id TEXT, memory_id TEXT);
-      CREATE TABLE idempotency_records(principal_id TEXT, capability TEXT, idempotency_key TEXT, payload_hash TEXT, status TEXT, result_ref TEXT, created_at TEXT);
-    `);
-    // 已有旧计划 plan_r3_existing（早于 hold 创建）
-    mDb.prepare("INSERT INTO plans VALUES ('plan_r3_existing', 1, '2026-11-10T00:00:00+00:00', 'unknown')").run();
-    mDb.prepare("INSERT INTO plan_versions VALUES ('plan_r3_existing', 1, 'jiaming')").run();
-
-    for (const [idx, h] of capturedHolds.entries()) {
-      mDb.prepare("INSERT INTO memories VALUES (?, 1, ?, 'unknown')").run(h.memId, h.ts);
-      mDb.prepare("INSERT INTO memory_versions VALUES (?, 1, 'jiaming')").run(h.memId);
-      if (idx === 0 || idx === 2) {
-        const pid = h.planIds[0]!;
-        mDb.prepare("INSERT INTO plans VALUES (?, 1, ?, 'unknown')").run(pid, h.ts);
-        mDb.prepare("INSERT INTO plan_versions VALUES (?, 1, 'jiaming')").run(pid);
-      }
-      for (const pid of h.planIds) {
-        mDb.prepare('INSERT INTO plan_memory_links VALUES (?, ?, ?)').run(`pml_${idx}_${pid}`, pid, h.memId);
-      }
-      // 第 3 条故意调换语义（M 保存的指纹实际带 plan_ids），验证指纹交叉核对拒绝误判
-      const payloadForHash = idx === 2
-        ? { ...h.payload, plan_ids: h.planIds }
-        : h.payload;
-      const hash = computeHoldDomainPayloadHash(holdPayloadFromToolArgs(payloadForHash));
-      const resultRef = JSON.stringify({ operation_id: h.opId, memory_id: h.memId, version: 1, plan_ids: h.planIds });
-      mDb.prepare("INSERT INTO idempotency_records VALUES ('jiaming', 'memory.hold', ?, ?, 'completed', ?, ?)")
-        .run(`op:${h.opId}`, hash, resultRef, h.ts);
-    }
-    mDb.close();
-
-    // 构造 S 隔离库：真实 sessions.take_next 端点 + E 真实 ws:<turn_id>:<request_id>:ro 键
-    const sDb = new DatabaseSync(sPath);
-    sDb.exec(`
-      CREATE TABLE stars(id TEXT PRIMARY KEY, author_id TEXT, opened_at TEXT, opened_by TEXT, written_origin_trigger TEXT, opened_origin_trigger TEXT);
-      CREATE TABLE idempotency_keys(actor_id TEXT, operation_id TEXT, endpoint TEXT, result_json TEXT, created_at TEXT);
-      INSERT INTO stars VALUES
-        ('star_session_ok', 'qiaosheng', '2026-11-26T10:05:00', 'jiaming', 'direct', 'unknown'),
-        ('star_session_bad_turn', 'qiaosheng', '2026-11-26T10:06:00', 'jiaming', 'direct', 'unknown');
-      INSERT INTO idempotency_keys VALUES
-        ('jiaming', 'ws:turn_r3_chat:prq_r3_chat:ro', 'sessions.take_next', '{"id":"star_session_ok","state":"SHARED"}', '2026-11-26T10:05:00'),
-        ('jiaming', 'ws:turn_r3_other:prq_r3_chat:ro', 'sessions.take_next', '{"id":"star_session_bad_turn","state":"SHARED"}', '2026-11-26T10:06:00');
-    `);
-    sDb.close();
-
-    const dry = auditAndBackfillOriginTriggers({ estomagoDb: eDbPath, mariposaDb: mPath, superpositionDb: sPath, apply: false });
-    assert.equal(dry.mariposa_memories!.uniquely_provable, 3);
-    assert.equal(dry.mariposa_plans!.uniquely_provable, 1, '只有真实自动新建且指纹匹配的 plan_r3_auto_1 唯一可证');
-    assert.equal(dry.mariposa_plans!.no_evidence, 2, '已有计划与指纹不匹配的计划均保留 unknown');
-    assert.equal(dry.superposition_stars_opened!.uniquely_provable, 1, '真实 sessions.take_next 且 turn/request 一致唯一可证');
-    assert.equal(dry.superposition_stars_opened!.no_evidence, 1, 'turn 与 provider_requests 不一致绝不猜测');
-
-    const applied = auditAndBackfillOriginTriggers({ estomagoDb: eDbPath, mariposaDb: mPath, superpositionDb: sPath, apply: true });
-    assert.equal(applied.mariposa_memories!.applied, 3);
-    assert.equal(applied.mariposa_plans!.applied, 1);
-    assert.equal(applied.superposition_stars_opened!.applied, 1);
-
-    const mCheck = new DatabaseSync(mPath, { readOnly: true });
-    const pMap = Object.fromEntries(
-      (mCheck.prepare('SELECT id, origin_trigger FROM plans').all() as Array<{ id: string; origin_trigger: string }>)
-        .map((r) => [r.id, r.origin_trigger]),
-    );
-    mCheck.close();
-    assert.deepEqual(pMap, {
-      plan_r3_auto_1: 'chat',
-      plan_r3_existing: 'unknown',
-      plan_r3_auto_3: 'unknown',
-    });
-
-    const sCheck = new DatabaseSync(sPath, { readOnly: true });
-    const oMap = Object.fromEntries(
-      (sCheck.prepare('SELECT id, opened_origin_trigger FROM stars').all() as Array<{ id: string; opened_origin_trigger: string | null }>)
-        .map((r) => [r.id, r.opened_origin_trigger]),
-    );
-    sCheck.close();
-    assert.deepEqual(oMap, {
-      star_session_ok: 'chat',
-      star_session_bad_turn: 'unknown',
-    });
-
-    // 二次 --apply 幂等
-    const again = auditAndBackfillOriginTriggers({ estomagoDb: eDbPath, mariposaDb: mPath, superpositionDb: sPath, apply: true });
-    assert.equal(again.mariposa_memories!.applied, 0);
-    assert.equal(again.mariposa_plans!.applied, 0);
     assert.equal(again.superposition_stars_opened!.applied, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
