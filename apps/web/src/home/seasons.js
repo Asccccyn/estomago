@@ -3,7 +3,6 @@
   const viewport = document.getElementById('seasons');
   const world = document.getElementById('season-world');
   const panorama = document.getElementById('panorama');
-  const tiles = panorama.querySelectorAll('image');
   const sceneLayer = document.getElementById('season-scenes');
   const travelLayer = document.getElementById('travelers');
   const veil = document.getElementById('season-veil');
@@ -13,7 +12,8 @@
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const pageParams = new URLSearchParams(location.search);
   if (pageParams.get('preview') === 'phone') viewport.classList.add('editor-phone');
-  const adjusting = pageParams.get('adjust') === '1';
+  const editCats = pageParams.get('adjust') === 'cats';
+  const adjusting = editCats || pageParams.get('adjust') === '1';
   const isDesktop = () => desktopQuery.matches && !viewport.classList.contains('editor-phone');
   const seasonNames = ['spring', 'summer', 'autumn', 'winter'];
   const seasonLabels = ['春天', '夏天', '秋天', '冬天'];
@@ -36,11 +36,11 @@
     raccoon: [.735, .738, .751, .754, .738, .746],
   };
   const POSE_SHEETS = {
-    prone: { image: '/home/assets/seasons/v2/characters.svg', columns: 4, column: 0 },
-    sit: { image: '/home/assets/seasons/v2/characters.svg', columns: 4, column: 1 },
-    awake: { image: '/home/assets/seasons/v2/season-poses.svg', columns: 2, column: 0 },
-    peek: { image: '/home/assets/seasons/v2/autumn-peek.svg', columns: 1, column: 0 },
-    walk: { image: '/home/assets/seasons/v2/walk-cycle.svg', columns: 6 },
+    prone: { image: '/home/assets/seasons/v1/characters.webp', columns: 4, column: 0 },
+    sit: { image: '/home/assets/seasons/v1/characters.webp', columns: 4, column: 1 },
+    awake: { image: '/home/assets/seasons/v1/season-poses.webp', columns: 2, column: 0 },
+    peek: { image: '/home/assets/seasons/v1/autumn-peek.webp', columns: 1, column: 0 },
+    walk: { image: '/home/assets/seasons/v1/walk-cycle.webp', columns: 6 },
   };
   const AUTUMN_PATH = [
     { x: .08, y: .465, offset: .30, scale: .27 },
@@ -115,6 +115,7 @@
   function addCatGroup(season) {
     const group = document.createElement('div');
     group.className = 'cat-nav-season';
+    group.dataset.season = seasonNames[season];
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', seasonLabels[season]);
     for (const [name, action, label] of catEntries[season]) {
@@ -125,8 +126,8 @@
       const picture = document.createElement('picture');
       const still = document.createElement('source');
       still.media = '(prefers-reduced-motion: reduce)';
-      const asset = '/home/assets/cat-nav/v2/' + name;
-      still.srcset = asset + '-still.svg';
+      const asset = '/home/assets/cat-nav/v1/' + name;
+      still.srcset = asset + '.webp';
       const image = document.createElement('img');
       image.width = 200;
       image.height = 158;
@@ -210,13 +211,9 @@
       const hidden = !isDesktop() && i !== current;
       scenes[i].inert = busy || hidden;
       scenes[i].hidden = hidden && !adjusting && i !== destination;
-      // Load a painted panel once, when the camera can show it or is travelling into it.
-      if ((!hidden || i === destination) && !tiles[i].hasAttribute('href')) {
-        tiles[i].setAttribute('href', tiles[i].dataset.src);
-      }
       catNav.children[i].hidden = !isDesktop() && i !== (destination ?? current);
     }
-    catNav.inert = adjusting;
+    catNav.inert = adjusting && !editCats;
     viewport.dataset.season = seasonNames[current];
     viewport.dataset.busy = String(busy);
   }
@@ -275,6 +272,7 @@
     drawAtmosphere(elapsed);
   }
   new ResizeObserver(layout).observe(viewport);
+  panorama.addEventListener('load', layout);
 
   function animate(node, frames, options) {
     const animation = node.animate(frames, { fill: 'both', ...options });
@@ -325,7 +323,7 @@
       const shift = FOOT_ANCHOR - (.75 + (ROLLING_FEET[kind][frame] - .75) * .93);
       return {
         offset: index / 6,
-        backgroundImage: "url('/home/assets/seasons/v2/rolling.svg')",
+        backgroundImage: "url('/home/assets/seasons/v1/rolling.webp')",
         backgroundSize: '600% 200%',
         backgroundPosition: `${frame * 20}% ${kind === 'raccoon' ? '100%' : '0%'}`,
         transform: `translateY(${shift * 100}%) scale(.93)`,
@@ -371,10 +369,7 @@
       Object.assign(outside.style, { width: `${width}px`, height: `${height}px`, transform: cameraTransform(0) });
       const painting = panorama.cloneNode();
       painting.removeAttribute('id');
-      painting.setAttribute('class', 'window-panorama');
-      const paintedPanels = document.createElementNS(panorama.namespaceURI, 'use');
-      paintedPanels.setAttribute('href', '#panorama-tiles');
-      painting.append(paintedPanels);
+      painting.className = 'window-panorama';
       const springScenes = sceneLayer.cloneNode(true);
       springScenes.removeAttribute('id');
       springScenes.className = 'window-scene-layer';
@@ -569,6 +564,7 @@
   if (adjusting) {
     viewport.dataset.adjusting = 'true';
     window.estomagoPositionEditor = {
+      cats: editCats,
       read: () => resting.map(({ x, groundY, groundOffsets, xOffsets, bodySizes, rotations, frontAnimal }) => ({
         x, groundY, groundOffsets: [...groundOffsets], xOffsets: [...xOffsets], bodySizes: [...bodySizes],
         rotations: [...rotations], frontAnimal,

@@ -21,17 +21,15 @@ html[data-position-editor="true"] #home-heartbeat { display: none; }
 
 #cat-nav {
   --cat-size: clamp(64px, 6.6vw, 90px);
-  position: fixed;
-  inset-inline: 0;
-  bottom: 0;
+  position: absolute;
+  inset: 0;
   z-index: 7;
   display: flex;
-  align-items: end;
+  align-items: stretch;
   pointer-events: none;
-  min-height: calc(var(--cat-size) * .79 + 6px + max(4px, env(safe-area-inset-bottom)));
-  padding: 5px max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+  padding: max(5px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
 }
-.cat-nav-season { flex: 1 1 0; min-width: 132px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
+.cat-nav-season { position: relative; container-type: inline-size; flex: 1 1 0; min-width: 132px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
 .cat-nav-season[hidden], html[data-position-editor="true"] #cat-nav { display: none; }
 .cat-nav-button {
   display: grid;
@@ -47,6 +45,18 @@ html[data-position-editor="true"] #home-heartbeat { display: none; }
   cursor: pointer;
   touch-action: manipulation;
 }
+.cat-nav-button:not([data-placed]):nth-child(1) { grid-column: 1; }
+.cat-nav-button:not([data-placed]):nth-child(2) { grid-column: 2; }
+.cat-nav-button:not([data-placed]):nth-child(3) { grid-column: 3; }
+.cat-nav-button[data-placed] {
+  --placed-size: calc(min(var(--cat-size), 33.33333cqw) * var(--cat-scale));
+  position: absolute;
+  align-self: start;
+  justify-self: start;
+  width: clamp(44px, var(--placed-size), 100%);
+}
+.cat-nav-button[data-placed] picture { width: min(100%, var(--placed-size)); }
+#seasons.editor-phone #cat-nav { --cat-size: clamp(72px, 13dvh, 94px); }
 .cat-nav-button picture { display: block; width: 100%; }
 .cat-nav-button img { display: block; width: 100%; height: auto; }
 .cat-nav-button:focus-visible { outline: 2px solid #55493d; outline-offset: -2px; }

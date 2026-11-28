@@ -1,7 +1,165 @@
+// Cat positions use fractions of the available space in their season, so the
+// same saved layout fits both the panoramic home and a single phone scene.
+(() => {
+  'use strict';
+  const nav = document.getElementById('cat-nav');
+  const groups = [...nav.children];
+  const cats = [...nav.querySelectorAll('.cat-nav-button')];
+  const key = 'estomago-cat-layout-v1';
+  const positions = {};
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  function paint(cat) {
+    const saved = positions[cat.dataset.target];
+    cat.toggleAttribute('data-placed', Boolean(saved));
+    if (saved) {
+      cat.style.left = `${saved.x * 100}%`;
+      cat.style.top = `${saved.y * 100}%`;
+      cat.style.translate = `${-saved.x * 100}% ${-saved.y * 100}%`;
+      cat.style.setProperty('--cat-scale', String(saved.scale));
+    } else {
+      for (const prop of ['left', 'top', 'translate', '--cat-scale']) cat.style.removeProperty(prop);
+    }
+  }
+  try {
+    const stored = JSON.parse(localStorage.getItem(key)) ?? {};
+    for (const cat of cats) {
+      const p = stored[cat.dataset.target];
+      if (p && [p.x, p.y, p.scale].every(Number.isFinite) &&
+          p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1 && p.scale >= .5 && p.scale <= 2) {
+        positions[cat.dataset.target] = p;
+        paint(cat);
+      }
+    }
+  } catch { /* Use the default row if this browser has no readable layout. */ }
+  const api = window.estomagoPositionEditor;
+  if (!api?.cats) return;
+  document.documentElement.dataset.positionEditor = 'cats';
+  const panel = document.createElement('aside');
+  panel.id = 'position-editor';
+  panel.setAttribute('aria-label', '导航猫摆放');
+  panel.innerHTML = `
+    <header><strong>摆放猫猫</strong><button type="button" id="position-fold" aria-expanded="true">收起</button></header>
+    <div id="position-controls">
+      <div class="position-row cat-choices">
+        <select id="cat-pick" aria-label="选择猫猫"></select>
+        <select id="cat-view" aria-label="预览画面"><option value="phone">手机</option><option value="desktop">全景</option></select>
+      </div>
+      <label class="position-size">大小 <input id="cat-size" type="range" min="50" max="200" step="1"><output id="cat-percent"></output></label>
+      <div class="position-row"><button type="button" id="cat-reset">这只复位</button><button type="button" id="position-save">保存摆放</button><a id="cat-preview">看主页</a></div>
+      <p id="cat-status" role="status">直接拖动猫猫，用滑杆调整大小。</p>
+      <details><summary>导出摆放数据</summary><textarea id="cat-data" readonly aria-label="猫猫摆放数据"></textarea><button type="button" id="cat-copy">复制数据</button></details>
+    </div>`;
+  document.body.append(panel);
+  const pick = panel.querySelector('#cat-pick');
+  const view = panel.querySelector('#cat-view');
+  const slider = panel.querySelector('#cat-size');
+  const status = panel.querySelector('#cat-status');
+  const data = panel.querySelector('#cat-data');
+  for (const group of groups) {
+    const optgroup = document.createElement('optgroup');
+    optgroup.label = group.getAttribute('aria-label');
+    for (const cat of group.children) {
+      const name = cat.dataset.target;
+      optgroup.append(new Option(name === 'calendar' ? 'Calendar' : name, name));
+    }
+    pick.append(optgroup);
+  }
+  let selected;
+  let drag = null;
+  function select(cat) {
+    if (selected) selected.removeAttribute('data-selected');
+    selected = cat;
+    selected.setAttribute('data-selected', '');
+    const index = groups.indexOf(cat.parentElement);
+    api.select(index);
+    pick.value = cat.dataset.target;
+    slider.value = Math.round(100 * (positions[pick.value]?.scale ?? 1));
+    panel.querySelector('#cat-percent').value = slider.value + '%';
+    const url = new URL(location.href);
+    url.searchParams.delete('adjust');
+    url.searchParams.set('season', document.getElementById('seasons').dataset.season);
+    if (view.value === 'phone') url.searchParams.set('preview', 'phone');
+    else url.searchParams.delete('preview');
+    panel.querySelector('#cat-preview').href = url.href;
+  }
+  function place(cat, left, top, scale) {
+    const box = cat.parentElement.getBoundingClientRect();
+    const rect = cat.getBoundingClientRect();
+    positions[cat.dataset.target] = {
+      x: clamp((left - box.left) / Math.max(1, box.width - rect.width), 0, 1),
+      y: clamp((top - box.top) / Math.max(1, box.height - rect.height), 0, 1),
+      scale
+    };
+    paint(cat);
+    status.textContent = '调整后点「保存摆放」。';
+  }
+  nav.addEventListener('pointerdown', e => {
+    const cat = e.target.closest('.cat-nav-button');
+    if (!cat || e.button !== 0 || drag) return;
+    select(cat);
+    const rect = cat.getBoundingClientRect();
+    drag = { id: e.pointerId, cat, dx: e.clientX - rect.left, dy: e.clientY - rect.top };
+    cat.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  nav.addEventListener('pointermove', e => {
+    if (drag?.id === e.pointerId) place(drag.cat, e.clientX - drag.dx, e.clientY - drag.dy, Number(slider.value) / 100);
+  });
+  nav.addEventListener('lostpointercapture', e => { if (drag?.id === e.pointerId) drag = null; });
+  nav.addEventListener('focusin', e => { if (e.target.matches('.cat-nav-button')) select(e.target); });
+  nav.addEventListener('keydown', e => {
+    const step = e.shiftKey ? 10 : 2;
+    const delta = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (!delta || !e.target.matches('.cat-nav-button')) return;
+    e.preventDefault();
+    const rect = selected.getBoundingClientRect();
+    place(selected, rect.left + delta[0], rect.top + delta[1], Number(slider.value) / 100);
+  });
+  pick.onchange = () => select(cats.find(cat => cat.dataset.target === pick.value));
+  view.onchange = () => { api.preview(view.value); select(selected); };
+  slider.oninput = () => {
+    const rect = selected.getBoundingClientRect();
+    place(selected, rect.left, rect.top, Number(slider.value) / 100);
+    panel.querySelector('#cat-percent').value = slider.value + '%';
+  };
+  panel.querySelector('#cat-reset').onclick = () => {
+    delete positions[pick.value];
+    paint(selected);
+    select(selected);
+    status.textContent = '这只猫已回到默认位置和大小，点保存生效。';
+  };
+  panel.querySelector('#position-save').onclick = () => {
+    try {
+      localStorage.setItem(key, JSON.stringify(positions));
+      status.textContent = '已保存在此浏览器，可以继续摆或点「看主页」。';
+    } catch { status.textContent = '浏览器无法保存，可在下方导出摆放数据。'; }
+  };
+  const details = panel.querySelector('details');
+  const exportData = () => { data.value = JSON.stringify(positions, null, 2); };
+  details.ontoggle = exportData;
+  data.onfocus = exportData;
+  panel.querySelector('#cat-copy').onclick = async () => {
+    exportData();
+    try { await navigator.clipboard.writeText(data.value); status.textContent = '摆放数据已复制。'; }
+    catch { data.focus(); data.select(); status.textContent = '数据已选中，可以复制。'; }
+  };
+  panel.querySelector('#position-fold').onclick = e => {
+    const controls = panel.querySelector('#position-controls');
+    controls.hidden = !controls.hidden;
+    e.target.textContent = controls.hidden ? '展开' : '收起';
+    e.target.setAttribute('aria-expanded', String(!controls.hidden));
+  };
+  const scene = document.getElementById('seasons');
+  view.value = scene.classList.contains('editor-phone') ? 'phone' : 'desktop';
+  const group = groups.find(g => !g.hidden && g.dataset.season === scene.dataset.season);
+  select((group ?? groups[0]).firstElementChild);
+})();
+
+
 (() => {
   'use strict';
   const api = window.estomagoPositionEditor;
-  if (!api) return;
+  if (!api || api.cats) return;
   const storageKey = 'estomago-position-draft-v1';
   const names = ['spring', 'summer', 'autumn', 'winter'];
   const labels = ['春天', '夏天', '秋天', '冬天'];
