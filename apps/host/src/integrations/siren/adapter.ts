@@ -1,10 +1,21 @@
 // ESTOMAGO_CHAT_EXEC_V1 §03.8.1（WP7）：Siren 语音适配器——真实 HTTP 调用。
 // 端点：POST /v1/voice/transcribe（multipart）+ 协议①通话/邀请族（R11 减法后：
 // synthesize/getVoiceMessage 无 est 消费者已退役；Siren 公开服务能力不受影响）。
+// 通话事件（接通/拒接/未接/结束）自协议 v3 起由 Siren 主动投递到宿主的 /v1/call-events，
+// 这里不再有"登记/结束通话"的服务间调用。
 // 认证：Bearer SIREN_INTERNAL_TOKEN（loopback 直连，不经 OAuth）。
 // 端口：默认 8790（SIREN_PORT 环境变量）。
 
 export type SirenTranscribeResult = { text: string; language: string | null; durationMs: number | null; voiceMessageId: string | null } | null;
+
+export type SirenSegmentPlayback = {
+  response_id: string;
+  sequence: number;
+  attempt_id: string | null;
+  total_samples: number | null;
+  played_samples: number;
+  state: 'sent' | 'drained' | 'partial' | 'unplayed' | 'cancelled' | 'failed' | 'unknown';
+};
 
 export type SirenCallAudioTurn = {
   turn_id: string;
@@ -15,15 +26,42 @@ export type SirenCallAudioTurn = {
   sent_audio_ms: number | null;
   filler_audio_ms: number | null;
   playback: { basis: 'unknown' | 'client_drained' } | { basis: 'client_reported'; played_ms: number };
+  /** 逐片段播放事实（协议 v3 起下发；旧版 Siren 不带 = 空数组 = unknown） */
+  segments: SirenSegmentPlayback[];
 };
 
 export type SirenCallAudio = { turns: SirenCallAudioTurn[]; audio_finalized: boolean };
+
+const SEGMENT_PLAYBACK_STATES: ReadonlyArray<unknown> = ['sent', 'drained', 'partial', 'unplayed', 'cancelled', 'failed', 'unknown'];
 
 function parseCallAudio(data: unknown, callId: string): SirenCallAudio {
   const invalid = (): never => { throw new SirenTranscriptionError('SIREN_CALL_AUDIO_INVALID'); };
   const obj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
   const ms = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const nonnegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
   const audio = (v: unknown): boolean => v === null || (obj(v) && typeof v.asset_id === 'string' && v.asset_id.length > 0 && ms(v.duration_ms));
+  /** 逐片段播放事实（协议 v3 起下发）；旧版 Siren 不带该字段 = 空数组（unknown） */
+  const segments = (v: unknown): SirenSegmentPlayback[] => {
+    if (v === undefined) return [];
+    if (!Array.isArray(v)) return invalid();
+    return v.map((item) => {
+      const attemptId = obj(item) ? item.attempt_id : undefined;
+      const totalSamples = obj(item) ? item.total_samples : undefined;
+      const state = obj(item) ? item.state : undefined;
+      if (!obj(item) || typeof item.response_id !== 'string' || !item.response_id || !nonnegInt(item.sequence)
+        || !(attemptId === null || (typeof attemptId === 'string' && attemptId.length > 0))
+        || !(totalSamples === null || nonnegInt(totalSamples)) || !nonnegInt(item.played_samples)
+        || typeof state !== 'string' || !SEGMENT_PLAYBACK_STATES.includes(state)) return invalid();
+      return {
+        response_id: item.response_id,
+        sequence: item.sequence,
+        attempt_id: attemptId,
+        total_samples: totalSamples,
+        played_samples: item.played_samples,
+        state: state as SirenSegmentPlayback['state'],
+      };
+    });
+  };
   if (!obj(data) || data.schema_version !== 1 || data.call_id !== callId || !Array.isArray(data.turns)) return invalid();
   if (data.audio_finalized !== undefined && typeof data.audio_finalized !== 'boolean') return invalid();
   for (const t of data.turns) {
@@ -33,9 +71,11 @@ function parseCallAudio(data: unknown, callId: string): SirenCallAudio {
     if (t.reply_audio !== null && (!obj(t.reply_audio) || ![null, 'complete', 'partial'].includes(t.reply_audio.completeness as null | string))) return invalid();
     if (!obj(t.playback) || !['unknown', 'client_drained', 'client_reported'].includes(String(t.playback.basis))
       || (t.playback.basis === 'client_reported' && !ms(t.playback.played_ms))) return invalid();
+    segments(t.segments);
   }
   // 已部署旧版没有收尾字段；缺少证明时仍可读取已有音频，不能据空清单判定永久缺失。
-  return { turns: data.turns as SirenCallAudioTurn[], audio_finalized: data.audio_finalized === true };
+  const turns = (data.turns as Array<Record<string, unknown>>).map((t) => ({ ...t, segments: segments(t.segments) }) as unknown as SirenCallAudioTurn);
+  return { turns, audio_finalized: data.audio_finalized === true };
 }
 
 export class SirenTranscriptionError extends Error {
@@ -161,14 +201,15 @@ export class SirenAdapter {
    *  与邀请族同一 adapter（同 baseUrl/凭据/超时），不让邀请链一半走 env 直读的
    *  createCallFromInternalEnv（预审 U 类：两套配置来源易漂移）。
    *  契约与 createCallFromInternalEnv 一致：call_id/ws_url/token 必备，缺=合同无效；
-   *  expires_at 可选透传（R-03：接听重放时判断短 token 是否仍可连）。 */
-  async createCall(conversationId: string, opts: { signal?: AbortSignal } = {}): Promise<{ ok: true; callId: string; wsUrl: string; token: string; expiresAt?: string } | { ok: false; code: 'SIREN_UNREACHABLE' | 'SIREN_CALL_FAILED' | 'SIREN_CONTRACT_INVALID'; httpStatus?: number }> {
+   *  expires_at 可选透传（R-03：接听重放时判断短 token 是否仍可连）。
+   *  hotwords：识别提示（本会话身份里的姓名等专名），Siren 在建呼时冻结进通话 token；只是提示，不是强制替换。 */
+  async createCall(conversationId: string, opts: { signal?: AbortSignal; hotwords?: string[] } = {}): Promise<{ ok: true; callId: string; wsUrl: string; token: string; expiresAt?: string } | { ok: false; code: 'SIREN_UNREACHABLE' | 'SIREN_CALL_FAILED' | 'SIREN_CONTRACT_INVALID'; httpStatus?: number }> {
     if (this.status === 'not_configured') return { ok: false, code: 'SIREN_CALL_FAILED' };
     let res: Response;
     try {
       res = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/calls`, {
         method: 'POST', headers: { 'Authorization': `Bearer ${this.token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversation_id: conversationId }), redirect: 'error',
+        body: JSON.stringify({ conversation_id: conversationId, ...(opts.hotwords?.length ? { hotwords: opts.hotwords } : {}) }), redirect: 'error',
         signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
       });
     } catch { return { ok: false, code: 'SIREN_UNREACHABLE' }; }
@@ -178,6 +219,22 @@ export class SirenAdapter {
       return { ok: false, code: 'SIREN_CONTRACT_INVALID' };
     }
     return { ok: true, callId: created.call_id, wsUrl: created.ws_url, token: created.token, ...(typeof created.expires_at === 'string' ? { expiresAt: created.expires_at } : {}) };
+  }
+
+  /** 用户挂断（硬终结，协议 v3）：POST /v1/calls/:id/hangup——立即收口该通电话及其在途任务，幂等。
+   *  与下面的 requestHangup（模型主动结束：应播内容说完 → 短暂等待，她开口可取消）是两种语义。 */
+  async hangup(callId: string, opts: { signal?: AbortSignal } = {}): Promise<'ended' | 'not_found' | null> {
+    if (this.status === 'not_configured') return null;
+    let res: Response;
+    try {
+      res = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/calls/${encodeURIComponent(callId)}/hangup`, {
+        method: 'POST', headers: { 'Authorization': `Bearer ${this.token}` }, redirect: 'error',
+        signal: opts.signal ?? AbortSignal.timeout(5000),
+      });
+    } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
+    if (res.status === 404) return 'not_found';
+    if (!res.ok) throw new SirenTranscriptionError('SIREN_HANGUP_FAILED');
+    return 'ended';
   }
 
   /** A11（2026-10-24）：POST /v1/calls/:id/hangup-request——模型提出挂断（立即回执；

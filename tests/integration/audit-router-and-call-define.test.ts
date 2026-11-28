@@ -105,7 +105,10 @@ test('unknown route groups retain a completed response, including a memory ref w
 test('normal active phone call rejects defining a non-memory business tool', { timeout: 10000 }, async () => {
   const f = await fixture({ name: 'tool_define', args: { name: 'wishstar_offer_star' } });
   try {
-    const call = await f.call('POST', '/v1/calls', { call_id: 'audit-phone', conversation_id: 'primary' }, true);
+    const call = await f.call('POST', '/v1/call-events', {
+      event_id: 'cevt-audit-1', type: 'connected', call_id: 'audit-phone', conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 1, initiator: 'user',
+    }, true);
     assert.equal(call.status, 200);
     const sent = await f.call('POST', '/api/v1/conversations/primary/messages', { content: '合成通话中的工具定义请求。', client_message_id: 'audit-call-define' });
     assert.equal(sent.status, 201, 'a new message uses the existing 201 Created contract');
@@ -119,7 +122,10 @@ test('normal active phone call rejects defining a non-memory business tool', { t
 test('in-call voice message rejection ends tool activity and remains readable in old turns', { timeout: 10000 }, async () => {
   const f = await fixture({ name: 'chat_send_voice', args: { text: '合成语音。' } });
   try {
-    assert.equal((await f.call('POST', '/v1/calls', { call_id: 'audit-phone', conversation_id: 'primary' }, true)).status, 200);
+    assert.equal((await f.call('POST', '/v1/call-events', {
+      event_id: 'cevt-audit-2', type: 'connected', call_id: 'audit-phone', conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 1, initiator: 'user',
+    }, true)).status, 200);
     const sent = await f.call('POST', '/api/v1/conversations/primary/messages', {
       content: '通话中请发语音。', client_message_id: 'audit-call-voice',
     });

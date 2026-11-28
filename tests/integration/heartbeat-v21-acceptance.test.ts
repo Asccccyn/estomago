@@ -685,7 +685,10 @@ test('验收 D（含 R2/R3）：长通话 07:59→08:12→09:02 让位；旧消�
     await fx.sendHttpMessage('2026-11-24T22:00:00+08:00', '晚安，我睡了', 'd-gn', '晚安');
     const voiceHeaders = { Authorization: 'Bearer v21-voice-token', 'Content-Type': 'application/json' };
     fx.setClock('2026-11-25T07:59:59+08:00');
-    const callRes = await httpDispatch(fx.host, 'POST', '/v1/calls', voiceHeaders, JSON.stringify({ call_id: 'd-call-1', conversation_id: 'primary' }));
+    const callRes = await httpDispatch(fx.host, 'POST', '/v1/call-events', voiceHeaders, JSON.stringify({
+      event_id: 'cevt-d-1-conn', type: 'connected', call_id: 'd-call-1', conversation_id: 'primary',
+      at: '2026-11-25T07:59:59+08:00', state_version: 1, initiator: 'user',
+    }));
     assert.equal(callRes.status, 200);
     for (let min = 0; min <= 11; min++) {
       fx.setClock(`2026-11-25T08:${String(min).padStart(2, '0')}:00+08:00`);
@@ -700,12 +703,18 @@ test('验收 D（含 R2/R3）：长通话 07:59→08:12→09:02 让位；旧消�
     }));
     assert.equal(streamRes.status, 200);
     await fx.host.supervisor.waitIdle();
-    const endRes = await httpDispatch(fx.host, 'DELETE', '/v1/calls/d-call-1', voiceHeaders);
+    const endRes = await httpDispatch(fx.host, 'POST', '/v1/call-events', voiceHeaders, JSON.stringify({
+      event_id: 'cevt-d-1-end', type: 'ended', call_id: 'd-call-1', conversation_id: 'primary',
+      at: '2026-11-25T08:13:00+08:00', state_version: 2, initiator: 'assistant', reason: 'model_hangup', had_session: true,
+    }));
     assert.equal(endRes.status, 200);
 
     // 若 09:02 仍在另一通通话中，继续让位不消耗次数
     fx.setClock('2026-11-25T09:01:59+08:00');
-    await httpDispatch(fx.host, 'POST', '/v1/calls', voiceHeaders, JSON.stringify({ call_id: 'd-call-2', conversation_id: 'primary' }));
+    await httpDispatch(fx.host, 'POST', '/v1/call-events', voiceHeaders, JSON.stringify({
+      event_id: 'cevt-d-2-conn', type: 'connected', call_id: 'd-call-2', conversation_id: 'primary',
+      at: '2026-11-25T09:01:59+08:00', state_version: 1, initiator: 'user',
+    }));
     fx.setClock('2026-11-25T09:02:00+08:00');
     await fx.host.scheduler!.tick();
     assert.equal(fx.heartbeatRequests().length, 0, '09:02 仍在通话继续让位');
@@ -713,7 +722,10 @@ test('验收 D（含 R2/R3）：长通话 07:59→08:12→09:02 让位；旧消�
 
     // 挂断后立即执行
     fx.setClock('2026-11-25T09:03:00+08:00');
-    await httpDispatch(fx.host, 'DELETE', '/v1/calls/d-call-2', voiceHeaders);
+    await httpDispatch(fx.host, 'POST', '/v1/call-events', voiceHeaders, JSON.stringify({
+      event_id: 'cevt-d-2-end', type: 'ended', call_id: 'd-call-2', conversation_id: 'primary',
+      at: '2026-11-25T09:03:00+08:00', state_version: 2, initiator: 'assistant', reason: 'model_hangup', had_session: true,
+    }));
     fx.steps.push({ calls: [{ id: 'd-0903', name: 'background_complete', args: { outcome: 'noop' } }] });
     await fx.host.scheduler!.tick();
     assert.equal(fx.heartbeatRequests().length, 1, 'R2：长通话挂断后正常首发');

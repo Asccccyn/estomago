@@ -194,8 +194,10 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (route === 'POST /v1/chat/stream') {
       return await handleVoiceChatStream(req, res, d);
     }
-    if (route === 'POST /v1/calls' || /^DELETE \/v1\/calls\/([^/]+)$/.test(route)) {
-      return await handleVoiceCallLifecycle(req, res, d, route);
+    // 语音升级（2026-11-27，协议 v3）：通话真实状态由 Siren 以事件主动送达（至少一次），
+    // 取代旧的"登记 / 结束通话"服务间回调（Siren 自 v3 起不再调用）。
+    if (route === 'POST /v1/call-events' || /^POST \/v1\/call-events\/opportunities\/[^/]+\/cancel$/.test(route)) {
+      return await handleCallEventRoutes(req, res, d, route);
     }
 
     if (!d.auth.isAuthorized(req)) {
@@ -438,9 +440,7 @@ function serveStatic(res: ServerResponse, pathname: string): void {
  *  ready 就返回（≤N 字符）；未就绪/无证据= null（不拖电话、不回写历史、不猜情绪）。 */
 
 
-// P07.1 第一批：voice/call 路由组迁 server/routes/voice-call.ts（响应/认证/路径逐字保持；
-// 本处转发 shim 保持既有 import 位置兼容调用点，P09 复核收口）。
-import { handleVoiceCallLifecycle } from './routes/voice-call.ts';
+import { handleCallEventRoutes } from './routes/call-events.ts';
 import { handleContentProxy } from './routes/content.ts';
 import { handleArchivesRoutes } from './routes/archives.ts';
 import { handleBackgroundRoutes } from './routes/background.ts';
@@ -457,6 +457,4 @@ import { handleVoiceChatStream } from './routes/voice-stream.ts';
 export { handleVoiceChatStream }; // P07.2：正本迁 routes/voice-stream.ts——re-export 供既有 ingress/b8/reaudit 测试直调
 export { handleSse, toSseDto }; // P07.2：SSE 正本迁 routes/events.ts——re-export 供组件级背压回归（AUD-29）
 import { json, readJson, ClientBodyError, estimateContextFor } from './http-leaf.ts';
-export { handleVoiceCallLifecycle };
-void handleVoiceCallLifecycle;
 

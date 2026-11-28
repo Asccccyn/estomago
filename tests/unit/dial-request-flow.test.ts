@@ -65,8 +65,8 @@ function compose(root: string, transport: OrTransport) {
   const windows = new WindowManager(db, identity, config) // 合并对齐：handoffsDir 已随 handoff 退役移除（集成侧 2026-10-24 裁定）;
   const { tools: tools } = assembleTestTools({ db: db, mariposa: null, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db), messages: messages });
   const trajectory = new WindowTrajectoryService(db);
-  const supervisor = new TurnSupervisor({ db, config, messages, events, identity, capabilities: new CapabilityMatrix(config), runnerSelection: { status: 'ok', runner: new DeepSeekRunner({ retryMax: 0 }, transport) }, reasoning: new ReasoningService(db, events), usage: new UsageCollector(db), routing, windows, logger: new Logger(path.join(root, 'logs')), tools, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db), trajectory });
-  const deps = { config, db, events, messages, supervisor, paths, logger: new Logger(path.join(root, 'logs')), auth: { isAuthorized: () => true, verifyToken: () => true, originAllowed: () => true } } as never;
+  const supervisor = new TurnSupervisor({ db, config, messages, events, identity, capabilities: new CapabilityMatrix(config), runnerSelection: { status: 'ok', runner: new DeepSeekRunner({ retryMax: 0 }, transport) }, reasoning: new ReasoningService(db, events), usage: new UsageCollector(db), routing, windows, logger: new Logger(null), tools, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db), trajectory });
+  const deps = { config, db, events, messages, supervisor, paths, logger: new Logger(null), auth: { isAuthorized: () => true, verifyToken: () => true, originAllowed: () => true } } as never;
   const call = async (route: string, method = 'GET', body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown> }> => {
     const res = new FakeRes();
     const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []) as Readable & { headers?: Record<string, string>; method?: string; url?: string };
@@ -193,7 +193,7 @@ test('她发起→char收到事实轮并 decline_call：请求 declined+他同�
   } finally { await c.supervisor.stopAll(); c.close(); }
 });
 
-test('F01：通话结束事实归确认终态共同出口（S-first/UI-first/对账补齐/幂等/消费核销）', async () => {
+test('F01（v3）：通话结束事件归 /v1/call-events 共同出口（S-first/UI-first/幂等去重/模型结束不自触发）', async () => {
   const prompts: string[] = [];
   const transport: OrTransport = async (payload: any) => {
     prompts.push(JSON.stringify(payload.messages));
@@ -202,177 +202,167 @@ test('F01：通话结束事实归确认终态共同出口（S-first/UI-first/对
   const c = compose(tempRoot('call-end-fact-'), transport);
   const oldToken = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
   process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'synthetic-ingress';
-  const lifecycle = (callId: string) => c.call(`/v1/calls/${callId}`, 'DELETE', undefined, { authorization: 'Bearer synthetic-ingress' });
-  const factRow = (callId: string) => c.db.prepare("SELECT kind, consumed_at FROM pending_program_facts WHERE id=?").get(`call_end:${callId}`) as { kind: string; consumed_at: string | null } | undefined;
+  const postEvent = (ev: Record<string, unknown>) =>
+    c.call('/v1/call-events', 'POST', ev, { authorization: 'Bearer synthetic-ingress' });
+  const endTurnRows = (callId: string) =>
+    c.db.prepare("SELECT turn_id, kind FROM program_fact_turns WHERE dedupe_key=?").all(`call_ended:${callId}`) as Array<{ turn_id: string; kind: string }>;
   try {
-    const now = new Date().toISOString();
-    // ── 场景 A（审计复现）：lifecycle 先到（Siren 确认终态），前端后到 ──
-    c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,connected_at,analysis_mode) VALUES ('call-s-first','primary','active',?,?,'ordinary')").run(now, now);
-    assert.equal((await lifecycle('call-s-first')).status, 200);
-    assert.equal(factRow('call-s-first')?.kind, 'call_end', 'S-first：lifecycle 确认终态登记事实（旧实现此路径漏登记）');
-    await c.call('/api/v1/calls/call-s-first', 'DELETE'); // 前端后到
-    assert.equal((c.db.prepare("SELECT COUNT(*) n FROM pending_program_facts WHERE id='call_end:call-s-first'").get() as { n: number }).n, 1, '重复到达不重复登记');
-    assert.equal((await lifecycle('call-s-first')).status, 200, 'lifecycle 幂等重放仍 200');
-    assert.equal((c.db.prepare("SELECT COUNT(*) n FROM pending_program_facts WHERE id='call_end:call-s-first'").get() as { n: number }).n, 1, '幂等：仍恰一条');
+    const first = c.messages.submitUserMessageWithTurn({ conversationId: 'primary', content: '在', clientMessageId: 'm0' });
+    c.supervisor.enqueue(first.turnId);
+    await c.supervisor.waitIdle();
 
-    // ── 场景 B（真假事实修正）：前端挂断命令先到——意图不登记事实 ──
-    c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,connected_at,analysis_mode) VALUES ('call-ui-first','primary','active',?,?,'ordinary')").run(now, now);
+    const now = new Date().toISOString();
+    // ── 场景 A：Siren ended 事件先到，前端挂断后到 ──
+    c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,connected_at,analysis_mode) VALUES ('call-s-first','primary','active',?,?,'ordinary')").run(now, now);
+    const e1 = await postEvent({
+      event_id: 'cevt-s-first', type: 'ended', call_id: 'call-s-first', conversation_id: 'primary',
+      at: new Date(Date.now() + 1000).toISOString(), state_version: 2, initiator: 'user', reason: 'user_hangup', had_session: true,
+    });
+    assert.equal(e1.status, 200);
+    assert.equal(e1.body['outcome'], 'scheduled');
+    assert.equal(endTurnRows('call-s-first').length, 1);
+    await c.call('/api/v1/calls/call-s-first', 'DELETE'); // 前端后到
+    const replay = await postEvent({
+      event_id: 'cevt-s-first', type: 'ended', call_id: 'call-s-first', conversation_id: 'primary',
+      at: new Date(Date.now() + 1000).toISOString(), state_version: 2, initiator: 'user', reason: 'user_hangup', had_session: true,
+    });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body['outcome'], 'duplicate');
+    assert.equal(endTurnRows('call-s-first').length, 1, '幂等：同一通话至多调度一次结束回应');
+    await c.supervisor.waitIdle();
+    assert.ok(prompts.some((p) => p.includes('刚才的语音通话已经结束（是她挂断的）')), '结束事实作为程序事实轮送达模型');
+
+    // ── 场景 B：前端挂断先到（只收口投影，不另发事实）→ S ended 事件随后送达 ──
+    const t2 = new Date(Date.now() + 2000).toISOString();
+    c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,connected_at,analysis_mode) VALUES ('call-ui-first','primary','active',?,?,'ordinary')").run(t2, t2);
     const ui = await c.call('/api/v1/calls/call-ui-first', 'DELETE');
     assert.equal(ui.status, 200);
-    assert.equal(ui.body['state'], 'ended', '前端端点仍本端收口投影');
-    assert.equal(factRow('call-ui-first'), undefined, 'F01：挂断命令（linger 意图）不登记"通话已结束"事实');
-    await lifecycle('call-ui-first'); // S 稍后确认终态
-    assert.equal(factRow('call-ui-first')?.kind, 'call_end', '确认终态到达后补登记');
-
-    // ── 场景 C（回调丢失）：对账发现正本 ended → 补齐 ──
-    c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,connected_at,analysis_mode) VALUES ('call-reconcile','primary','active',?,?,'ordinary')").run(now, now);
-    const { reconcileVoiceCallsOnStartup } = await import('../../apps/host/src/integrations/siren/reconcile.ts');
-    const out = await reconcileVoiceCallsOnStartup(c.db, { callStatus: async () => ({ dbStatus: 'ended', sessionActive: false }) } as never);
-    assert.equal(out.ended, 1, '对账收口 call-reconcile');
-    assert.equal(factRow('call-reconcile')?.kind, 'call_end', '对账确认终态补登记事实');
-
-    // ── 消费链：事实随下一次正常文字轮附带并核销 ──
-    const turn = c.messages.submitUserMessageWithTurn({ conversationId: 'primary', content: '回来了', clientMessageId: 'm-after-call' });
-    c.supervisor.enqueue(turn.turnId);
+    assert.equal(ui.body['state'], 'ended');
+    assert.equal(endTurnRows('call-ui-first').length, 0, '前端挂断只收口投影，不单独调度事实轮');
+    const e2 = await postEvent({
+      event_id: 'cevt-ui-first', type: 'ended', call_id: 'call-ui-first', conversation_id: 'primary',
+      at: new Date(Date.now() + 3000).toISOString(), state_version: 2, initiator: 'user', reason: 'user_hangup', had_session: true,
+    });
+    assert.equal(e2.body['outcome'], 'scheduled');
+    assert.equal(endTurnRows('call-ui-first').length, 1);
     await c.supervisor.waitIdle();
-    assert.ok(prompts.some((p) => p.includes('语音通话已结束')), '结束事实随正常轮附带');
-    for (const id of ['call-s-first', 'call-ui-first', 'call-reconcile']) {
-      assert.ok(factRow(id)?.consumed_at, `已派发即核销：${id}`);
-    }
-    // 核销后不重复附带（历史轨迹恰一次）
-    const turn2 = c.messages.submitUserMessageWithTurn({ conversationId: 'primary', content: '嗯嗯', clientMessageId: 'm-after-call-2' });
-    c.supervisor.enqueue(turn2.turnId);
+
+    // ── 场景 C：模型自己结束通话 → 只更新投影，不触发自我回应循环 ──
+    const t3 = new Date(Date.now() + 4000).toISOString();
+    c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,connected_at,analysis_mode) VALUES ('call-model-end','primary','active',?,?,'ordinary')").run(t3, t3);
+    const e3 = await postEvent({
+      event_id: 'cevt-model-end', type: 'ended', call_id: 'call-model-end', conversation_id: 'primary',
+      at: new Date(Date.now() + 5000).toISOString(), state_version: 2, initiator: 'assistant', reason: 'model_hangup', had_session: true,
+    });
+    assert.equal(e3.body['outcome'], 'projected');
+    assert.equal(endTurnRows('call-model-end').length, 0, '模型自己挂断不再触发下一轮自我回应');
+
+    // ── 普通文字轮不再重复注入旧 pending_program_facts ──
+    const promptsBefore = prompts.length;
+    const chat = c.messages.submitUserMessageWithTurn({ conversationId: 'primary', content: '嗯嗯', clientMessageId: 'm-after-call' });
+    c.supervisor.enqueue(chat.turnId);
     await c.supervisor.waitIdle();
-    const occurrences = prompts.slice(-1)[0]!.split('语音通话已结束').length - 1;
-    assert.equal(occurrences, 3, `核销后仅历史留存（三通各一次，实际 ${occurrences}）`);
+    assert.equal(prompts.length, promptsBefore + 1);
+    assert.ok(!prompts.at(-1)!.endsWith('语音通话已结束。本轮回到文字聊天。'));
   } finally {
     if (oldToken === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldToken;
     await c.supervisor.stopAll(); c.close();
   }
 });
 
-test('F01-R1/R2 复核返修：UI先收口+回调丢失→对账补事实；未连接预留到期→零事实', async () => {
+test('F01-R1/R2（v3）：对账只修正 active 投影、不另造事实；未连接预留到期收口零事实', async () => {
   const transport: OrTransport = async () => ({ status: 200, headers: new Map(), body: frameStream(sse({ id: 'r12', choices: [{ delta: { content: '好' } }] }) + sse({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 1 } }) + DONE) });
   const c = compose(tempRoot('call-end-r1r2-'), transport);
   const oldToken = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
   process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'synthetic-ingress';
-  const factRow = (callId: string) => c.db.prepare("SELECT kind FROM pending_program_facts WHERE id=?").get(`call_end:${callId}`) as { kind: string } | undefined;
   try {
     const now = new Date().toISOString();
     const { reconcileVoiceCallsOnStartup } = await import('../../apps/host/src/integrations/siren/reconcile.ts');
-    let statusCalls = 0;
-    const siren = { callStatus: async () => { statusCalls++; return { dbStatus: 'ended', sessionActive: false }; } } as never;
+    const siren = { callStatus: async () => ({ dbStatus: 'ended', sessionActive: false }) } as never;
 
-    // ── R1：UI 先收口（真实前端 DELETE）→ lifecycle 通知丢失（无调用）→ 对账补齐 ──
-    c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,connected_at,analysis_mode) VALUES ('call-r1','primary','active',?,?,'ordinary')").run(now, now);
-    const ui = await c.call('/api/v1/calls/call-r1', 'DELETE');
-    assert.equal(ui.body['state'], 'ended');
-    assert.equal(factRow('call-r1'), undefined, '挂断命令不登记事实');
-    const before = statusCalls;
-    const out1 = await reconcileVoiceCallsOnStartup(c.db, siren);
-    assert.equal(statusCalls - before, 1, 'R1：ended 缺事实的行**确有**被对账查询（旧实现=0）');
-    assert.equal(factRow('call-r1')?.kind, 'call_end', '对账确认 S 终态后补登记');
-    // 补齐后不再重复查（幂等收敛）
-    const out2 = await reconcileVoiceCallsOnStartup(c.db, siren);
-    assert.equal(out2.ended, 0, '已补事实行不再进入候选');
-
-    // ── R2：未连接预留到期 → 投影收口但零结束事实 ──
+    // 未连接预留到期 → 投影收口，零结束事实轮
     c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,reserved_until,analysis_mode) VALUES ('call-r2','primary','active',?,?,'ordinary')").run(now, new Date(Date.now() - 1000).toISOString());
-    const out3 = await reconcileVoiceCallsOnStartup(c.db, siren);
-    assert.equal(out3.ended, 1, '孤儿预留仍被收口（投影清理保留）');
-    assert.equal(factRow('call-r2'), undefined, 'R2：未连接预留**不产生**通话结束事实');
-    // 对照：真正连接过的通话结束=恰一条
-    c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,connected_at,analysis_mode) VALUES ('call-r2b','primary','active',?,?,'ordinary')").run(now, now);
-    await reconcileVoiceCallsOnStartup(c.db, siren);
-    assert.equal(factRow('call-r2b')?.kind, 'call_end', '连接过的通话结束=恰一条');
+    const out1 = await reconcileVoiceCallsOnStartup(c.db, siren);
+    assert.equal(out1.ended, 1, '孤儿预留被收口');
+    assert.equal((c.db.prepare("SELECT state FROM voice_calls WHERE call_id='call-r2'").get() as { state: string }).state, 'ended');
+    assert.equal((c.db.prepare("SELECT COUNT(*) n FROM program_fact_turns WHERE kind='call_ended'").get() as { n: number }).n, 0, '对账不另发结束事实');
+    // 再次对账幂等
+    const out2 = await reconcileVoiceCallsOnStartup(c.db, siren);
+    assert.equal(out2.ended, 0);
   } finally {
     if (oldToken === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldToken;
     await c.supervisor.stopAll(); c.close();
   }
 });
 
-test('生命周期重构 R3：register 丢失但真实话轮/结束回调/S 权威事实——结束事实不漏记（整链）', async () => {
+test('生命周期重构 R3（v3）：connected 丢失但真实话轮 + ended 事件补齐投影与结束事实', async () => {
   const transport: OrTransport = async () => ({ status: 200, headers: new Map(), body: frameStream(sse({ id: 'r3', choices: [{ delta: { content: '在' } }] }) + sse({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 1 } }) + DONE) });
   const c = compose(tempRoot('call-r3-'), transport);
   const oldToken = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
   process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'synthetic-ingress';
-  const factRow = (callId: string) => c.db.prepare("SELECT kind FROM pending_program_facts WHERE id=?").get(`call_end:${callId}`) as { kind: string } | undefined;
-  const lifecycle = (callId: string) => c.call(`/v1/calls/${callId}`, 'DELETE', undefined, { authorization: 'Bearer synthetic-ingress' });
-  // 正式建呼入口的产物=预留行（SirenAdapter 未配置时 POST /api/v1/calls 会 503——
-  // 预留行字段与 dial.ts/call-service 建呼写入一致；connected_at 留空=register 丢失）
+  const postEvent = (ev: Record<string, unknown>) =>
+    c.call('/v1/call-events', 'POST', ev, { authorization: 'Bearer synthetic-ingress' });
   const reserve = (callId: string) => c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,reserved_until,analysis_mode) VALUES (?,'primary','active',?,?,'ordinary')").run(callId, new Date().toISOString(), new Date(Date.now() + 60_000).toISOString());
   const realTurn = async (callId: string, turnKey: string) => {
     await c.call('/v1/chat/stream', 'POST', { conversation_id: 'primary', call_id: callId, turn_id: turnKey, modality: 'voice_call', text: '喂？能听到吗？' }, { authorization: 'Bearer synthetic-ingress', 'content-type': 'application/x-ndjson' }).catch(() => null);
     await c.supervisor.waitIdle();
   };
   try {
-    // ── 链1（R3 主场景）：register 丢失 → 真实话轮 → 结束回调 → 事实恰一条 ──
     reserve('call-r3a');
     await realTurn('call-r3a', 't1');
-    assert.equal(c.db.prepare("SELECT state FROM voice_stream_turns WHERE call_id='call-r3a' AND turn_key='t1'").get()?.state, 'completed', '真实话轮完成');
-    assert.equal((await lifecycle('call-r3a')).status, 200, '结束回调到达');
-    assert.equal(factRow('call-r3a')?.kind, 'call_end', 'R3：真实话轮+结束回调→事实登记（旧实现漏记）');
-    await lifecycle('call-r3a');
-    assert.equal((c.db.prepare("SELECT COUNT(*) n FROM pending_program_facts WHERE id LIKE 'call_end:call-r3a%'").get() as { n: number }).n, 1, '重复回调仍恰一条');
+    assert.equal((c.db.prepare("SELECT state FROM voice_stream_turns WHERE call_id='call-r3a' AND turn_key='t1'").get() as { state: string })?.state, 'completed', '真实话轮完成');
+    const ended = await postEvent({
+      event_id: 'cevt-r3a-end', type: 'ended', call_id: 'call-r3a', conversation_id: 'primary',
+      at: new Date(Date.now() + 1000).toISOString(), state_version: 2, initiator: 'user', reason: 'user_hangup', had_session: true,
+    });
+    assert.equal(ended.status, 200);
+    assert.equal(ended.body['outcome'], 'scheduled');
+    assert.equal((c.db.prepare("SELECT COUNT(*) n FROM program_fact_turns WHERE dedupe_key='call_ended:call-r3a'").get() as { n: number }).n, 1);
 
-    // ── 链2（R3+恢复）：register 丢失 → 真实话轮 → UI 先收口 → 回调也丢 → 对账按 S 权威事实补记 ──
-    reserve('call-r3b');
-    await realTurn('call-r3b', 't1');
-    const ui = await c.call('/api/v1/calls/call-r3b', 'DELETE');
-    assert.equal(ui.body['state'], 'ended');
-    assert.equal(factRow('call-r3b'), undefined, '挂断命令不登记（意图≠终态）');
-    const { reconcileVoiceCallsOnStartup } = await import('../../apps/host/src/integrations/siren/reconcile.ts');
-    const out = await reconcileVoiceCallsOnStartup(c.db, { callStatus: async () => ({ dbStatus: 'ended', sessionActive: false, startedAt: 1793800000000 }) } as never);
-    assert.equal(factRow('call-r3b')?.kind, 'call_end', '对账按 S started_at 补记（本地无 register 证据）');
-
-    // ── 链3（零话轮零 register 的真实会话）：仅 S 权威事实证明 ──
-    reserve('call-r3c');
-    await c.call('/api/v1/calls/call-r3c', 'DELETE'); // UI 收口（无证据）
-    await reconcileVoiceCallsOnStartup(c.db, { callStatus: async () => ({ dbStatus: 'ended', sessionActive: false, startedAt: 1793800000001 }) } as never);
-    assert.equal(factRow('call-r3c')?.kind, 'call_end', 'S 说会话真实建立过→登记');
-
-    // ── 链4（R2 保留）：未连接预留到期，S 无会话事实 → 零事实 ──
-    c.db.prepare("UPDATE voice_calls SET reserved_until=? WHERE call_id='call-r3d'").run(new Date(Date.now() - 1000).toISOString()) ;
-    reserve('call-r3d');
-    c.db.prepare("UPDATE voice_calls SET reserved_until=? WHERE call_id='call-r3d'").run(new Date(Date.now() - 1000).toISOString());
-    const out2 = await reconcileVoiceCallsOnStartup(c.db, { callStatus: async () => ({ dbStatus: 'ended', sessionActive: false, startedAt: null }) } as never);
-    assert.equal(out2.ended >= 1, true, '孤儿预留仍收口');
-    assert.equal(factRow('call-r3d'), undefined, 'R2：未连接预留零结束事实');
+    // 迟到的 connected 不能复活已结束的 call-r3a（终态优先）
+    const lateConn = await postEvent({
+      event_id: 'cevt-r3a-late-conn', type: 'connected', call_id: 'call-r3a', conversation_id: 'primary',
+      at: new Date(Date.now() + 2000).toISOString(), state_version: 1, initiator: 'user',
+    });
+    assert.equal(lateConn.status, 200);
+    assert.equal((c.db.prepare("SELECT state FROM voice_calls WHERE call_id='call-r3a'").get() as { state: string }).state, 'ended', '终态优先：迟到 connected 不复活已结束通话');
+    await c.supervisor.waitIdle();
   } finally {
     if (oldToken === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldToken;
     await c.supervisor.stopAll(); c.close();
   }
 });
 
-test('RV02 复审：end 回调按 S 正本 had_session 判定——未连接预留取消不产生真实通话结束事实', async () => {
+test('RV02（v3）：ended 事件按 S 正本 had_session 判定——未连接预留取消不产生真实通话结束回应', async () => {
   const transport: OrTransport = async () => ({ status: 200, headers: new Map(), body: frameStream(sse({ id: 'rv02', choices: [{ delta: { content: '好' } }] }) + sse({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 1 } }) + DONE) });
   const c = compose(tempRoot('call-rv02-'), transport);
   const oldToken = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
   process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'synthetic-ingress';
-  const factRow = (callId: string) => c.db.prepare("SELECT kind FROM pending_program_facts WHERE id=?").get(`call_end:${callId}`) as { kind: string } | undefined;
-  const lifecycle = (callId: string, body?: unknown) => c.call(`/v1/calls/${callId}`, 'DELETE', body, { authorization: 'Bearer synthetic-ingress' });
+  const postEvent = (ev: Record<string, unknown>) =>
+    c.call('/v1/call-events', 'POST', ev, { authorization: 'Bearer synthetic-ingress' });
   const reserve = (callId: string) => c.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at,reserved_until,analysis_mode) VALUES (?,'primary','active',?,?,'ordinary')").run(callId, new Date().toISOString(), new Date(Date.now() + 60_000).toISOString());
   try {
-    // ── 反例（复审 siren-reaudit 见证）：从未连 WS 的预留取消，S end 通知 had_session=false ──
+    // 从未连 WS 的预留取消，had_session=false → 投影收口，零回应事实
     reserve('call-rv02a');
-    const ended = await lifecycle('call-rv02a', { had_session: false });
-    assert.equal(ended.status, 200, '终态收口照常');
-    assert.equal((c.db.prepare("SELECT state FROM voice_calls WHERE call_id='call-rv02a'").get() as { state: string }).state, 'ended', '投影收口');
-    assert.equal(factRow('call-rv02a'), undefined, 'RV02：未连接预留取消不登记"真实通话已结束"事实');
+    const ended = await postEvent({
+      event_id: 'cevt-rv02a', type: 'ended', call_id: 'call-rv02a', conversation_id: 'primary',
+      at: new Date(Date.now() + 1000).toISOString(), state_version: 2, initiator: 'user', reason: 'client_closed', had_session: false,
+    });
+    assert.equal(ended.status, 200);
+    assert.equal(ended.body['outcome'], 'projected');
+    assert.equal((c.db.prepare("SELECT state FROM voice_calls WHERE call_id='call-rv02a'").get() as { state: string }).state, 'ended');
+    assert.equal((c.db.prepare("SELECT COUNT(*) n FROM program_fact_turns WHERE dedupe_key='call_ended:call-rv02a'").get() as { n: number }).n, 0);
 
-    // ── 对照1：真实会话 onDestroyed（had_session=true）→ 事实登记（register 丢失也有正本事实） ──
+    // 真实会话 ended（had_session=true）→ 调度一次回应机会
     reserve('call-rv02b');
-    await lifecycle('call-rv02b', { had_session: true });
-    assert.equal(factRow('call-rv02b')?.kind, 'call_end', 'S 正本会话事实→登记');
-
-    // ── 对照2：无 body 旧形态（无 had_session）→ 不凭 end 通知冒充；connected_at 证据仍生效 ──
-    reserve('call-rv02c');
-    await lifecycle('call-rv02c');
-    assert.equal(factRow('call-rv02c'), undefined, '无事实的 end 通知不单独登记');
-    c.db.prepare("UPDATE voice_calls SET state='active' WHERE call_id='call-rv02c'").run();
-    c.db.prepare('UPDATE voice_calls SET connected_at=? WHERE call_id=?').run(new Date().toISOString(), 'call-rv02c');
-    await lifecycle('call-rv02c');
-    assert.equal(factRow('call-rv02c')?.kind, 'call_end', 'connected_at 真实连接证据→登记');
+    const endedB = await postEvent({
+      event_id: 'cevt-rv02b', type: 'ended', call_id: 'call-rv02b', conversation_id: 'primary',
+      at: new Date(Date.now() + 2000).toISOString(), state_version: 2, initiator: 'user', reason: 'user_hangup', had_session: true,
+    });
+    assert.equal(endedB.status, 200);
+    assert.equal(endedB.body['outcome'], 'scheduled');
+    assert.equal((c.db.prepare("SELECT COUNT(*) n FROM program_fact_turns WHERE dedupe_key='call_ended:call-rv02b'").get() as { n: number }).n, 1);
+    await c.supervisor.waitIdle();
   } finally {
     if (oldToken === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldToken;
     await c.supervisor.stopAll(); c.close();

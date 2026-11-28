@@ -47,7 +47,15 @@ export const CALL_CONTROL_DEFINITION: HostToolSpec = {
   },
 };
 
-export type VoiceModuleDeps = { db: Db; sirenCall: SirenAdapter | null; media?: import('../../media/assets.ts').MediaService; messages?: import('../../messages/service.ts').MessageService; surfacing?: import('../../memory-surfacing/service.ts').SurfacingService | null };
+export type VoiceModuleDeps = {
+  db: Db;
+  sirenCall: SirenAdapter | null;
+  media?: import('../../media/assets.ts').MediaService;
+  messages?: import('../../messages/service.ts').MessageService;
+  surfacing?: import('../../memory-surfacing/service.ts').SurfacingService | null;
+  /** 建呼时的识别提示热词（身份配置里的姓名），每次建呼取当前值 */
+  hotwords?: () => string[];
+};
 
 /** chat_send_voice 定义唯一正本（GLM_VOICE_UNIFICATION 04§5.3，A05）：
  *  char主动决定用语音说某句时的唯一出口（P08：不自动朗读文字）。 */
@@ -108,7 +116,7 @@ export function registerVoiceCapabilities(registry: { register(d: CapabilityDesc
       toModel: ({ sequence: _sequence, ...value }) => value,
     });
   }
-  const calls = new VoiceCallService(deps);
+  const calls = new VoiceCallService({ db: deps.db, sirenCall: deps.sirenCall, surfacing: deps.surfacing, hotwords: deps.hotwords });
   registry.register({
     id: 'call_control',
     owner: 'voice',

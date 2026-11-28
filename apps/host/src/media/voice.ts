@@ -33,7 +33,8 @@ export class VoiceService {
         if ((u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) || u.username || u.password || u.search || u.hash) reason = 'siren_url_invalid';
       } catch { reason = 'siren_url_invalid'; }
       // Empty means the verified REST v1 default; an explicit other version is not silently accepted.
-      if (!reason && c.contract_version && c.contract_version !== '1.1.1') reason = 'siren_contract_unverified';
+      // 1.2.0 = 协议 v3（通话）批次：这里用到的 REST v1 语音端点（转写/合成/资产音频）与 1.1.1 相同。
+      if (!reason && c.contract_version && !['1.1.1', '1.2.0'].includes(c.contract_version)) reason = 'siren_contract_unverified';
       if (!reason && (!c.credential_ref || !process.env[c.credential_ref]?.trim())) reason = 'siren_credential_missing';
     }
     return { available: reason === null, reason, verification: reason === null ? 'configured' : 'blocked' };

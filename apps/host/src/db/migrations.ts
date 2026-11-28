@@ -2129,4 +2129,20 @@ MIGRATIONS.push({
   sql: 'ALTER TABLE conversation_activity ADD COLUMN keepwarm_suppressed_due_before_at TEXT;',
 });
 
+// v94（语音升级 2026-11-27，协议 v3）：登记通话内的程序触发机会（接通开场 / 主动发言），
+// 关联 opportunity_id → (call_id, turn_id)，供取消接口按 opportunity_id 取消尚未派发的回合，
+// 以及 supervisor 派发前复核该通话是否仍在活动状态（防先接通后立刻挂断产生迟到开场）。
+MIGRATIONS.push({
+  version: 94,
+  name: 'voice-call-opportunities',
+  sql: `CREATE TABLE IF NOT EXISTS voice_call_opportunities(
+    opportunity_id TEXT PRIMARY KEY,
+    call_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_voice_call_opportunities_turn ON voice_call_opportunities(turn_id);`,
+});
+
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

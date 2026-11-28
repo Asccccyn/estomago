@@ -1,4 +1,4 @@
-import { isCallActivityActive, isVoiceCallActive } from '../modules/voice/call-service.ts';
+import { callEventResponseIsCurrent, isCallActivityActive, isVoiceCallActive } from '../modules/voice/call-service.ts';
 import { selectionGuides } from '../context/selection-projection.ts';
 import type { RotationCause } from '../context/manual-selection.ts';
 import { supportsSurfacingTransport, surfaceTransportMessage } from '../context/contribution-transport.ts';
@@ -82,7 +82,6 @@ import { CARRY_IMAGE_LIMIT, type CarrySetItem } from '../../../../packages/contr
 import { contentForward } from '../integrations/content/client.ts';
 import { modelToolsAfterBindingRetirement, storedToolset } from './tool-discovery.ts';
 import { catalogUsesLegacySequenceMarkers, stripLegacySequenceMarker } from './legacy-sequence-markers.ts';
-import { missedCallOpportunityIsCurrent } from '../integrations/siren/missed-calls.ts';
 import { HEARTBEAT_DRAW_TOOL, type HeartbeatRuntime } from '../modules/heartbeat/runtime.ts';
 import type { HeartbeatMode, HeartbeatSpeechHold } from '../modules/heartbeat/service.ts';
 
@@ -231,6 +230,7 @@ export class TurnSupervisor {
       } finally {
         this.d.surfacing?.finishTurn?.(turnId);
         this.voiceTaps.delete(turnId); // RE-02：回合收口即撤抽头（完成/失败/中断同规则）
+        this.turnNotes.delete(turnId);
         // An ordinary turn that drew closes here, the same way whether it completed, failed or was interrupted.
         // Its turn is already final; a failing Moments entry must not take the serialized chain down with it.
         try { this.d.heartbeat?.closeChatRound(turnId); }
@@ -239,8 +239,9 @@ export class TurnSupervisor {
     });
   }
 
-  /** 宿主事实走同一串行链与发布链，不伪造用户消息；dedupe_key 保证同一机会最多一次。 */
-  submitProgramFactTurn(conversationId: string, kind: string, factText: string, dedupeKey: string): { turnId: string } | { deduplicated: true } {
+  /** 开册一个程序事实话轮但不派发：调用方完成自己的接线（语音抽头、机会登记、事件订阅）后再
+   *  enqueue。dedupe_key 保证同一机会最多一次。 */
+  createProgramFactTurn(conversationId: string, kind: string, factText: string, dedupeKey: string): { turnId: string } | { deduplicated: true } {
     const d = this.d;
     const existing = d.db.prepare('SELECT turn_id FROM program_fact_turns WHERE dedupe_key = ?').get(dedupeKey) as { turn_id: string } | undefined;
     if (existing) return { deduplicated: true };
@@ -251,17 +252,37 @@ export class TurnSupervisor {
       d.db.prepare("INSERT INTO attempts(id, turn_id, attempt_no, input_revision, state) VALUES (?,?,1,NULL,'pending')").run(genId('att'), turnId);
       d.db.prepare('INSERT INTO program_fact_turns(turn_id, dedupe_key, kind, fact_text, created_at) VALUES (?,?,?,?,?)').run(turnId, dedupeKey, kind, factText, nowIso);
     });
-    this.enqueue(turnId);
     return { turnId };
   }
 
+  /** 宿主事实走同一串行链与发布链，不伪造用户消息；dedupe_key 保证同一机会最多一次。 */
+  submitProgramFactTurn(conversationId: string, kind: string, factText: string, dedupeKey: string): { turnId: string } | { deduplicated: true } {
+    const created = this.createProgramFactTurn(conversationId, kind, factText, dedupeKey);
+    if ('turnId' in created) this.enqueue(created.turnId);
+    return created;
+  }
+
+  /** 派发前准入：与通话相关的事实 / 开口机会此刻是否仍然成立。入队时查过一次；排队、重启恢复和
+   *  请求重试期间情况可能变了（她回拨了、先接通后立刻挂断、先开口了）。 */
   private admitProgramFact(turnId: string | null, conversationId: string): void {
     if (!turnId) return;
-    const fact = this.d.db.prepare("SELECT created_at FROM program_fact_turns WHERE turn_id=? AND kind='invite_missed_opportunity'")
-      .get(turnId) as { created_at: string } | undefined;
-    // 邀请到入队的历史已检查；排队、重启恢复和请求重试期间仍可能发生回拨。
-    if (fact && !missedCallOpportunityIsCurrent(this.d.db, conversationId, fact.created_at)) {
-      throw new ContractError('MISSED_CALL_OPPORTUNITY_SUPERSEDED');
+    const fact = this.d.db.prepare('SELECT kind, created_at FROM program_fact_turns WHERE turn_id=?')
+      .get(turnId) as { kind: string; created_at: string } | undefined;
+    if (!fact) return;
+    if (fact.kind === 'call_opening' || fact.kind === 'proactive_opportunity') {
+      // 开场 / 主动话轮：通话已不在活动状态（先接通后立刻挂断、或已被终结）——机会失效，
+      // 不派发，也就不会产生迟到的开场音频
+      const live = this.d.db.prepare("SELECT 1 FROM voice_call_opportunities o JOIN voice_calls vc ON vc.call_id=o.call_id WHERE o.turn_id=? AND vc.state='active'").get(turnId);
+      if (!live) throw new ContractError('CALL_OPPORTUNITY_SUPERSEDED');
+      return;
+    }
+    // 拒接 / 未接 / 挂断的回应：之后若她已开始下一通电话或有更新的拨号请求，这件旧事不再回应
+    if (fact.kind === 'call_rejected' || fact.kind === 'call_ended') {
+      const dedupe = this.d.db.prepare('SELECT dedupe_key FROM program_fact_turns WHERE turn_id=?').get(turnId) as { dedupe_key: string } | undefined;
+      const endedCallId = fact.kind === 'call_ended' && dedupe?.dedupe_key.startsWith('call_ended:') ? dedupe.dedupe_key.slice('call_ended:'.length) : null;
+      if (!callEventResponseIsCurrent(this.d.db, conversationId, fact.created_at, endedCallId)) throw new ContractError('CALL_EVENT_RESPONSE_SUPERSEDED');
+    } else if (fact.kind === 'invite_missed_opportunity') {
+      if (!callEventResponseIsCurrent(this.d.db, conversationId, fact.created_at)) throw new ContractError('MISSED_CALL_OPPORTUNITY_SUPERSEDED');
     }
   }
 
@@ -287,9 +308,18 @@ export class TurnSupervisor {
    *  与聊天落库同源）逐段供给 voice ingress；不经公共事件总线（不进 SSE/UI 面）。
    *  取消后代际内不再供给（与 publishSegments 同一 fence）。 */
   private voiceTaps = new Map<string, (text: string, legacySequenceMarkers: boolean) => void>();
+  /** 只属于某一个话轮的宿主事实（如"上一条回复她听到哪"），随该话轮的提示词进入，派发后随回合收口清除 */
+  private readonly turnNotes = new Map<string, string>();
   registerVoiceTap(turnId: string, onTap: (text: string, legacySequenceMarkers: boolean) => void): () => void {
     this.voiceTaps.set(turnId, onTap);
-    return () => { this.voiceTaps.delete(turnId); };
+    return () => {
+      this.voiceTaps.delete(turnId);
+    };
+  }
+
+  /** 给一个尚未派发的话轮附一条宿主事实（[program_fact] 块；不是用户发言，不写 messages） */
+  noteTurn(turnId: string, fact: string): void {
+    this.turnNotes.set(turnId, fact);
   }
 
   /** 相册重构 P4（03 §3.1）：停止会话当前仍在跑/排队的回合（用户"不吵了"）。只停
@@ -325,6 +355,7 @@ export class TurnSupervisor {
           this.failTurnQuietly(turnId, 'CANCELLED_BEFORE_DISPATCH');
           this.abandonObservationsForTurn(turnId);
           this.voiceTaps.delete(turnId);
+          this.turnNotes.delete(turnId);
         }
         return { stopped: true, generation: null };
       }
@@ -2932,23 +2963,19 @@ export class TurnSupervisor {
     // B4（2026-11-04）：行内括号解释移入 HOST_BOUNDARY_RULES 固定边界（缓存前缀一次声明）；
     // 已实发旧轨迹的长格式逐字保留，新旧格式在新窗口轮出前共存（执行稿 B4 版本边界）。
     const programFact = inputMessage ? null : (d.db.prepare('SELECT fact_text, kind FROM program_fact_turns WHERE turn_id = ?').get(turnId) as { fact_text: string; kind: string } | undefined ?? null);
-    // B4：一次性待消费程序事实（现网用例=通话结束）——仅随正常文字轮附带：
-    // ①本轮输入存在（正常用户消息）②不是通话轮（通话中文字输入≠通话结束，B5 缩小打字依赖此区分）
-    // ③该会话当前无 active 通话（事实仍真实时才说）。多个待消费事实按创建序全量附带。
-    const pendingFacts = inputMessage && !this.isCallTurnMessage(inputMessage.id)
-      ? (d.db.prepare("SELECT id, fact_text FROM pending_program_facts WHERE conversation_id=? AND consumed_at IS NULL ORDER BY created_at").all(turn.conversation_id) as Array<{ id: string; fact_text: string }>)
-        .filter(() => !isVoiceCallActive(d.db, turn.conversation_id)) // E02：窄能力（与 model-bridge/executor 同源判定）
-      : [];
-    // 只有经 Siren 实时入口登记、实际接着本轮回复流的回合才声明电话模式。
-    // 普通语音附件、通话时键入的消息、以及挂断后从聊天重试都没有本轮通话输出抽头。
-    const liveCallFact = this.voiceTaps.has(turnId) ? `[program_fact]\n${TurnSupervisor.LIVE_CALL_FACT}` : null;
+    // 通话结束 / 拒接 / 未接的回应自协议 v3 起由 Siren 的通话事件作为独立的程序事实话轮调度
+    //（call-events.ts），不再攒成"待消费事实"随下一次文字轮附带。
+    // 只有经 Siren 实时入口登记、实际接着本轮回复流的用户发言回合才声明电话模式；
+    // 程序触发的开口机会（接通开场 / 主动发言）没有 inputMessage，其通话说明已在 programFact 中唯一提供。
+    const liveCallFact = this.voiceTaps.has(turnId) && inputMessage ? `[program_fact]\n${TurnSupervisor.LIVE_CALL_FACT}` : null;
+    const turnNote = this.turnNotes.get(turnId) ?? null;
     const prompt = [
       ...assembledContext.segments.flatMap((seg) => {
         const block = `[${seg.source}]\n${seg.text}`;
         return seg.source === 'user_input' && liveCallFact ? [liveCallFact, block] : [block];
       }),
       ...(programFact ? [`[program_fact]\n${programFact.fact_text}`] : []),
-      ...pendingFacts.map((f) => `[program_fact]\n${f.fact_text}`),
+      ...(turnNote ? [`[program_fact]\n${turnNote}`] : []),
     ].join('\n\n');
     const inputHash = effective.hash || sha256Hex(effective.content);
 
@@ -3434,16 +3461,6 @@ export class TurnSupervisor {
       // 日志字段为标量合同：安全证据逐键展开（evidence 本身已是白名单标量键）
       d.logger.warn('sdk_error_evidence', { turn_id: turnId, attempt_id: attempt.id, code: result.errorCode, ...result.errorEvidence });
     }
-    // B4：一次性程序事实核销——本 attempt 有真实派发证据即核销（模型已见过该事实；
-    // 失败/中断但不曾派发=保留待下一轮重试，不丢事实也不重复发送）。D05/D06 同口径。
-    if (pendingFacts.length > 0 && d.db.prepare('SELECT 1 FROM provider_requests WHERE attempt_id=? AND dispatch_started_at IS NOT NULL LIMIT 1').get(attempt.id)) {
-      const consumeNow = new Date().toISOString();
-      tx(d.db, () => {
-        d.db.prepare(`UPDATE pending_program_facts SET consumed_at=? WHERE id IN (${pendingFacts.map(() => '?').join(',')}) AND consumed_at IS NULL`)
-          .run(consumeNow, ...pendingFacts.map((f) => f.id));
-      });
-    }
-
     // A native SDK turn can consume tools before a later subscription rejection.
     // Preserve that actual protocol work so the next OR turn cannot replay it.
     // C03（四仓审计 20261106）：OR 工具轮失败同样保留已发协议（failedLoop 现在对

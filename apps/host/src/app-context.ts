@@ -39,6 +39,7 @@ import { RuntimeSettingsService } from './runtime/runtime-settings.ts';
 import { SystemAlertService } from './observability/system-alerts.ts';
 import { MediaService } from './media/assets.ts';
 import { VoiceService } from './media/voice.ts';
+import { callHotwords } from './modules/voice/call-service.ts';
 import { BackgroundSettingsService } from './runtime/background-settings.ts';
 import { BackgroundScheduler } from './runtime/background-scheduler.ts';
 import { runMediaBackfillTick } from './media/index/backfill.ts';
@@ -533,6 +534,7 @@ export class Host {
       db, sirenCall, media, messages, events,
       // RB01（复审 20261106）：accept_call 建呼也走统一 Sol 作业失效触发
       surfacing: surfacing.enabled ? surfacing : null,
+      hotwords: () => callHotwords(opts.config),
     });
     // P04.1：conversation 域（conversation_read/chat_send_text/chat_send_attachment）
     (await import('./modules/conversation/module.ts')).registerConversationCapabilities(capabilityRegistry, {
@@ -763,13 +765,8 @@ export class Host {
       .then(result => {
         if (result.ended || result.skipped) this.logger.warn('voice_calls_reconciled', { ...result });
       })
-      // A08（联合审计 2026-10-27）：自然未接的一次可选留言机会——同一对账周期消费，
-      // 幂等身份收敛重复事件/重启；串行入口（submitProgramFactTurn）提交，不等待后继轮
-      .then(() => import('./integrations/siren/missed-calls.ts'))
-      .then(({ consumeMissedCallOpportunities }) => consumeMissedCallOpportunities(this.db, sirenRef,
-        (kind, factText, dedupeKey) => { this.supervisor.submitProgramFactTurn('primary', kind, factText, dedupeKey); },
-        this.callReconcileAbort.signal))
-      .then(r => { if (r.submitted > 0 || r.skipped_superseded > 0) this.logger.info('missed_call_opportunities', { ...r }); })
+      // 未接 / 拒接 / 挂断的回应机会自协议 v3 起由 Siren 的通话事件送达 /v1/call-events，
+      // 不再在这里轮询 Siren 的邀请列表（旧 missed-calls.ts 已退役）
       .catch(error => this.logger.warn('voice_calls_reconcile_failed', { code: stableErrorCode(error) }))
       .finally(() => { this.callReconcileWork = null; });
   }
