@@ -42,6 +42,7 @@ const historyDay = (x:string,timezone:string):string => {
   if(!formatter){formatter=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'});historyFormatters.set(timezone,formatter)}
   return formatter.format(value)
 }
+const sdkProbeExpired = '本次发送时，Claude SDK 的本机验证已过期。消息已保存，验证恢复后可重试。'
 const retryReasons: Record<string,string> = {
   RETRY_NOT_LATEST:'这条之后已有新消息，仅保存修改，不重新生成后续对话。',
   RETRY_CONVERSATION_BUSY:'当前正在回复，请等本轮结束。',
@@ -329,7 +330,7 @@ export class EstomagoClient {
         replyState:m.reply_status?.state,
         canEdit:m.speaker==='owner'&&m.mutation_status?.can_edit===true,
         canRetry:m.speaker==='owner'&&Boolean(this.edits.has(m.id)?this.edits.get(m.id)!.resend:(m.id===latestOwner&&m.sequence===latestSequence&&m.reply_status?.can_retry&&!this.running.size)),
-        retryReason:retryReasons[m.reply_status?.reason]??undefined,editPending:this.editBusy.has(m.id),editUnconfirmed:this.edits.has(m.id)&&!this.editBusy.has(m.id),
+        retryReason:[m.reply_status?.failure_code==='SDK_PROBE_EVIDENCE_EXPIRED' ? sdkProbeExpired : '', retryReasons[m.reply_status?.reason]].filter(Boolean).join(' ')||undefined,editPending:this.editBusy.has(m.id),editUnconfirmed:this.edits.has(m.id)&&!this.editBusy.has(m.id),
       })
     }
     for(const id of this.running){
@@ -373,7 +374,7 @@ export class EstomagoClient {
     }
     if(id&&data.kind==='turn.started'){this.running.add(id);this.markReplyState(id,'running',data.attempt_id);this.render()}
     if(id&&data.kind==='turn.status'){
-      this.markReplyState(id,data.state,data.attempt_id)
+      this.markReplyState(id,data.state,data.attempt_id,data.reason)
       if(data.state==='running')this.running.add(id)
       else {
         this.running.delete(id)
@@ -381,7 +382,8 @@ export class EstomagoClient {
           const reason=typeof data.reason==='string'?data.reason:''
           // DBG-01（包2 2026-11-16）：有脱敏具体原因（detail）时直接展示——不再一律"可在活动日志查看状态"
           const detail=typeof data.detail==='string'&&data.detail.trim()?data.detail.trim():''
-          this.notify(reason.split(':')[0]==='DS_PROTOCOL_HISTORY_REQUIRES_NEW_WINDOW'
+          this.notify(reason==='SDK_PROBE_EVIDENCE_EXPIRED' ? sdkProbeExpired
+            :reason.split(':')[0]==='DS_PROTOCOL_HISTORY_REQUIRES_NEW_WINDOW'
             ?'旧窗口缺少此前已发送的模型协议内容。请通过正常手动换窗选择原文后继续；已有历史保持不变，本轮没有发出模型请求。'
             :reason.split(':')[0]==='MODEL_VISION_UNAVAILABLE'
             ?'暂时无法核实模型的图片能力，本轮未发送；消息已保存，请稍后重试。'
@@ -433,9 +435,10 @@ export class EstomagoClient {
     if(index<0)steps.push(step);else steps[index]=step
     this.toolSteps.set(turnId,steps)
   }
-  private markReplyState(turnId:string,state:string,attemptId?:string) {
+  private markReplyState(turnId:string,state:string,attemptId?:string,failureCode?:string) {
     for(const [id,m] of this.raw){if(m.speaker==='owner'&&m.turn_id===turnId){
-      this.raw.set(id,{...m,reply_status:{...m.reply_status,state,attempt_id:attemptId??m.reply_status?.attempt_id,can_retry:false}})
+      this.raw.set(id,{...m,reply_status:{...m.reply_status,state,attempt_id:attemptId??m.reply_status?.attempt_id,
+        failure_code:state==='blocked'&&failureCode==='SDK_PROBE_EVIDENCE_EXPIRED'?failureCode:undefined,can_retry:false}})
       const refresh=this.replyRefreshes.get(id);if(refresh)refresh.dirty=true
     }}
   }

@@ -2695,6 +2695,12 @@ export class TurnSupervisor {
       this.blockAttempt(attempt.id, turnId, turn.conversation_id, `RUNTIME_NOT_READY:${d.runnerSelection.reasons.map(codeOf).join(';')}`, 'blocked');
       return;
     }
+    if (dv !== null && gate.state !== 'READY') {
+      const expired = gate.reasons.every(reason => reason.startsWith('probe_stale:'));
+      this.blockAttempt(attempt.id, turnId, turn.conversation_id,
+        expired ? 'SDK_PROBE_EVIDENCE_EXPIRED' : 'IDENTITY_NOT_READY:IDENTITY_GATE_BLOCKED', 'blocked');
+      return;
+    }
     if (dv !== null && (!materials?.identityText || !materials?.rulesText)) {
       // §2.1：信封驱动（OR/DS）首条生成前必须有批准身份/规则材料——与 SDK 同一 gate，不提供默认人格
       this.blockAttempt(attempt.id, turnId, turn.conversation_id, 'IDENTITY_NOT_READY:ENVELOPE_DRIVER_MISSING_APPROVED_MATERIALS', 'blocked');

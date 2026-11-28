@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { resolveStateRoot, buildPaths, defaultLogRoot } from './config/paths.ts';
 import { loadConfig } from './config/load.ts';
+import { startLocalProbeRenewal } from './identity/probe-renewal.ts';
 import { Host } from './app-context.ts';
 import { acquireInstanceLock } from './runtime/instance-lock.ts';
 
@@ -20,10 +21,16 @@ async function main(): Promise<void> {
   const host = await Host.create({ stateRoot, config, logDir: defaultLogRoot(process.env.ESTOMAGO_HOME), bind, port });
   await host.start();
 
+  const stopProbeRenewal = startLocalProbeRenewal({
+    db: host.db, stateRoot, sourcePath, days: config.identity.probe_evidence_max_age_days,
+    onFailure: () => host.logger.warn('sdk_probe_renewal_failed', {}),
+  });
+
   const pidFile = path.join(paths.runDir, 'host.pid');
   fs.writeFileSync(pidFile, String(process.pid));
   const shutdown = (signal: string): void => {
     // AUD-10：先完全停止（含 stopAll deadline），成功后才清 pidfile 与锁
+    stopProbeRenewal();
     void host
       .stop()
       .catch(() => undefined)

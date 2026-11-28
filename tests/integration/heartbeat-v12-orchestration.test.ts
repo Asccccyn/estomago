@@ -24,11 +24,9 @@ import { sha256Hex } from '../../apps/host/src/util/id.ts';
 import { readHeartbeatProjection } from '../../packages/contracts/src/heartbeat.ts';
 import { makeFixtureToolsResident, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
 
+import { CARDS, seedDeliveredCards } from '../helpers/heartbeat-history.ts';
+
 const MODEL = 'anthropic/claude-fixture-exact';
-const CARDS = Array.from({ length: 10 }, (_, index): HeartbeatSource => ({
-  kind: 'moments', namespace: 'content', id: `fixture-${index + 1}`, revision: 2,
-  identity: `content:moments:fixture-${index + 1}`, permissionScope: 'primary',
-}));
 const REVEAL = '这是一段只属于已揭牌工具结果的合成内容';
 const usage = {
   prompt_tokens: 2100, completion_tokens: 7,
@@ -143,32 +141,7 @@ async function fixture(t: TestContext, candidates: HeartbeatSource[] = CARDS, so
     }
   }
   function seedNineCards() {
-    // Represent earlier settled heartbeats by exercising the real deck and
-    // evidence ledger. This test then drives the tenth selection via the host.
-    const at = new Date(Date.now() - 3_100_000).toISOString();
-    for (let number = 2; number <= 10; number++) {
-      const runId = `history-heartbeat-${number}`;
-      const operationId = `history-card-${number}`;
-      const providerRequestId = `history-request-${number}`;
-      host.db.prepare(`
-        INSERT INTO background_runs(id,task_id,conversation_id,actor_id,kind,task_revision,occurrence_key,state,created_at,updated_at)
-        VALUES(?,'fixture-history','primary','jiaming','keepwarm',1,?,'running',?,?)
-      `).run(runId, runId, at, at);
-      const op = { runId, operationId };
-      assert.equal(cards.begin({ runId, businessDate: date, candidates: CARDS })?.mode, 'draw');
-      assert.equal(cards.claim({ ...op, cardNumber: number }).status, 'claimed');
-      assert.equal(cards.recordSource({ ...op, result: 'ready' }).status, 'prepared');
-      const payload = JSON.stringify({ messages: [{ role: 'tool', tool_call_id: operationId,
-        content: JSON.stringify({ heartbeat_card: { operation_id: operationId } }) }] });
-      host.db.prepare(`
-        INSERT INTO provider_requests(id,window_id,purpose,seen_manifest_json,payload_json,background_run_id,dispatch_started_at,created_at)
-        VALUES(?,?,'cache_keepalive','[]',?,?,?,?)
-      `).run(providerRequestId, windowId(), payload, runId, at, at);
-      assert.equal(cards.startDispatch({ ...op, providerRequestId }), true);
-      host.db.prepare('UPDATE provider_requests SET sent_at=? WHERE id=?').run(at, providerRequestId);
-      assert.equal(cards.recordDelivery({ ...op, outcome: 'delivered', providerRequestId }), true);
-      host.db.prepare("UPDATE background_runs SET state='completed' WHERE id=?").run(runId);
-    }
+    seedDeliveredCards(host.db, cards, date, windowId(), 2);
   }
   function latestRun() {
     const row = host.db.prepare(`

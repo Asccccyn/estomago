@@ -30,7 +30,7 @@ const reasons: Record<string, string> = {
 
 type StatusRow = {
   id: string; state: string | null; turn_id: string | null; attempt_id: string | null;
-  attempt_state: string | null; window_id: string | null; active_window_id: string | null;
+  attempt_state: string | null; blocked_reason: string | null; window_id: string | null; active_window_id: string | null;
   window_status: string | null; latest: number; busy: number; route_pending: number;
   has_reply: number; has_tool_activity: number; response_started: number; other_window: number; mutation_frozen: number;
 };
@@ -46,7 +46,7 @@ export class MessageRetryService {
     const owners = messages.filter(m => m.speaker === 'owner');
     if (!owners.length) return messages;
     const rows = this.db.prepare(`
-      SELECT m.id, t.id AS turn_id, t.state, a.id AS attempt_id, a.state AS attempt_state,
+      SELECT m.id, t.id AS turn_id, t.state, a.id AS attempt_id, a.state AS attempt_state, a.blocked_reason,
         a.window_id, c.active_window_id, w.status AS window_status,
         ${MESSAGE_FROZEN_SQL} AS mutation_frozen,
         NOT EXISTS(SELECT 1 FROM messages newer WHERE newer.conversation_id=m.conversation_id AND newer.sequence>m.sequence) AS latest,
@@ -96,6 +96,8 @@ export class MessageRetryService {
         else if (manifest.has(message.id)) reason = 'RETRY_INPUT_IN_HISTORY';
       }
       const reply_status: MessageReplyStatusDto = {
+        ...(row?.attempt_state === 'blocked' && row.blocked_reason === 'SDK_PROBE_EVIDENCE_EXPIRED'
+          ? { failure_code: row.blocked_reason } : {}),
         state: row?.state ?? 'unknown', can_retry: reason === null, reason,
         turn_id: row?.turn_id ?? message.turn_id, attempt_id: row?.attempt_id ?? null,
       };

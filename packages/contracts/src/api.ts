@@ -47,6 +47,8 @@ export type MessageDto = {
 export type MessageReplyStatusDto = {
   state: string;
   can_retry: boolean;
+  /** Public cause of this attempt's failure. reason below describes retry eligibility. */
+  failure_code?: 'SDK_PROBE_EVIDENCE_EXPIRED';
   reason: string | null;
   turn_id: string | null;
   attempt_id: string | null;

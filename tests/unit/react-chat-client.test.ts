@@ -216,6 +216,21 @@ test('图片能力预检失败明确消息已保存、模型未发送，不自�
   }finally{h.client.stop()}
 })
 
+test('SDK 验证过期在实时提示和重载后的消息上可见，新尝试清除旧原因',async()=>{
+  const message = { ...dto('expired','原文'),reply_status:{ state:'blocked', can_retry:true, reason:null,
+    attempt_id:'old', failure_code:'SDK_PROBE_EVIDENCE_EXPIRED' } }
+  const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[message]}):undefined)
+  try {
+    const notice=h.client.snapshot.messages[0].retryReason
+    assert.match(notice!,/本机验证已过期/)
+    assert.equal(h.client.snapshot.messages[0].canRetry,true)
+    h.client.handleEvent({kind:'turn.status',sequence:10,turn_id:'turn-fixture',attempt_id:'old',state:'blocked',reason:'SDK_PROBE_EVIDENCE_EXPIRED'})
+    assert.equal(h.client.snapshot.notice,notice)
+    h.client.handleEvent({kind:'turn.started',sequence:11,turn_id:'turn-fixture',attempt_id:'new'})
+    assert.equal(h.client.snapshot.messages[0].retryReason,undefined)
+  } finally { h.client.stop() }
+})
+
 test('重载恢复失败消息的重试入口；原文重试不追加用户气泡，不动底部草稿',async()=>{
   const failed={...dto('retry-message','原文'),reply_status:{state:'failed',can_retry:true,reason:null,turn_id:'turn-fixture',attempt_id:'old-attempt'}}
   let body:any

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A separate process owns the fake API, fake credentials and synthetic Claude home.
 // Raw bodies stay in a temporary directory; this server never forwards requests.
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -274,12 +275,21 @@ if (process.argv[2] !== '--worker') {
       req.onEvent = event => {
         events.push({mode,event}); onEvent(event);
         if (mode === 'est-host-cancel' && event.kind === 'text_delta' && abortAt === null) {
-          abortAt = Date.now(); supervisor.stop(cancelTurnId);
+          // The chat stop button protects in-flight generation. Observe SDK cancellation at its own boundary.
+          assert.equal(supervisor.stop(cancelTurnId).reason, 'GENERATION_IN_FLIGHT');
+          abortAt = Date.now();
+          req.abortController.abort();
         }
       };
       return runSdkHostQuery(query, req, hostSessions, async () => null, proxyOnlySdkSpawn(baseUrl));
     } };
-    const supervisor = new TurnSupervisor({ db, config, messages: hostMessages, events: hostEvents, identity, windows, trajectory,
+    const { HeartbeatRuntime, heartbeatBusinessDate } = await import('../apps/host/src/modules/heartbeat/runtime.ts');
+    const { ArchiveService } = await import('../apps/host/src/modules/archives/service.ts');
+    const { MediaService } = await import('../apps/host/src/media/assets.ts');
+    const { seedDeliveredCards } = await import('../tests/helpers/heartbeat-history.ts');
+    const heartbeat = new HeartbeatRuntime(db, null, new MediaService(db, paths.mediaDir, config),
+      new ArchiveService({ db, contentClient: null }), hostMessages, hostEvents);
+    const supervisor = new TurnSupervisor({ db, config, heartbeat, messages: hostMessages, events: hostEvents, identity, windows, trajectory,
       runnerSelection: { status: 'ok', runner: nativeRunner }, capabilities: new CapabilityMatrix(config), tools: executor, toolCatalog: registry,
       reasoning: new ReasoningService(db, hostEvents), routing: new RoutingService(db, hostEvents, hostMessages),
       usage: new UsageCollector(db), logger: new Logger(null), activity, reviews, checkpoint, now: () => nowMs });
@@ -319,16 +329,19 @@ if (process.argv[2] !== '--worker') {
     const parentSession = hostSessions.get(hostWindow.id)?.sessionId;
     const messageCount = db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id='primary'").get().n;
     mode = 'est-host-keepwarm'; nowMs = Date.parse(activity.get('primary').last_real_activity_at) + 50 * 60_000 + 1000;
+    seedDeliveredCards(db, heartbeat.cards, heartbeatBusinessDate(new Date(nowMs)), hostWindow.id, 1);
     scheduler.start();
     try { await scheduler.tick(); await supervisor.waitIdle(); } finally { scheduler.stop(); }
-    const keepwarm = db.prepare("SELECT state,result_code,retention FROM background_runs WHERE kind='keepwarm' ORDER BY rowid DESC LIMIT 1").get();
+    const keepwarm = db.prepare("SELECT id,state,result_code,retention FROM background_runs WHERE kind='keepwarm' AND task_id!='fixture-history' ORDER BY rowid DESC LIMIT 1").get();
     summary.push({ mode, ...keepwarm, requests: captures.filter(c => c.mode === mode).length,
       // C08 后 PURE_ACK 已发协议随轨迹提交：断言前缀保持 + 追加（host 事件与 assistant "1"）
       ledgerPrefixKept: (() => { const after = trajectory.forWindow(hostWindow.id).messages; return after.length > beforeKeepwarmMsgs.length && after.slice(0, beforeKeepwarmMsgs.length).every((m, i) => hash(m) === hash(beforeKeepwarmMsgs[i])); })(),
-      messagesUnchanged: messageCount === db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id='primary'").get().n,
+      ackPublished: db.prepare(`SELECT COUNT(*) n FROM messages m JOIN message_revisions r ON r.message_id=m.id AND r.revision=m.current_revision
+        WHERE m.speaker='assistant' AND m.client_message_id LIKE ? AND r.content='1'`).get('heartbeat:'+keepwarm?.id+':%').n === 1,
+      inviteAndAckPublished: messageCount + 2 === db.prepare("SELECT COUNT(*) n FROM messages WHERE conversation_id='primary'").get().n,
       parentSessionUnchanged: parentSession === hostSessions.get(hostWindow.id)?.sessionId });
     console.log(JSON.stringify(summary.at(-1)));
-    if (!captures.some(c => c.mode === mode) || keepwarm?.retention !== 'ephemeral_ack' || !summary.at(-1).ledgerPrefixKept || !summary.at(-1).messagesUnchanged || !summary.at(-1).parentSessionUnchanged) throw Error('HOST_KEEPWARM_FAILED');
+    if (!captures.some(c => c.mode === mode) || keepwarm?.result_code !== 'ack_only' || keepwarm.retention !== 'retained' || !summary.at(-1).ledgerPrefixKept || !summary.at(-1).ackPublished || !summary.at(-1).inviteAndAckPublished || !summary.at(-1).parentSessionUnchanged) throw Error('HOST_KEEPWARM_FAILED');
     mode = 'est-review-batch';
     const reviewMessage = hostMessages.submitUserMessageWithTurn({ conversationId: 'primary', content: 'EST_SYNTHETIC_REVIEW', clientMessageId: mode });
     const review = reviews.create(hostWindow.id, 'primary', hostWindow.revision, [{ id: reviewMessage.message.id, revision: 1, seq: reviewMessage.message.sequence, origin: 'dialogue', visible: true }]);
