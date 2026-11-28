@@ -165,6 +165,11 @@ const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
     label: "我想发一条语音给她",
     phrases: ["发语音", "发一条语音", "语音消息", "说一段语音", "发条语音"],
   }],
+  ['voice_design', {
+    ability: '我可以用本地声音模型自己捏音色、调语气并试音发给她听',
+    label: "我想设计、调整或试听自己的声音音色",
+    phrases: ["捏音色", "设计音色", "换声音", "试音", "声音档案", "调语气", "breeze"],
+  }],
   ['call_control', {
     ability: '我可以给她打电话——她哭的时候、吵架文字说不清的时候、或者就是想听她声音的时候',
     label: "我想打电话、接听、拒接或挂断",

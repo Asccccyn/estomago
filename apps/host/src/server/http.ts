@@ -366,6 +366,9 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (route === 'POST /api/v1/calls/dial' || route === 'GET /api/v1/calls/dial/current'
       || route === 'POST /api/v1/calls' || route === 'GET /api/v1/calls/invites'
       || route === 'GET /api/v1/calls/records'
+      || route === 'GET /api/v1/voice/profiles'
+      || route === 'POST /api/v1/voice/profiles/design'
+      || /^POST \/api\/v1\/voice\/profiles\/([^/]+)\/(rebuild|preview)$/.test(route)
       || /^GET \/api\/v1\/calls\/([^/]+)\/turns\/([^/]+)\/audio\/(user|reply)$/.test(route)
       || /^DELETE \/api\/v1\/calls\/dial\/([^/]+)$/.test(route)
       || /^DELETE \/api\/v1\/calls\/([^/]+)$/.test(route)

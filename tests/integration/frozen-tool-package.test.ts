@@ -125,12 +125,13 @@ test('生产装配：独立 Profile 和锚点、十六项常驻、按需发现�
   try{
     await start();const id=await send();
     const frozen=storedToolset(host!.db,id)!;
-    assert.equal(frozen.catalog.length,57);
+    assert.equal(frozen.catalog.length,58);
     assert.equal(frozen.groups.heartbeat_draw,'C');
     assert.equal(frozen.groups.background_complete,'D');
     assert.equal(Object.values(frozen.groups).filter(g=>g==='C').length,16);
     assert.equal(frozen.groups.wishstar_reply_star,'D');
-    assert.equal(Object.values(frozen.groups).filter(g=>g==='D').length,40);
+    assert.equal(frozen.groups.voice_design,'D');
+    assert.equal(Object.values(frozen.groups).filter(g=>g==='D').length,41);
     assert.deepEqual(Object.keys(frozen.groups).filter(name=>frozen.groups[name]==='T'),['context_review_complete']);
     assert.ok(frozen.initialText!.includes('memory_hold'));
     assert.ok(frozen.initialText!.includes('用 tool_catalog 的 query'));

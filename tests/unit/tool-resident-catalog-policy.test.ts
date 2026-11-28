@@ -39,7 +39,7 @@ test('新窗冻结十六份简明用法与一条工具地图提醒，旧窗和�
   assert.deepEqual(Object.keys(frozen.groups).filter(name => frozen.groups[name] === 'T'), expectedTask);
   assert.equal(frozen.groups.heartbeat_draw, 'C');
   assert.equal(frozen.groups.wishstar_reply_star, 'D');
-  assert.equal(Object.values(frozen.groups).filter(group => group === 'D').length, 40);
+  assert.equal(Object.values(frozen.groups).filter(group => group === 'D').length, 41);
   assert.ok(initial.startsWith('你想记下一件事'));
   assert.equal([...initial.matchAll(/用 tool_catalog 的 query/g)].length, 1);
   assert.match(initial, /发现记错了也可以改/);
@@ -80,6 +80,7 @@ test('自然意图匹配真实工具并一次返回该窗口的完整定义', ()
     ['把刚才那句话收进那条记忆里', 'memory_words_write'],
     ['我要把这句话留进我们的记忆里', 'memory_words_write'],
     ['发一条语音给她', 'chat_send_voice'],
+    ['我想自己捏音色试音', 'voice_design'],
     ['想主动给她打电话', 'call_control'],
     ['帮我改计划', 'plans_write'],
     ['我想在本轮心跳抽卡选号码', 'heartbeat_draw'],

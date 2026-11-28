@@ -67,6 +67,23 @@ export function parseEnvironmentObservation(raw: unknown): CallEnvironmentObserv
   };
 }
 
+const ENV_CLASS_LABELS: Record<string, string> = {
+  nearby_speech: '旁边有人在说话',
+  speech: '附近人声',
+  cat_meow: '猫叫',
+  dog_bark: '狗叫',
+  traffic: '交通/车流声',
+  rain: '雨声/风声',
+  music: '音乐声',
+  laughter: '笑声',
+  cough_sneeze: '咳嗽/喷嚏声',
+  keyboard_typing: '键盘敲击声',
+  door_knock: '门声/敲门声',
+  low_freq_ambient: '低频持续背景声',
+  continuous_ambient_sound: '持续背景声',
+  short_transient_sound: '短促声响',
+};
+
 export class CallEnvironmentStore {
   private readonly byCall = new Map<string, CallEnvironmentObservation>();
 
@@ -99,7 +116,8 @@ export class CallEnvironmentStore {
     const parts: string[] = [];
     for (const ev of obs.events.slice(0, 6)) {
       const kind = ev.duration === 'continuous' ? '持续背景声' : `刚才(${ev.at})听到短促声音`;
-      parts.push(`${kind}:${ev.class}(不确定度:${ev.uncertainty})`);
+      const label = ENV_CLASS_LABELS[ev.class] ?? ev.class;
+      parts.push(`${kind}:${label}(${ev.class}，不确定度:${ev.uncertainty})`);
     }
     const notes: string[] = [`通话环境观察（oído ${obs.analysis_id}，覆盖约 ${obs.coverage.analyzed_s} 秒，截止 ${obs.expires_at}）：`];
     if (parts.length > 0) notes.push(parts.join('；') + '。');

@@ -31,6 +31,7 @@ const PROSE_FIELDS = new Map<string, readonly string[]>([
   ['chat_send_text', ['text']],
   ['chat_send_attachment', ['text', 'content']],
   ['chat_send_voice', ['text', 'tts_script']],
+  ['voice_design', ['display_name', 'description', 'sample_text', 'default_direction', 'text', 'direction']],
   ['image_generate', ['prompt', 'title']],
 ]);
 

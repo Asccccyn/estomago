@@ -261,4 +261,76 @@ if (inviteAction) {
     return json(res, 502, { error: { code: 'siren_invite_transition_failed', message: String((err as Error).message ?? err).slice(0, 120) } });
   }
 }
+// —— 裁定 2（2026-11-27）：owner 面声音档案 / 本地 Breeze TTS 2 声音设计与试音代理（Siren 内部凭据不进前端）——
+if (route === 'GET /api/v1/voice/profiles') {
+  if (!d.sirenCall || d.sirenCall.status !== 'available') {
+    return json(res, 503, { error: { code: 'siren_not_configured', message: '语音服务未配置' } });
+  }
+  try {
+    const data = await d.sirenCall.listVoiceProfiles();
+    return json(res, 200, data ?? { activeTts: '', capabilities: {}, profiles: [] });
+  } catch (err) {
+    return json(res, 502, { error: { code: 'siren_voice_profile_failed', message: String((err as Error).message ?? err).slice(0, 120) } });
+  }
+}
+if (route === 'POST /api/v1/voice/profiles/design') {
+  if (!d.sirenCall || d.sirenCall.status !== 'available') {
+    return json(res, 503, { error: { code: 'siren_not_configured', message: '语音服务未配置' } });
+  }
+  const body = (await readJson(req, d, 32 * 1024)) as Record<string, unknown> | null;
+  if (!body || typeof body['profile_id'] !== 'string' || typeof body['display_name'] !== 'string' || typeof body['description'] !== 'string' || typeof body['sample_text'] !== 'string') {
+    return json(res, 400, { error: { code: 'invalid_body', message: 'profile_id / display_name / description / sample_text 必填' } });
+  }
+  try {
+    const result = await d.sirenCall.designVoiceProfile({
+      profileId: body['profile_id'],
+      displayName: body['display_name'],
+      description: body['description'],
+      sampleText: body['sample_text'],
+      ...(typeof body['seed'] === 'number' ? { seed: body['seed'] } : {}),
+      ...(typeof body['default_direction'] === 'string' ? { defaultDirection: body['default_direction'] } : {}),
+      ...(typeof body['default_emotion'] === 'string' ? { defaultEmotion: body['default_emotion'] } : {}),
+      ...(typeof body['language'] === 'string' ? { language: body['language'] } : {}),
+    });
+    return json(res, 201, result ?? {});
+  } catch (err) {
+    const code = String((err as Error).message ?? err);
+    return json(res, code === 'SIREN_VOICE_BUSY' ? 409 : 502, { error: { code: code.toLowerCase(), message: code.slice(0, 120) } });
+  }
+}
+const voiceProfileAction = /^POST \/api\/v1\/voice\/profiles\/([^/]+)\/(rebuild|preview)$/.exec(route);
+if (voiceProfileAction) {
+  if (!d.sirenCall || d.sirenCall.status !== 'available') {
+    return json(res, 503, { error: { code: 'siren_not_configured', message: '语音服务未配置' } });
+  }
+  const profileId = decodeURIComponent(voiceProfileAction[1]!);
+  const action = voiceProfileAction[2]!;
+  try {
+    if (action === 'rebuild') {
+      const rebuilt = await d.sirenCall.rebuildVoiceProfile(profileId);
+      return json(res, 200, rebuilt ?? {});
+    }
+    const body = (await readJson(req, d, 32 * 1024)) as Record<string, unknown> | null;
+    if (!body || typeof body['text'] !== 'string' || !body['text'].trim()) {
+      return json(res, 400, { error: { code: 'invalid_body', message: 'text 必填' } });
+    }
+    const preview = await d.sirenCall.previewVoiceProfile(profileId, {
+      text: body['text'],
+      ...(typeof body['direction'] === 'string' ? { direction: body['direction'] } : {}),
+      ...(typeof body['emotion'] === 'string' ? { emotion: body['emotion'] } : {}),
+    });
+    if (!preview) return json(res, 503, { error: { code: 'siren_not_configured' } });
+    res.writeHead(200, {
+      'Content-Type': preview.mime,
+      'Content-Length': String(preview.bytes.byteLength),
+      ...(preview.durationMs !== null ? { 'X-Siren-Duration-Ms': String(preview.durationMs) } : {}),
+      ...(preview.completeness ? { 'X-Siren-Completeness': preview.completeness } : {}),
+    });
+    res.end(Buffer.from(preview.bytes));
+    return;
+  } catch (err) {
+    const code = String((err as Error).message ?? err);
+    return json(res, 502, { error: { code: code.toLowerCase(), message: code.slice(0, 120) } });
+  }
+}
 }

@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "3519527768fffb06bbf882886de544d4b01469f6",
+  "baselineCommit": "7f63b04d361b3fc76c829fa17631600d6f0bb4db",
   "order": [
     "memory_hold",
     "memory_recall",
@@ -57,7 +57,8 @@
     "content_creations_read",
     "archives_search",
     "heartbeat_draw",
-    "wishstar_reply_star"
+    "wishstar_reply_star",
+    "voice_design"
   ],
   "deferredOrder": [
     "tool_catalog",
@@ -121,9 +122,10 @@
     "content_creations_read": "td_439172e960f2ab11a08f7703",
     "archives_search": "td_249b4a683b8cc293ef4a3163",
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
-    "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78"
+    "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78",
+    "voice_design": "td_adee46153a6f60d6bd997de3"
   },
-  "toolsSha256": "ca6a3d09326734959713692e5c0a80cc8550ff2d5ad907ca8537409d35da555a",
+  "toolsSha256": "b5230189393a5c1c9ceee09115e791e5607f5dc030920a34c451d84dd895c6dd",
   "tools": [
     {
       "type": "function",
@@ -2868,6 +2870,119 @@
             "reply_ref",
             "text",
             "idempotency_key"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "voice_design",
+        "description": "查看、设计、重建或试听本地语音音色档案（经 Siren 接入本地 Breeze TTS 2）。你可以用自然语言描述自己想要的声音并保存为持久化音色档案，再换不同语气方向试音发到聊天里给宿主用户听。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "list",
+                "design",
+                "preview",
+                "rebuild"
+              ],
+              "description": "list=查看现有音色档案与当前 TTS 能力；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存"
+            },
+            "profile_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "description": "音色档案 ID（design/preview/rebuild 必填，如 zjm_v1）"
+            },
+            "display_name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "design 必填：档案显示名"
+            },
+            "description": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 500,
+              "description": "design 必填：给声音设计模型的自然语言音色描述（声线、年龄感、音色质感、语速节奏等）"
+            },
+            "sample_text": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 200,
+              "description": "design 必填：生成参考音色用的台词（建议自然口语 15-40 字）"
+            },
+            "seed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647,
+              "description": "可选：固定随机种子便于复现同一声线"
+            },
+            "default_direction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "design 可选：该档案的默认语气/表达方向（如“低沉克制，语速稍慢”）"
+            },
+            "default_emotion": {
+              "type": "string",
+              "enum": [
+                "neutral",
+                "warm",
+                "happy",
+                "sad",
+                "angry",
+                "teasing",
+                "sleepy",
+                "excited",
+                "surprised"
+              ],
+              "description": "design 可选：默认情绪"
+            },
+            "language": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16,
+              "description": "design 可选：语言标签（默认 zh-CN）"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "description": "preview 必填：试音台词（1-300 字）"
+            },
+            "direction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "preview 可选：本次试音的临时语气方向（如“轻声耳语，放慢一点”或“含笑轻松”）"
+            },
+            "emotion": {
+              "type": "string",
+              "enum": [
+                "neutral",
+                "warm",
+                "happy",
+                "sad",
+                "angry",
+                "teasing",
+                "sleepy",
+                "excited",
+                "surprised"
+              ],
+              "description": "preview 可选：本次试音情绪"
+            },
+            "deliver_to_chat": {
+              "type": "boolean",
+              "description": "可选：生成试音后是否发一条语音消息到聊天给宿主用户听（默认 true）"
+            }
+          },
+          "required": [
+            "action"
           ],
           "additionalProperties": false
         }
