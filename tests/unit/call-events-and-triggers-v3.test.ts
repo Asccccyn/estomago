@@ -130,7 +130,7 @@ test('P5-1：/v1/chat/stream 支持 call_opening 触发话轮（空 text + admit
     assert.ok(!prompts[0]!.includes('接下来是她刚在这通电话里对你说的话'), '开场机会不混入“她刚说的话”冲突提示');
     assert.equal((c.db.prepare("SELECT COUNT(*) n FROM messages WHERE speaker='owner'").get() as { n: number }).n, 0, '开场话轮不伪造用户消息');
 
-    // 3) 下一轮用户说话带 playback_report：区分已生成 vs 她实际听到
+    // 3) 下一轮用户说话带 playback_report：合同兼容接纳，但不注入播报进度/插话位置提示（避免影响模型说话长度）
     const u1 = c.postStream('/v1/chat/stream', {
       conversation_id: 'primary', call_id: 'call-p5-1', turn_id: 'user-1', modality: 'voice_call', text: '嗯听到了，我问你一件事',
       playback_report: [{
@@ -141,7 +141,9 @@ test('P5-1：/v1/chat/stream 支持 call_opening 触发话轮（空 text + admit
     const u1Frames = await u1.done;
     assert.equal(u1Frames[0]?.['type'], 'admitted');
     assert.equal(u1Frames.at(-1)?.['type'], 'done');
-    assert.ok(prompts[1]!.includes('已播完 1/3 段') && prompts[1]!.includes('约 50%') && prompts[1]!.includes('第 3 段起'), prompts[1]);
+    assert.ok(!prompts[1]!.includes('播放器实况'), '不向模型注入播放器实况/插话进度提示');
+    assert.ok(!prompts[1]!.includes('已播完'), '不向模型注入已播完段落提示');
+    assert.ok(!prompts[1]!.includes('第 3 段起'), '不向模型注入未播完段落提示');
     assert.ok(!prompts[1]!.includes('没听到的内容她并不知道'), '不从播放器渲染推断本人注意力');
   } finally {
     if (oldTok === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldTok;

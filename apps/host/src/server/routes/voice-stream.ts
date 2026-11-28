@@ -12,7 +12,6 @@ import {
   callTriggerDedupeKey,
   callTriggerFactKind,
   parseCallTrigger,
-  playbackReportNote,
   type CallTrigger,
 } from '../../modules/voice/call-triggers.ts';
 
@@ -24,7 +23,7 @@ import {
 //   - 普通用户话轮：text 非空；正文走 submitUserMessageWithTurn + 语音抽头。
 //   - 程序触发话轮（trigger: call_opening | proactive_opportunity）：text 允许为空串；开册 program_fact_turns +
 //     登记 voice_call_opportunities（供取消接口与派发前复核），接好抽头后再 enqueue；机会取消/失效按 done 收口。
-//   - playback_report：把上一条通话回复“已生成 vs 她实际听到”作为本轮 turnNote 注入上下文。
+//   - playback_report：合同兼容字段，不再作为上下文提示注入模型（避免播报进度/插话位置提示影响模型说话长度）。
 export async function handleVoiceChatStream(req: IncomingMessage, res: ServerResponse, d: RequestDeps): Promise<void> {
   const ndjsonError = (status: number, message: string): void => {
     try { res.writeHead(status, { 'Content-Type': 'application/x-ndjson' }); res.end(JSON.stringify({ type: 'error', message }) + '\n'); } catch { /* 已断 */ }
@@ -108,13 +107,12 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
   // 生命周期重构（R3，20261104）：真实话轮经通话 WS 抵达=会话确已建立的本地硬证据
   d.db.prepare('UPDATE voice_calls SET connected_at=COALESCE(connected_at, ?) WHERE call_id=?').run(nowIso, callId);
 
-  const playbackNote = playbackReportNote(input.playback_report);
-  // 复审 D10：环境观察不在接纳时固化为静态字符串——改为派发前懒求值，
-  // 真正取得会话锁准备派发模型时重新检查通话仍 active 且观察仍在 TTL 内，过期或挂断则不注入。
+  // 复审 D10 + 2026-11-28 用户裁定：不再把 playback_report（插话/播到第几段）注入模型提示，
+  // 避免影响模型说话长度；仅在派发前懒求值仍有效的通话环境观察快照。
   const buildTurnNote = (): string | null => {
     const liveCall = d.db.prepare('SELECT state FROM voice_calls WHERE call_id=?').get(callId) as { state: string } | undefined;
     const freshEnv = liveCall?.state === 'active' ? (d.callEnvironment?.snapshotNote(callId) ?? null) : null;
-    return [playbackNote, freshEnv].filter((x): x is string => Boolean(x)).join('\n') || null;
+    return freshEnv || null;
   };
 
   // —— 审计修复（电话准备阶段取消失效）：幂等接纳完成后、第一次异步操作之前，
