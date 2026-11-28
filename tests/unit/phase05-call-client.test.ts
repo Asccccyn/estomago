@@ -1,254 +1,261 @@
-import { test } from 'node:test';
+// 语音升级（2026-11-27，协议 v3）：正式通话面板的 CallClient 全链路。
+// 真实 CallClient + 真实 AudioWorklet 处理器，只替换浏览器边界（WS / AudioContext / 麦克风）。
+// 按执行稿的时序验证：她起声只暂停播放；思考期间不抢播；交棒后旧尾句从原游标续播、
+// 新回复排在其后；真正播完才回执；缺包不补静音；明确舍弃；静音；挂断是硬终结。
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CallClient } from '../../apps/web/react/src/call-client.ts';
+import {
+  CONTEXT_RATE,
+  audio,
+  audibleSamples,
+  hangupAll,
+  installCallAudioFakes,
+  newClient,
+  openClient,
+  recordEvents,
+  sendPcmFrame,
+  sendSegment
+} from '../helpers/call-audio-fakes.ts';
 
-const sent: Array<{ kind: 'text'; obj: Record<string, unknown> } | { kind: 'binary'; samples: Int16Array }> = [];
-const decodedPcm: number[][] = [];
-const notices: string[] = [];
-const errors: string[] = [];
-const states: string[] = [];
-const available: boolean[] = [];
-const audioSources: Array<{ startAt: number; stopped: boolean; started: boolean; stop(): void; start(at: number): void; onended: (() => void) | null }> = [];
-const audioContexts: FakeAudioContext[] = [];
-const workletPorts: Array<{ onmessage: unknown }> = [];
-const wsInstances: Array<InstanceType<typeof FakeWebSocket>> = [];
+await installCallAudioFakes();
 
-let serverDispatch: (data: unknown) => void = () => undefined;
-class FakeWebSocket {
-  static OPEN = 1;
-  static CONNECTING = 0;
-  readyState = 1;
-  binaryType = 'binary';
-  onmessage: ((ev: { data: unknown }) => void) | null = null;
-  onclose: ((ev: { code: number }) => void) | null = null;
-  onerror: (() => void) | null = null;
-  onopen: (() => void) | null = null;
-  readonly url: string;
-  constructor(url: string) { this.url = url; serverDispatch = (d) => this.onmessage?.({ data: d }); wsInstances.push(this); }
-  send(data: unknown): void {
-    if (typeof data === 'string') sent.push({ kind: 'text', obj: JSON.parse(data) as Record<string, unknown> });
-    else sent.push({ kind: 'binary', samples: new Int16Array(data as ArrayBuffer) });
-  }
-  close(): void { this.readyState = 3; }
-}
-class FakeAudioContext {
-  sampleRate = 16000; state = 'running'; currentTime = 0;
-  readonly destination = {};
-  async resume(): Promise<void> { /* stub */ }
-  async close(): Promise<void> { this.state = 'closed'; }
-  createMediaStreamSource(): { connect(): void } { return { connect() { /* stub */ } }; }
-  createBuffer(_ch: number, len: number, rate: number): { copyToChannel(frames: Float32Array): void } {
-    assert.equal(rate, 16000);
-    return {
-      copyToChannel: (frames: Float32Array): void => { assert.equal(frames.length, len); decodedPcm.push(Array.from(frames)); }
-    };
-  }
-  createBufferSource(): { buffer: unknown; connect(): void; start(at: number): void; stop(): void; onended: (() => void) | null } {
-    const src = { startAt: -1, started: false, stopped: false, buffer: null as unknown, onended: null as (() => void) | null,
-      connect() { /* stub */ },
-      start(at: number): void { src.startAt = at; src.started = true; },
-      stop(): void { src.stopped = true; } };
-    audioSources.push(src);
-    return src;
-  }
-  readonly audioWorklet = { addModule: async (): Promise<void> => { /* stub */ } };
-  constructor() { audioContexts.push(this); }
-}
-class FakeWorkletNode {
-  readonly port = { onmessage: null as unknown };
-  constructor() { workletPorts.push(this.port); }
-  disconnect(): void { /* stub */ }
-}
-const g = globalThis as unknown as Record<string, unknown>;
-g.WebSocket = FakeWebSocket;
-g.AudioContext = FakeAudioContext;
-g.AudioWorkletNode = FakeWorkletNode;
-Object.defineProperty(g, 'isSecureContext', { value: true, configurable: true });
-Object.defineProperty(g, 'navigator', { value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) } }, configurable: true });
-(g.URL as Record<string, unknown>).createObjectURL = (): string => 'blob:fake';
-(g.URL as Record<string, unknown>).revokeObjectURL = (): void => undefined;
+/** 每毫秒的上下文输出采样数 */
+const PER_MS = CONTEXT_RATE / 1000;
+/** 默认 PCM 帧的幅度（0x0101 / 32768） */
+const LEVEL = 0x0101 / 32768;
+/** 换一个幅度，便于在输出里区分不同片段 */
+const OTHER = 0x0303 / 32768;
 
-const serverSend = (message: Record<string, unknown>): void => serverDispatch(JSON.stringify(message));
-const texts = (type: string) => sent.filter((item) => item.kind === 'text' && item.obj.t === type).map((item) => item.kind === 'text' ? item.obj : {});
-const binary = () => sent.filter((item) => item.kind === 'binary').map((item) => item.kind === 'binary' ? item.samples : new Int16Array());
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-const mic = (ms: number, amplitude: number, capturedAt = audioContexts.at(-1)!.currentTime): void => {
-  const samples = new Float32Array(Math.round(16 * ms)).fill(amplitude);
-  const receive = workletPorts.at(-1)!.onmessage as (event: { data: { samples: Float32Array; capturedAt: number } }) => void;
-  receive({ data: { samples, capturedAt } });
-};
-const play = (streamId: string, sequence: number, raw: ArrayBuffer, inputId?: unknown): void => {
-  serverSend({ t: 'pcm', stream_id: streamId, sequence, rate: 16000, bytes: raw.byteLength, input_id: inputId });
-  serverDispatch(raw);
-};
-const state = (value: string, inputId?: unknown) => serverSend({ t: 'state', state: value, input_id: inputId });
+test.beforeEach(() => audio.reset());
+test.afterEach(() => hangupAll());
 
-async function connected() {
-  for (const entries of [sent, decodedPcm, notices, errors, states, available, audioSources, audioContexts, workletPorts]) entries.length = 0;
-  const client = new CallClient('ws://127.0.0.1:1/ws/call/synthetic', 'test-token', {
-    onState: (value) => states.push(value), onInputAvailable: (value) => available.push(value),
-    onPartial: () => undefined, onFinal: () => undefined, onReply: () => undefined,
-    onNotice: (note) => notices.push(note), onError: (message) => errors.push(message), onMicLevel: () => undefined,
-  });
-  const pending = client.connect();
-  wsInstances.at(-1)!.onopen!();
-  await pending;
-  assert.deepEqual(texts('ready')[0]?.capabilities, { playback_drain: true, voice_interrupt: true });
-  serverSend({ t: 'ready', protocol: 2, capabilities: { voice_interrupt: true } });
-  state('idle');
-  await sleep(0);
-  assert.equal(available.at(-1), true);
-  assert.equal(states.at(-1), 'listening');
-  return client;
+function countAt(chunk: Float32Array, value: number): number {
+  let total = 0;
+  for (let i = 0; i < chunk.length; i++) if (chunk[i] === value) total += 1;
+  return total;
 }
 
-test('静音和短杂音零上行；确认后等待同一输入 ACK，保留语音开头，700ms 静音收尾短句', async (t) => {
-  const client = await connected();
+test('握手：protocol 3 + 持续采集/游标回执能力；媒体就绪后才发 capture started 与 media_ready；无声期间也持续上传', async (t) => {
+  const { client, socket, log } = await openClient();
   t.after(() => client.hangup());
-  mic(260, 0.005);
-  mic(16, 0.08);
-  mic(240, 0);
-  assert.equal(texts('start').length, 0);
-  assert.equal(binary().length, 0);
-  mic(80, 0.25);
-  mic(80, 0.5);
-  assert.equal(texts('start').length, 0);
-  mic(40, 0.75);
-  const id = texts('start')[0]?.input_id;
-  assert.equal(typeof id, 'string');
-  assert.equal(binary().length, 0, '真实 ACK 前保留话头，不上传');
-  // 装配确认延迟：已确认的短句继续收尾，缓存的 PCM 顺序必须在 end 之前。
-  mic(699, 0);
-  assert.equal(texts('end').length, 0);
-  mic(1, 0);
-  assert.equal(available.at(-1), false);
-  assert.equal(states.at(-1), 'processing');
-  assert.equal(texts('end').length, 0, 'end 同样等待同一输入 ACK');
-  serverSend({ t: 'input_started', input_id: id });
-  assert.deepEqual(binary().map(frame => [frame.length, frame[0]]), [[1280, 8191], [1280, 16383], [640, 24575], [11184, 0], [16, 0]]);
-  assert.deepEqual(sent.at(-1), { kind: 'text', obj: { t: 'end', input_id: id } });
-  state('listening', id); // 服务端处理 start 时的早期 listening。
-  mic(280, 0.5);
-  state('ending', id);
-  state('thinking', id);
-  mic(300, 0.5);
-  assert.equal(texts('start').length, 1);
-  assert.equal(texts('interrupt').length, 0);
-  assert.equal(binary().length, 5);
-  state('listening', id);
-  assert.equal(available.at(-1), true);
-  mic(200, 0.5);
-  assert.equal(texts('start').length, 2);
-  assert.notEqual(texts('start')[1]?.input_id, id);
+  assert.deepEqual(socket.texts('ready')[0], { t: 'ready', protocol: 3, capabilities: { continuous_capture: true, playback_cursor: true } });
+  const captureId = socket.texts('capture')[0]!['capture_id'];
+  assert.equal(typeof captureId, 'string');
+  assert.deepEqual(socket.texts('capture'), [{ t: 'capture', event: 'started', capture_id: captureId }]);
+  assert.deepEqual(socket.texts('media_ready'), [{ t: 'media_ready', capture_id: captureId, output: 'ready' }]);
+  assert.deepEqual(log.connected, [{ handoffDegraded: true, outputBlocked: false }]);
+  assert.equal(log.states.at(-1), 'listening');
+  // 静音 200ms = 10 帧（16k 每帧 320 采样 = 640 字节）：全部上传，没有起声
+  audio.mic(200, 0);
+  assert.equal(socket.binaries().length, 10);
+  assert.ok(socket.binaries().every((frame) => frame.length === 640 && frame.every((sample) => sample === 0)));
+  assert.equal(socket.texts('input_start').length, 0);
 });
 
-test('先收到服务端 listening 也继续保护尾音；pcm_end 和所有真实 onended 才恢复新鲜收音', async (t) => {
-  const client = await connected();
+test('她起声：确认后发 input_start（起点 = 第一帧有声的位置），本地立即暂停播放；她停下思考期间不恢复', async (t) => {
+  const { client, socket, log } = await openClient();
   t.after(() => client.hangup());
-  mic(200, 0.5);
-  const id = texts('start')[0]?.input_id;
-  serverSend({ t: 'input_started', input_id: id });
-  state('listening', id);
-  mic(700, 0);
-  state('ending', id);
-  state('thinking', id);
-  state('speaking', id);
-  const pcm = new Uint8Array([0x00, 0x80, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x40]).buffer;
-  play('reply', 0, pcm, id);
-  play('reply', 1, pcm, id);
-  assert.deepEqual(decodedPcm[0], [-1, -0.5, 0, 0.5]);
-  serverSend({ t: 'pcm_end', stream_id: 'reply', input_id: id });
-  const context = audioContexts.at(-1)!;
-  // 旧客户端靠墙钟排程推算，音频还暂停着就会送 drained。
-  context.state = 'suspended';
-  await sleep(150);
-  assert.equal(texts('playback_drained').length, 0);
-  state('listening', id); // Siren drain 超时兜底先发生。
-  assert.equal(available.at(-1), false);
-  assert.equal(states.at(-1), 'speaking');
-  const before = sent.length;
-  mic(240, 0.9);
-  assert.equal(sent.length, before);
-  assert.ok(audioSources.every(source => !source.stopped));
-  context.state = 'running';
-  audioSources[0]!.onended!();
-  assert.equal(texts('playback_drained').length, 0);
-  assert.equal(available.at(-1), false);
-  context.currentTime = 0.3;
-  audioSources[1]!.onended!();
-  assert.deepEqual(texts('playback_drained'), [{ t: 'playback_drained', stream_id: 'reply' }]);
-  assert.equal(available.at(-1), true);
-  assert.equal(states.at(-1), 'listening');
-  mic(220, 0.9, 0.1); // 播放期间采到、解锁之后才到主线程的回调。
-  assert.equal(texts('start').length, 1);
-  mic(200, 0.25);
-  const nextId = texts('start')[1]?.input_id;
-  assert.notEqual(nextId, id);
-  serverSend({ t: 'input_started', input_id: nextId });
-  assert.equal(binary().length, 3);
-  assert.ok(binary().at(-1)?.every(sample => sample === 8191), '仅上传解锁后的原始新语音');
-  assert.equal(texts('interrupt').length, 0);
-  assert.equal(texts('abort').length, 0);
+  sendSegment(socket, { responseId: 'r1', segmentId: 'r1:1', attemptId: 'att1', frames: 100 }); // 2 秒
+  assert.equal(audibleSamples(audio.renderQuanta(112)), 112 * 128); // char正在说话（112 个量子 ≈ 299ms）
+  audio.mic(300, 0); // 先 300ms 静音：15 帧，位置 4800
+  const uploadedBefore = socket.binaries().length;
+  audio.mic(250, 0.2);
+  const starts = socket.texts('input_start');
+  assert.equal(starts.length, 1); // 起声确认一次只开一个回合
+  assert.equal(starts[0]!['onset_pos'], 15 * 320);
+  // 有声期间的音频照样全部上传：先上传、再检测，音头不会在确认窗里丢掉
+  assert.equal(socket.binaries().length, uploadedBefore + 13);
+  // 本地立即暂停：之后渲染全是静音（消费游标冻结，缓冲保留）
+  assert.equal(audibleSamples(audio.renderMs(500)), 0);
+  const paused = socket.texts('playback').at(-1)!;
+  assert.equal(paused['state'], 'paused');
+  assert.equal(paused['reason'], 'user_speaking');
+  assert.equal(typeof paused['pos'], 'number');
+  const inputId = String(starts[0]!['input_id']);
+  socket.json({ t: 'input_opened', input_id: inputId });
+  socket.json({ t: 'draft', input_id: inputId, revision: 1, text: '今天' });
+  socket.json({ t: 'input_state', input_id: inputId, state: 'thinking_wait' });
+  audio.mic(1000, 0); // 她停了一秒
+  assert.equal(audibleSamples(audio.renderMs(500)), 0); // 旧尾句不抢播
+  assert.equal(socket.texts('input_start').length, 1);
+  assert.deepEqual(log.drafts.at(-1), '今天');
+  assert.deepEqual(log.inputs.at(-1), ['thinking_wait', undefined]);
+  // 回合内续说：只上报有声转换，不再开新回合
+  audio.mic(220, 0.2);
+  assert.equal(socket.texts('input_start').length, 1);
+  // 15 + 13 + 50 = 第 78 帧重新有声
+  assert.deepEqual(socket.texts('voice').at(-1), { t: 'voice', input_id: inputId, voiced: true, pos: 78 * 320 });
 });
 
-test('真实远端中断停掉旧流并重排新流；作废流的晚到 PCM 和 pcm_end 均被丢弃', async (t) => {
-  const client = await connected();
+test('她交棒：旧回复从暂停位置续播（不重播已听部分、不跳过），新回复的音频排在旧内容之后', async (t) => {
+  const { client, socket, log } = await openClient();
   t.after(() => client.hangup());
-  const pcm = new Uint8Array(32000).fill(0x10).buffer;
-  state('speaking');
-  play('old', 0, pcm);
-  play('old', 1, pcm);
-  assert.equal(audioSources.length, 2);
-  const context = audioContexts.at(-1)!;
-  context.currentTime = 0.2;
-  serverSend({ t: 'interrupted', stream_id: 'old' });
-  assert.ok(audioSources.every(source => source.stopped));
-  play('old', 2, pcm);
-  serverSend({ t: 'pcm_end', stream_id: 'old' });
-  assert.equal(audioSources.length, 2);
-  play('new', 0, pcm);
-  assert.ok(audioSources[2]!.startAt > 0.2 && audioSources[2]!.startAt <= 0.26);
-  audioSources[2]!.onended!(); // 播放节点先完；仍等网络 pcm_end。
-  assert.equal(texts('playback_drained').length, 0);
-  serverSend({ t: 'pcm_end', stream_id: 'new' });
-  assert.deepEqual(texts('playback_drained'), [{ t: 'playback_drained', stream_id: 'new' }]);
-  assert.equal(available.at(-1), false, '本地已经播完仍等 Siren 回 listening');
-  state('listening');
-  assert.equal(available.at(-1), true);
-  context.currentTime = 2;
-  play('following', 0, pcm);
-  assert.ok(audioSources[3]!.startAt > 2 && audioSources[3]!.startAt <= 2.06, '下一轮不会排到已过去的时刻');
+  sendSegment(socket, { responseId: 'r1', segmentId: 'r1:1', attemptId: 'att1', frames: 100 }); // 2 秒
+  const heard = audibleSamples(audio.renderMs(300)); // 听了约 300ms（按 128 采样的量子取整）
+  audio.mic(220, 0.2); // 她起声 → 暂停在当前位置
+  const inputId = String(socket.texts('input_start')[0]!['input_id']);
+  assert.equal(audibleSamples(audio.renderMs(500)), 0);
+  // 交棒前后服务端送来新回复（还没轮到它）
+  sendSegment(socket, { responseId: 'r2', segmentId: 'r2:1', attemptId: 'att2', frames: 25, value: 0x03 }); // 0.5 秒
+  socket.json({ t: 'input_state', input_id: inputId, state: 'finalizing' });
+  socket.json({ t: 'input_committed', input_id: inputId, turn_id: 'turn-1', text: '今天天气怎么样', action: 'resume' });
+  assert.deepEqual(log.finals, ['今天天气怎么样']);
+  assert.deepEqual(log.inputs.at(-1), [null, undefined]);
+  assert.equal(socket.texts('playback').at(-1)!['state'], 'playing');
+  const out = audio.renderMs(2300);
+  // 旧回复剩下的部分在前（不多播也不少播一个采样），新回复的 500ms 在后
+  assert.equal(countAt(out, LEVEL), 2000 * PER_MS - heard);
+  assert.equal(countAt(out, OTHER), 500 * PER_MS);
+  assert.ok(countAt(out, LEVEL) + countAt(out, OTHER) === audibleSamples(out));
+  assert.deepEqual(socket.texts('playback_drained'), [
+    { t: 'playback_drained', response_id: 'r1', segment_id: 'r1:1', attempt_id: 'att1', played_samples: 48000 },
+    { t: 'playback_drained', response_id: 'r2', segment_id: 'r2:1', attempt_id: 'att2', played_samples: 12000 }
+  ]);
 });
 
-test('本轮 ASR 失败显示真实诊断且可继续；静音只结束自己的已发在途输入', async (t) => {
-  const client = await connected();
+test('假起声：服务端作废回合后只恢复旧播放，不产生用户消息；客户端从不发取消类帧', async (t) => {
+  const { client, socket, log } = await openClient();
   t.after(() => client.hangup());
-  mic(200, 0.5);
-  const id = texts('start')[0]?.input_id;
-  serverSend({ t: 'input_started', input_id: id });
+  sendSegment(socket, { responseId: 'r1', segmentId: 'r1:1', attemptId: 'att1', frames: 100 });
+  audio.renderMs(200);
+  audio.mic(220, 0.2);
+  const inputId = String(socket.texts('input_start')[0]!['input_id']);
+  assert.equal(audibleSamples(audio.renderMs(200)), 0);
+  socket.json({ t: 'input_state', input_id: inputId, state: 'cancelled', reason: 'no_speech' });
+  assert.deepEqual(log.inputs.at(-1), [null, undefined]);
+  assert.deepEqual(log.finals, []);
+  const out = audio.renderMs(1900);
+  assert.equal(countAt(out, LEVEL), 1800 * PER_MS); // 续播剩余的 1800ms
+  assert.equal(socket.texts('playback').at(-1)!['state'], 'playing');
+  // 旧协议的取消/结束类上行帧已删除：整个通话里只能有这些类型
+  const allowed = new Set(['ready', 'capture', 'media_ready', 'input_start', 'voice', 'playback', 'playback_progress', 'playback_drained', 'playback_failed', 'mute', 'hangup', 'ping']);
+  for (const frame of socket.sent) if (frame.kind === 'text') assert.ok(allowed.has(String(frame.obj['t'])), `unexpected frame ${String(frame.obj['t'])}`);
+});
+
+test('回执：segment_end 不等于播完；最后一个采样被渲染后才发 playback_drained；暂停期间不发；出声时定期上报未播水位', async (t) => {
+  const { client, socket } = await openClient();
+  t.after(() => client.hangup());
+  sendSegment(socket, { responseId: 'r1', segmentId: 'r1:1', attemptId: 'att1', frames: 50 }); // 1 秒
+  assert.equal(socket.texts('playback_drained').length, 0); // segment_end 已到，但一个采样都还没播
+  audio.renderMs(400);
+  assert.equal(socket.texts('playback_drained').length, 0); // 播了一部分
+  const progress = socket.texts('playback_progress');
+  assert.ok(progress.length >= 2, `progress reports=${progress.length}`); // 出声期间约每 100ms 一次
+  for (const report of progress) {
+    assert.equal(report['response_id'], 'r1');
+    assert.equal(report['segment_id'], 'r1:1');
+    assert.equal(report['attempt_id'], 'att1');
+  }
+  // 游标单调推进，且"已播"与"未播"相互吻合（共 24000 个采样 = 1000ms）
+  const played = progress.map((report) => Number(report['played_samples']));
+  for (let i = 1; i < played.length; i++) assert.ok(played[i]! >= played[i - 1]!);
+  assert.ok(played.at(-1)! > 0 && played.at(-1)! < 24000, `played=${played.at(-1)}`);
+  assert.equal(progress.at(-1)!['unplayed_ms'], Math.round((24000 - played.at(-1)!) / 24));
+  audio.renderMs(600);
+  assert.deepEqual(socket.texts('playback_drained'), [
+    { t: 'playback_drained', response_id: 'r1', segment_id: 'r1:1', attempt_id: 'att1', played_samples: 24000 }
+  ]);
+  // 暂停中（她在说话）：不产生任何播放回执
+  sendSegment(socket, { responseId: 'r2', segmentId: 'r2:1', attemptId: 'att2', frames: 50 });
+  audio.renderMs(100);
+  audio.mic(220, 0.2);
+  const before = socket.sent.length;
+  audio.renderMs(300);
+  assert.equal(socket.sent.length, before);
+});
+
+test('缺包：序号跳号的片段不补静音——已收前缀照常播完后发 playback_failed(sequence_gap)，其后帧丢弃；后续片段照常', async (t) => {
+  const { client, socket } = await openClient();
+  t.after(() => client.hangup());
+  const spec = { responseId: 'r1', segmentId: 'r1:1', attemptId: 'att1', frames: 0 };
+  sendPcmFrame(socket, spec, 0);
+  sendPcmFrame(socket, spec, 1);
+  sendPcmFrame(socket, spec, 2);
+  sendPcmFrame(socket, spec, 4); // 丢了第 3 帧
+  sendPcmFrame(socket, spec, 5); // 缺包之后的残余：丢弃
+  socket.json({ t: 'segment_end', response_id: 'r1', segment_id: 'r1:1', attempt_id: 'att1', total_samples: 2880 });
+  sendSegment(socket, { responseId: 'r2', segmentId: 'r2:1', attemptId: 'att2', frames: 25, value: 0x03 });
+  const out = audio.renderMs(1200);
+  assert.equal(countAt(out, LEVEL), 60 * PER_MS); // 只有有效前缀的 60ms
+  assert.equal(countAt(out, OTHER), 500 * PER_MS); // 后续片段照常，没有被永远挡住
+  assert.deepEqual(socket.texts('playback_failed'), [
+    { t: 'playback_failed', response_id: 'r1', segment_id: 'r1:1', attempt_id: 'att1', played_samples: 1440, code: 'sequence_gap' }
+  ]);
+  assert.deepEqual(socket.texts('playback_drained').map((frame) => frame['segment_id']), ['r2:1']);
+});
+
+test('明确舍弃：output_discarded 立即移除该回复的待播内容（在播的也停），下一段接着播；用户挂断之外的舍弃不产生 drained', async (t) => {
+  const { client, socket } = await openClient();
+  t.after(() => client.hangup());
+  sendSegment(socket, { responseId: 'r1', segmentId: 'r1:1', attemptId: 'att1', frames: 100 });
+  sendSegment(socket, { responseId: 'r2', segmentId: 'r2:1', attemptId: 'att2', frames: 25, value: 0x03 });
+  audio.renderMs(300);
+  socket.json({ t: 'output_discarded', response_id: 'r1', reason: 'user_discard' });
+  const out = audio.renderMs(600);
+  assert.equal(countAt(out, LEVEL), 0); // r1 剩余部分不再播
+  assert.equal(countAt(out, OTHER), 500 * PER_MS); // 别的回复照常
+  assert.deepEqual(socket.texts('playback_drained').map((frame) => frame['segment_id']), ['r2:1']);
+});
+
+test('静音：停止上传并发 mute，采样位置照常前进；解除静音带当前位置；静音期间不起声', async (t) => {
+  const { client, socket, log } = await openClient();
+  t.after(() => client.hangup());
+  audio.mic(200, 0);
   client.setMuted(true);
-  assert.equal(available.at(-1), false);
-  assert.deepEqual(texts('end'), [{ t: 'end', input_id: id }]);
-  state('ending', id);
-  serverSend({ t: 'error', code: 'asr_timeout', message: 'speech recognition timed out', input_id: id });
-  assert.deepEqual(notices, ['本轮语音处理失败：speech recognition timed out']);
-  assert.deepEqual(errors, []);
-  state('listening', id);
-  assert.equal(states.at(-1), 'listening');
-  const before = sent.length;
-  mic(350, 0.6);
-  assert.equal(sent.length, before);
+  const uploaded = socket.binaries().length;
+  audio.mic(400, 0.2); // 静音期间她说话：不上传、不起声
+  assert.equal(socket.binaries().length, uploaded);
+  assert.equal(socket.texts('input_start').length, 0);
+  assert.deepEqual(log.levels.at(-1), 0);
   client.setMuted(false);
-  assert.equal(available.at(-1), true);
-  mic(200, 0.3);
-  const next = texts('start')[1]?.input_id;
-  assert.notEqual(next, id);
-  state('speaking', id); // 旧 input_id 的迟到通知不改变新轮。
-  assert.equal(available.at(-1), true);
-  serverSend({ t: 'input_started', input_id: next });
-  assert.equal(binary().length, 2);
-  // 用户仍可按挂断键，终止整个通话。
+  // 600ms 共 30 帧：位置前进到 30*320
+  assert.deepEqual(socket.texts('mute'), [
+    { t: 'mute', muted: true, pos: 10 * 320 },
+    { t: 'mute', muted: false, pos: 30 * 320 }
+  ]);
+  audio.mic(220, 0.2);
+  assert.equal(socket.texts('input_start').length, 1);
+  assert.equal(socket.texts('input_start')[0]!['onset_pos'], 30 * 320);
+});
+
+test('挂断：本地立即停采集与播放 → 发 hangup → 关 WS(1000)；之后不再有任何帧，麦克风轨道被释放', async (t) => {
+  const { client, socket } = await openClient();
+  sendSegment(socket, { responseId: 'r1', segmentId: 'r1:1', attemptId: 'att1', frames: 100 });
+  audio.renderMs(100);
   await client.hangup();
-  assert.equal(states.at(-1), 'ended');
-  assert.equal(wsInstances.at(-1)?.readyState, 3);
+  assert.equal(audio.playbackNode().disconnected, true);
+  assert.equal(audibleSamples(audio.renderMs(200)), 0);
+  assert.equal(audio.micTracksStopped, 1);
+  assert.deepEqual(socket.texts('hangup'), [{ t: 'hangup' }]);
+  assert.deepEqual(socket.closes, [{ code: 1000, reason: 'local_hangup' }]);
+  const sent = socket.sent.length;
+  audio.mic(200, 0.2);
+  assert.equal(socket.sent.length, sent);
+  assert.equal(socket.texts('input_start').length, 0);
+  await client.hangup(); // 幂等
+  assert.deepEqual(socket.closes, [{ code: 1000, reason: 'local_hangup' }]);
+});
+
+test('模型主动结束：服务端 ending 时界面显示"正在结束"但仍可说话；服务端 ended 后通话收口', async (t) => {
+  const { client, socket, log } = await openClient();
+  t.after(() => client.hangup());
+  socket.json({ t: 'state', state: 'ending' });
+  assert.equal(log.states.at(-1), 'ending');
+  audio.mic(220, 0.2);
+  assert.equal(socket.texts('input_start').length, 1); // 软结束的等待窗口里她开口 = 撤销
+  socket.json({ t: 'state', state: 'ended' });
+  assert.equal(log.states.at(-1), 'ended');
+  assert.equal(audio.micTracksStopped, 1);
+});
+
+test('服务端拒绝旧协议（4008）：如实提示刷新，不带着旧语义继续', async (t) => {
+  const log = recordEvents();
+  const client = newClient(log.events);
+  const connecting = client.connect();
+  const socket = audio.socket();
+  socket.open();
+  await connecting;
+  socket.remoteClose(4008);
+  assert.equal(log.states.at(-1), 'ended');
+  assert.deepEqual(log.errors, ['通话组件与服务端版本不匹配，请刷新页面后重试']);
 });

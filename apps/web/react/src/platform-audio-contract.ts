@@ -1,5 +1,7 @@
 // B6/N0（2026-10-24）：平台音频适配合同冻结（P2 前的极小合同——具体名称复用现有实现）。
-// 浏览器实现=src/call-client.ts（首例参照）；未来 iOS Swift 模块实现同一合同。
+// 注意：下面的形状是 v3 之前（2026-10-24）的草稿，目前没有使用方。Siren WS 协议已升到 v3：
+// 播放游标按 片段 + 合成尝试 + 采样帧 计量，没有 streamId；交棒由服务端判定，前端不做静音计时发送。
+// 现行浏览器实现见 src/call-client.ts / call-capture.ts / call-player.ts，未来 iOS 模块应以协议 v3 为准。
 // 边界（CallHome 原位吸收 MD §7）：PCM 不经逐帧 JavaScript↔Swift 文本桥接；
 // 页面休眠≠音频会话丢失；采样率/蓝牙路由/AEC/CallKit 激活属原生适配细节，不进对话核心。
 // 本文件只冻结形状，不实现任何平台功能（未写满未来所有平台——按需要再扩）。
@@ -31,6 +33,6 @@ export interface PlatformAudioSession {
 /** 平台工厂：每通电话创建一个会话；实现方负责生命周期（挂断=stop+释放） */
 export type PlatformAudioFactory = () => PlatformAudioSession;
 
-/** 已冻结的输入标识/播放进度语义（与 Siren 协议 v2 对齐；不改协议） */
+/** v3 之前的输入标识/播放进度形状（仅作历史参照；协议 v3 见 src/call-protocol.ts） */
 export type AudioInputIdentity = { inputId: string };
 export type PlaybackProgress = { streamId: string; playedMs: number; basis: 'client_reported' | 'unknown' };

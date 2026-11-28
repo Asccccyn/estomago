@@ -8,6 +8,8 @@
     ],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    // 通话客户端按 Node ESM 实况带 .ts 后缀互相导入：单元测试用类型剥离直接跑这些源文件
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "strict": true,
     "noEmit": true,
