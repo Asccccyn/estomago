@@ -40,6 +40,7 @@ import { SystemAlertService } from './observability/system-alerts.ts';
 import { MediaService } from './media/assets.ts';
 import { VoiceService } from './media/voice.ts';
 import { callHotwords } from './modules/voice/call-service.ts';
+import { CallEnvironmentStore } from './modules/voice/call-environment.ts';
 import { BackgroundSettingsService } from './runtime/background-settings.ts';
 import { BackgroundScheduler } from './runtime/background-scheduler.ts';
 import { runMediaBackfillTick } from './media/index/backfill.ts';
@@ -608,6 +609,7 @@ export class Host {
       oido: oido ?? undefined,
       voiceObservations: voiceObsService,
       callReplyLinks,
+      callEnvironment: new CallEnvironmentStore(),
       sirenCall: sirenCall ?? undefined,
       tools,
       bgExecutorReady,

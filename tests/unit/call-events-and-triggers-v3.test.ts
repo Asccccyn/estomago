@@ -28,6 +28,7 @@ import { RotationReviewService } from '../../apps/host/src/context/rotation-revi
 import { HoldCheckpointService } from '../../apps/host/src/memory/hold-checkpoint.ts';
 import { WindowTrajectoryService } from '../../apps/host/src/runtime/window-trajectory.ts';
 import { VoiceService } from '../../apps/host/src/media/voice.ts';
+import { CallEnvironmentStore } from '../../apps/host/src/modules/voice/call-environment.ts';
 import { handleRequest } from '../../apps/host/src/server/http.ts';
 import { writeApprovedIdentity, readyRuntimePatch, tempRoot, assembleTestTools } from '../helpers.ts';
 
@@ -73,7 +74,8 @@ function compose(root: string, transport: OrTransport) {
     logger: new Logger(null), tools, reviews: new RotationReviewService(db),
     checkpoint: new HoldCheckpointService(db), trajectory: new WindowTrajectoryService(db),
   });
-  const deps = { config, db, events, messages, supervisor, paths: buildPaths(root),
+  const callEnvironment = new CallEnvironmentStore();
+  const deps = { config, db, events, messages, supervisor, paths: buildPaths(root), callEnvironment,
     logger: new Logger(null), auth: { isAuthorized: () => false, verifyToken: () => false, originAllowed: () => true } } as never;
   const post = async (url: string, body: unknown, headers: Record<string, string>) => {
     const res = new NdjsonRes();
@@ -91,7 +93,7 @@ function compose(root: string, transport: OrTransport) {
     });
     return { res, promise, done };
   };
-  return { db, messages, supervisor, post, postStream, close() { db.close(); fs.rmSync(root, { recursive: true, force: true }); } };
+  return { db, messages, supervisor, callEnvironment, post, postStream, close() { db.close(); fs.rmSync(root, { recursive: true, force: true }); } };
 }
 
 test('P5-1：/v1/chat/stream 支持 call_opening 触发话轮（空 text + admitted 首行 + delta + done）与 playback_report 事实注入', async () => {
@@ -225,5 +227,75 @@ test('P5-3：VoiceService.status 接受 contract_version 1.2.0 与 1.1.1，拒�
     delete process.env.TEST_SIREN_TOK;
     db.close();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('P6：environment_observation 带 TTL 快照注入通话上下文，过期/挂断清空且不自触发模型', async () => {
+  const prompts: string[] = [];
+  const transport: OrTransport = async (p) => {
+    prompts.push(JSON.stringify(p.messages));
+    return { status: 200, headers: new Map(), body: frameStream(sse({ id: 'e', choices: [{ delta: { content: '嗯我听见了。' } }] }) + sse({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 3 } }) + DONE) };
+  };
+  const c = compose(tempRoot('p6-env-'), transport);
+  const oldTok = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
+  process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'p6-tok';
+  const auth = { authorization: 'Bearer p6-tok' };
+  try {
+    await c.post('/v1/call-events', {
+      event_id: 'cevt-env-conn', type: 'connected', call_id: 'call-env-1', conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 1, initiator: 'user',
+    }, auth);
+
+    const obsAt = new Date().toISOString();
+    const evRes = await c.post('/v1/call-events', {
+      event_id: 'cevt-env-1', type: 'environment_observation', call_id: 'call-env-1', conversation_id: 'primary',
+      at: obsAt, state_version: 2, initiator: 'server',
+      observation: {
+        observation_id: 'env_run_1', analysis_id: 'run_1', version: 1,
+        window: { from: obsAt, to: obsAt },
+        events: [{ class: 'short_transient_sound', at: obsAt, duration: 'short', uncertainty: 'medium' }],
+        coverage: { analyzed_s: 20, gaps: [] },
+        possibly_contaminated: true,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      },
+    }, auth);
+    assert.equal(evRes.status, 200);
+    assert.equal(evRes.json()['outcome'], 'projected');
+    assert.equal(prompts.length, 0, '环境观察不自行触发模型');
+
+    // 下一次通话话轮携带有效环境快照
+    const turn = c.postStream('/v1/chat/stream', {
+      conversation_id: 'primary', call_id: 'call-env-1', turn_id: 'u-env-1', modality: 'voice_call', text: '刚才外面好像响了一下',
+    }, auth);
+    await turn.done;
+    assert.equal(prompts.length, 1);
+    assert.ok(prompts[0]!.includes('通话环境观察（oído run_1'), prompts[0]);
+    assert.ok(prompts[0]!.includes('short_transient_sound'));
+    assert.ok(prompts[0]!.includes('可能受自身播放声音污染'));
+    assert.ok(prompts[0]!.includes('不得据此断言具体地址'));
+
+    // 挂断清空快照，且迟到环境观察被丢弃
+    await c.post('/v1/call-events', {
+      event_id: 'cevt-env-end', type: 'ended', call_id: 'call-env-1', conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 3, initiator: 'assistant', reason: 'model_hangup', had_session: true,
+    }, auth);
+    assert.equal(c.callEnvironment.snapshotNote('call-env-1'), null);
+    const lateObs = await c.post('/v1/call-events', {
+      event_id: 'cevt-env-late', type: 'environment_observation', call_id: 'call-env-1', conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 4, initiator: 'server',
+      observation: {
+        observation_id: 'env_run_late', analysis_id: 'run_late', version: 2,
+        window: { from: obsAt, to: obsAt },
+        events: [{ class: 'low_freq_ambient', at: obsAt, duration: 'continuous', uncertainty: 'high' }],
+        coverage: { analyzed_s: 20, gaps: [] },
+        possibly_contaminated: false,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      },
+    }, auth);
+    assert.equal(lateObs.json()['outcome'], 'ignored');
+    assert.equal(c.callEnvironment.snapshotNote('call-env-1'), null);
+  } finally {
+    if (oldTok === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldTok;
+    await c.supervisor.stopAll(); c.close();
   }
 });

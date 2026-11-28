@@ -187,6 +187,7 @@ if (estCallEnd) {
       mediaClose = 'siren_unavailable';
     }
     d.db.prepare("UPDATE voice_calls SET state='ended', ended_at=? WHERE call_id=?").run(new Date().toISOString(), callId);
+    d.callEnvironment?.clear(callId);
     // 结束回应机会由 Siren 的 ended 通话事件统一送达 /v1/call-events（幂等、防迟到），此处只收口投影。
     d.callReplyLinks?.wake(); // 通话收口：最终媒体关联拉取（恢复兜底仍走 worker 周期）
   }

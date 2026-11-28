@@ -78,6 +78,7 @@ export type RequestDeps = {
   oido?: import('../integrations/oido/adapter.ts').OidoAdapter; // R6′：删除传播重试循环
   voiceObservations?: import('../modules/oido/observations.ts').VoiceObservationService; // GLMVoice：观察 sidecar 登记/查询
   callReplyLinks?: import('../modules/voice/call-links.ts').CallReplyLinkService; // A04：通话回复媒体关联 worker（完成/挂断 wake）
+  callEnvironment?: import('../modules/voice/call-environment.ts').CallEnvironmentStore; // P6：活动通话环境观察 TTL 快照
   sirenCall?: import('../integrations/siren/adapter.ts').SirenAdapter; // 协议①②（2026-10-24）：邀请/接听/拒接/通话原声
   tools?: import('../capabilities/model-bridge.ts').ModelToolBridge; // R5：深听 UI 端点（会话绑定同门）
   bgExecutorReady?: { autonomous: boolean; keepwarm: boolean }; // WP4：模型执行器就绪状态（自主/保温接线批落地前 false）

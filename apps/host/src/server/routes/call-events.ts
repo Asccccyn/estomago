@@ -46,6 +46,7 @@ export async function handleCallEventRoutes(req: IncomingMessage, res: ServerRes
       submitProgramFact: (conversationId, kind, factText, dedupeKey) =>
         d.supervisor ? d.supervisor.submitProgramFactTurn(conversationId, kind, factText, dedupeKey) : { deduplicated: true },
       onCallActive: (conversationId) => d.surfacing?.cancelForActiveCall?.(conversationId),
+      callEnvironment: d.callEnvironment,
       logger: d.logger,
     },
     event,

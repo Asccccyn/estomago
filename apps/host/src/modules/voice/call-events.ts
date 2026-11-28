@@ -10,6 +10,7 @@
 // 事件不是"她亲口说了这句话"，以程序事实形式进入上下文。
 import type { Db } from '../../db/connection.ts';
 import { callEventResponseIsCurrent } from './call-service.ts';
+import { parseEnvironmentObservation, type CallEnvironmentStore } from './call-environment.ts';
 
 export type CallEventType =
   | 'connected'
@@ -82,6 +83,8 @@ export type CallEventDeps = {
   submitProgramFact: SubmitProgramFact;
   /** 通话进入活动状态：中止该会话在途的浮现作业（与建呼处同一动作） */
   onCallActive?: (conversationId: string) => void;
+  /** 活动通话的环境观察快照投影（挂断清空，过期作废） */
+  callEnvironment?: CallEnvironmentStore;
   logger?: { warn(code: string, fields?: Record<string, unknown>): void; info(code: string, fields?: Record<string, unknown>): void };
 };
 
@@ -133,6 +136,7 @@ export function applyCallEvent(deps: CallEventDeps, event: CallEventDto): CallEv
       return 'projected';
     }
     case 'ended': {
+      if (event.call_id) deps.callEnvironment?.clear(event.call_id);
       const row = db.prepare('SELECT state, connected_at FROM voice_calls WHERE call_id=?').get(event.call_id) as { state: string } | undefined;
       if (!row && event.had_session === false) return 'ignored'; // 从未连接的预留且本地没有投影：无事可做
       if (!row) {
@@ -161,8 +165,17 @@ export function applyCallEvent(deps: CallEventDeps, event: CallEventDto): CallEv
       closeInvite(db, event, now);
       // 发起方取消邀请：沿用既有策略，不追加说明轮（取消工具的回执就是事实）
       return 'projected';
+    case 'environment_observation': {
+      // 环境观察只服务当前活动通话，不触发模型轮、不冒充用户消息；已结束通话丢弃迟到观察
+      if (!event.call_id || !deps.callEnvironment) return 'ignored';
+      const active = db.prepare("SELECT 1 FROM voice_calls WHERE call_id=? AND state='active'").get(event.call_id);
+      if (!active) return 'ignored';
+      const obs = parseEnvironmentObservation(event.observation);
+      if (!obs || Date.parse(obs.expires_at) <= Date.now()) return 'ignored';
+      return deps.callEnvironment.record(event.call_id, obs) ? 'projected' : 'ignored';
+    }
     default:
-      // dial_declined（宿主自己的拨号请求被拒，本就经 dial_requests 处理）；environment_observation 由环境观察映射处理
+      // dial_declined（宿主自己的拨号请求被拒，本就经 dial_requests 处理）
       return 'ignored';
   }
 }

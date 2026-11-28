@@ -107,6 +107,8 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
   d.db.prepare('UPDATE voice_calls SET connected_at=COALESCE(connected_at, ?) WHERE call_id=?').run(nowIso, callId);
 
   const playbackNote = playbackReportNote(input.playback_report);
+  const envNote = d.callEnvironment?.snapshotNote(callId) ?? null;
+  const turnNote = [playbackNote, envNote].filter((x): x is string => Boolean(x)).join('\n') || null;
 
   // —— 审计修复（电话准备阶段取消失效）：幂等接纳完成后、第一次异步操作之前，
   //    建立本请求的取消处理。响应**非正常关闭**（res.close 且 !writableEnded）=客户端断开；
@@ -165,7 +167,7 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
       .run(trigger.opportunityId, callId, turnId, trigger.kind, new Date().toISOString());
     d.db.prepare("UPDATE voice_stream_turns SET est_turn_id=?, state='running', updated_at=? WHERE call_id=? AND turn_key=?")
       .run(turnId, new Date().toISOString(), callId, turnKey);
-    if (playbackNote) d.supervisor.noteTurn(turnId, playbackNote);
+    if (turnNote) d.supervisor.noteTurn(turnId, turnNote);
   } else {
     // —— 协议②（2026-10-24）：本轮用户原声——Siren 已按 audio_ref=siren:<asset_id> 落资产，
     //    est 取回字节存本地 chat_voice 资产并绑定为该消息附件（oído 快证据/按需深听可用）。
@@ -242,7 +244,7 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     }
     d.db.prepare("UPDATE voice_stream_turns SET est_turn_id=?, state='running', updated_at=? WHERE call_id=? AND turn_key=?")
       .run(turnId, new Date().toISOString(), callId, turnKey);
-    if (playbackNote) d.supervisor.noteTurn(turnId, playbackNote);
+    if (turnNote) d.supervisor.noteTurn(turnId, turnNote);
   }
 
   if (clientGone) {
