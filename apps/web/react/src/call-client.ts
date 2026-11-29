@@ -94,8 +94,9 @@ export class CallClient {
   private modelBusy = false;
   private mediaRequested = false;
   private handoffDegraded = false;
-  /** D02：服务端声明 server_floor_control 时，前端仅报候选起声，由服务端授予 floor:pause/duck 后才调整播放 */
+  /** D02：服务端声明 server_floor_control 时，pause 模式等服务端授予 floor:pause；duck 模式支持低延迟可逆近端声学降音（C05） */
   private serverFloorControl = false;
+  private floorMode: 'pause' | 'duck' = 'pause';
   private outputBlocked = false;
   private outputStalled = false;
   private pausedForUser = false;
@@ -222,6 +223,7 @@ export class CallClient {
         this.mediaRequested = true;
         this.handoffDegraded = frame.handoffDegraded;
         this.serverFloorControl = frame.serverFloorControl;
+        this.floorMode = frame.floorMode ?? 'pause';
         this.playbackNoProgressMs = frame.playbackNoProgressMs > 0 ? frame.playbackNoProgressMs : 15000;
         void this.openMedia(frame.vad);
         break;
@@ -265,7 +267,7 @@ export class CallClient {
       case 'input_committed':
         if (frame.inputId !== this.inputId) return;
         if (frame.text) this.events.onFinal(frame.text);
-        this.closeTurn();
+        this.closeTurn(true);
         break;
       case 'model_state':
         this.modelBusy = frame.state !== 'idle';
@@ -489,10 +491,12 @@ export class CallClient {
     this.inputState = 'speech';
     this.lastDraftRevision = -1;
     this.send({ t: 'input_start', input_id: inputId, onset_pos: onsetPos });
-    // D02：当服务端支持 server_floor_control 时，前端只保护采样并上报候选，
-    // 等服务端确认有效语音/本人身份发来 floor:pause 后再暂停播放，彻底消除旁人/脉冲误停播；
-    // 旧测试替身未声明 server_floor_control 时仍沿用本地立即暂停。
-    if (!this.serverFloorControl) {
+    // C05：duck 模式下起声即做低延迟、可逆的近端声学降音（不暂停播放游标、不报 paused），
+    // 不必等待 ASR 出字；真正停播（pause）与正式交棒仍以服务端指令为唯一正本。
+    // pause 模式在 serverFloorControl=true 时仍等待服务端授予 floor:pause，避免噪声/旁人误停播。
+    if (this.floorMode === 'duck') {
+      this.duckPlaybackForUser(0.22);
+    } else if (!this.serverFloorControl) {
       this.pausePlaybackForUser();
     }
     this.events.onInputState?.('speech');
@@ -543,14 +547,17 @@ export class CallClient {
     this.afterPlaybackChange();
   }
 
-  /** 她的回合已收口（提交 / 作废 / 失败）：释放因她起声而暂停或降音的旧播放 */
-  private closeTurn(): void {
+  /** 她的回合已收口（提交 / 作废 / 失败）：释放因她起声而暂停或降音的旧播放；C11 保留提交回执交叉窗内的新短句 */
+  private closeTurn(fromCommit = false): void {
     this.inputId = null;
     this.inputState = null;
     this.lastDraftRevision = -1;
     this.events.onDraft?.('');
     this.events.onInputState?.(null);
-    this.vad?.reset(this.capture?.position ?? 0);
+    const carryover = fromCommit ? this.vad?.consumeCommitCarryover(this.capture?.position ?? 0) ?? null : null;
+    if (!carryover) {
+      this.vad?.reset(this.capture?.position ?? 0);
+    }
     if (this.duckedForUser) {
       this.unduckPlaybackAfterUser();
     }
@@ -558,6 +565,12 @@ export class CallClient {
       this.resumePlaybackAfterUser();
     } else {
       this.afterPlaybackChange();
+    }
+    if (carryover && !this.muted && !this.ended) {
+      this.openInput(carryover.onsetPos);
+      if (carryover.endedPos !== null && this.inputId) {
+        this.send({ t: 'voice', input_id: this.inputId, voiced: false, pos: carryover.endedPos });
+      }
     }
   }
 

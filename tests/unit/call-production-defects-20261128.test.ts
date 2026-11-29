@@ -231,13 +231,19 @@ test('通话原声 duration_ms 真实写入、多条语音明确 audio_ref、同
     assert.deepEqual(vts.map((r) => r.duration_ms), [2340, 1500]);
     assert.deepEqual(vts.map((r) => r.derived_source), ['siren:call', 'siren:call:degraded']);
 
-    // 核验提示内容：第 1 轮完整规则 + 2340ms；第 2 轮精简规则 + 1500ms + 降级提示 + 明确 audio_ref（不谎称不带编号默认本条）
+    // 核验提示内容（含 C07 精简）：第 1 轮完整规则（含一次 oido_analyze 说明）+ 2340ms；
+    // 第 2 轮精简规则、不再重复原声/深听尾注、带 1500ms + 降级转写 + 中性未获完整终稿 + 明确 est:<asset_id> 引用
     assert.ok(prompts[0]!.includes('通话回复无需另外发送语音条'));
+    assert.ok(prompts[0]!.includes('oido_analyze'));
     assert.ok(prompts[0]!.includes('2340ms'));
+    assert.ok(!prompts[0]!.includes('须用 oido_analyze 查询'), 'C07：通话正常轮不应重复原声/深听尾注');
     assert.ok(!prompts[1]!.includes('接下来是她刚在这通电话里对你说的话'), '同通电话后续轮不应重复整段 LIVE_CALL_FACT');
+    assert.ok(!prompts[1]!.includes('须用 oido_analyze 查询'), 'C07：同通电话后续轮不应重复原声/深听尾注');
     assert.ok(prompts[1]!.includes('1500ms'));
     assert.ok(prompts[1]!.includes('降级转写'));
-    assert.ok(prompts[1]!.includes('oido_analyze(audio_ref=\\"est:'), prompts[1]);
+    assert.ok(prompts[1]!.includes('未获完整终稿'), 'C07：未指明降级原因时应使用中性未获完整终稿，不臆测超时');
+    assert.ok(!prompts[1]!.includes('等待终稿超时'), 'C07：未指明超时原因时不得臆测等待终稿超时');
+    assert.ok(prompts[1]!.includes('|est:'), prompts[1]);
     assert.ok(!prompts[1]!.includes('不带编号即默认本条'), '多条语音时不得承诺不带编号即默认本条');
 
     // 核验 [SILENT] 真实安静收口

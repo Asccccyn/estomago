@@ -142,6 +142,82 @@ test('§五前台降音：floor:duck 期间保持 playing 与游标推进（不�
   assert.ok((socket.texts('playback') as Array<{ state: string }>).some((p) => p.state === 'paused'));
 });
 
+test('C05：duck 模式下起声即刻执行低延迟可逆近端声学降音（不等 ASR 出字或 floor:duck），游标继续走且不报 paused', async (t) => {
+  const log = recordEvents();
+  const client = new CallClient('ws://127.0.0.1:1/ws/call/c_duck_early', 'tok', log.events, {
+    worklets: { uplink: '/* stub */', playback: '/* stub */' }
+  });
+  t.after(() => client.hangup());
+  const connectPromise = client.connect();
+  const socket = audio.socket();
+  socket.open();
+  await connectPromise;
+  socket.json({
+    t: 'ready',
+    protocol: 3,
+    capabilities: { server_handoff: true, segment_playback: true, server_floor_control: true },
+    floor_mode: 'duck',
+    vad: { confirm_ms: 200, short_burst_ms: 80, unvoiced_after_ms: 300 },
+    handoff_degraded: true,
+    playback_no_progress_ms: 15000
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  sendSegment(socket, { responseId: 'r_early', segmentId: 'r_early:1', attemptId: 'att1', frames: 8 });
+  // 起声 240ms，服务端尚未下发任何 draft 或 floor 帧
+  audio.mic(240, 0.2);
+  const inputId = (socket.texts('input_start')[0] as { input_id: string }).input_id;
+  assert.ok(inputId);
+
+  const playbacks = socket.texts('playback') as Array<{ state: string; ducked?: boolean }>;
+  assert.ok(playbacks.some((p) => p.state === 'playing' && p.ducked === true), '起声即应近端降音（playing + ducked=true），不必等 ASR 出字');
+  assert.equal(playbacks.some((p) => p.state === 'paused'), false, '近端降音不得写成 paused');
+  assert.ok(audibleSamples(audio.renderQuanta(40)) > 0, '近端降音期间旧音频游标继续前进');
+
+  // 回合作废（如旁人/附和）立即恢复原音量
+  socket.json({ t: 'input_state', input_id: inputId, state: 'cancelled', reason: 'backchannel_ignored' });
+  const afterCancel = socket.texts('playback') as Array<{ state: string; ducked?: boolean }>;
+  assert.equal(afterCancel.at(-1)?.ducked, false, '回合作废后应立即恢复音量');
+});
+
+test('C11（CallClient）：input_committed 晚到期间说完的 240ms 短句在收口后自动续开新 input_start 不丢帧', async (t) => {
+  const log = recordEvents();
+  const client = new CallClient('ws://127.0.0.1:1/ws/call/c_c11', 'tok', log.events, {
+    worklets: { uplink: '/* stub */', playback: '/* stub */' }
+  });
+  t.after(() => client.hangup());
+  const connectPromise = client.connect();
+  const socket = audio.socket();
+  socket.open();
+  await connectPromise;
+  socket.json({
+    t: 'ready',
+    protocol: 3,
+    capabilities: { server_handoff: true, segment_playback: true, server_floor_control: true },
+    floor_mode: 'duck',
+    vad: { confirm_ms: 200, short_burst_ms: 80, unvoiced_after_ms: 300 },
+    handoff_degraded: true,
+    playback_no_progress_ms: 15000
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // 第一句：300ms 有声 + 360ms 静音
+  audio.mic(300, 0.2);
+  audio.mic(360, 0.001);
+  const firstId = (socket.texts('input_start')[0] as { input_id: string }).input_id;
+  assert.ok(firstId);
+
+  // 服务端尚未发回 input_committed，用户说出 240ms 短句 + 80ms 静音
+  audio.mic(240, 0.2);
+  audio.mic(80, 0.001);
+  // 此时才收到前句 input_committed
+  socket.json({ t: 'input_committed', input_id: firstId, turn_id: 't1', text: '第一句。', action: 'resume' });
+  const starts = socket.texts('input_start') as Array<{ input_id: string; onset_pos: number }>;
+  assert.equal(starts.length, 2, '收到延迟 input_committed 后必须立刻为交叉窗内的短句开新 input_start');
+  assert.notEqual(starts[1]!.input_id, firstId);
+  assert.ok(starts[1]!.onset_pos > starts[0]!.onset_pos);
+});
+
 test('R11：CallPanel 缩小按钮位于状态文字之后且带 z-20，状态文字带 px-12 与 pointer-events-none 不遮挡中心点击', () => {
   const src = fs.readFileSync(path.resolve(process.cwd(), 'apps/web/react/src/CallPanel.tsx'), 'utf8');
   const statusIdx = src.indexOf('role="status"');

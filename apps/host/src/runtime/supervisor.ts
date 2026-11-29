@@ -85,6 +85,7 @@ import { modelToolsAfterBindingRetirement, storedToolset } from './tool-discover
 import { catalogUsesLegacySequenceMarkers, stripLegacySequenceMarker } from './legacy-sequence-markers.ts';
 import { HEARTBEAT_DRAW_TOOL, type HeartbeatRuntime } from '../modules/heartbeat/runtime.ts';
 import type { HeartbeatMode, HeartbeatSpeechHold } from '../modules/heartbeat/service.ts';
+import { onCallEnded } from '../modules/voice/call-service.ts';
 
 export type SupervisorDeps = {
   db: Db;
@@ -212,6 +213,8 @@ export class TurnSupervisor {
   constructor(d: SupervisorDeps) {
     this.d = d;
     this.bootstrapMachine = new WindowBootstrapMachine(d);
+    // C14：挂断或终态收口时及时释放该通电话的首轮规则键，避免长期运行的 supervisor 无限累计
+    onCallEnded(d.db, (callId) => this.releaseCallRuleState(callId));
   }
 
   enqueue(turnId: string): void {
@@ -309,8 +312,30 @@ export class TurnSupervisor {
    *  与聊天落库同源）逐段供给 voice ingress；不经公共事件总线（不进 SSE/UI 面）。
    *  取消后代际内不再供给（与 publishSegments 同一 fence）。 */
   private voiceTaps = new Map<string, (text: string, legacySequenceMarkers: boolean) => void>();
-  /** 排障单：记录已发送完整电话规则的 (windowId:callId)，同通话同窗口内后续轮不重复整段规则 */
+  /** 排障单 + C14：记录已发送完整电话规则的 (windowId:callId)，同通话同窗口内后续轮不重复整段规则，通话结束时释放 */
   private callRuleDelivered = new Set<string>();
+
+  /** C14：释放已结束通话的首轮提示键 */
+  releaseCallRuleState(callId: string): void {
+    const suffix = `:${callId}`;
+    for (const key of this.callRuleDelivered) {
+      if (key.endsWith(suffix)) this.callRuleDelivered.delete(key);
+    }
+  }
+
+  /** C14 兜底：若存在已落终态（ended）的通话键，同步回收 */
+  private pruneEndedCallRuleKeys(): void {
+    if (this.callRuleDelivered.size === 0) return;
+    const activeIds = new Set(
+      (this.d.db.prepare("SELECT call_id FROM voice_calls WHERE state='active'").all() as Array<{ call_id: string }>).map((r) => r.call_id)
+    );
+    for (const key of this.callRuleDelivered) {
+      const idx = key.lastIndexOf(':');
+      if (idx < 0) continue;
+      const cid = key.slice(idx + 1);
+      if (!activeIds.has(cid)) this.callRuleDelivered.delete(key);
+    }
+  }
   /** 只属于某一个话轮的宿主事实（如"上一条回复她听到哪"或懒求值环境快照），派发前按最新状态求值，收口清除 */
   private readonly turnNotes = new Map<string, string | (() => string | null)>();
   registerVoiceTap(turnId: string, onTap: (text: string, legacySequenceMarkers: boolean) => void): () => void {
@@ -682,8 +707,9 @@ export class TurnSupervisor {
   /** 消息→OR 块投影。包4无seq整改（2026-11-18，裁定7）：模型面信封不再携带消息
    *  序号前缀 [N]——普通输入、开窗选集与滚窗追赶一律自然正文；真实 sequence 仍存
    *  于 messages/轨迹 manifest（后台定位正本），工具定位改锚点/游标（见包4报告）。 */
-  /** 本轮的通话事实随实发轨迹保留。首轮/新窗边界说明完整规则，同通电话同窗后续轮用精简标记。 */
+  /** 本轮的通话事实随实发轨迹保留。首轮/新窗边界说明完整规则（含 oído 听觉工具说明），同通电话同窗后续轮用精简标记（C07）。 */
   private static readonly LIVE_CALL_FACT = '这一轮是你和宿主用户在通电话。接下来是她刚在这通电话里对你说的话，经语音识别转写。你要对她说的话直接放在这轮回复里，她会在同一通电话里实时听到。聊天语音条是另一个动作，通话回复无需另外发送语音条。回复正文只放你要说的话，略去宿主的内部标记。';
+  private static readonly LIVE_CALL_HEARING_NOTE = '原声已保留，需查语气或声音证据时可调 oido_analyze（多条语音时传入消息头标注的 audio_ref）。';
   private static readonly LIVE_CALL_FACT_SHORT = '这一轮是你和宿主用户在通电话。';
 
   private isCallTurnMessage(messageId: string | null | undefined): boolean {
@@ -723,8 +749,15 @@ export class TurnSupervisor {
             }
           }
         }
-        const extra = hearing || voiceDurations || voiceRefUnique !== undefined
-          ? { ...opts, ...(hearing ? { hearing } : {}), ...(voiceDurations ? { voiceDurations } : {}), ...(voiceRefUnique !== undefined ? { voiceRefUnique } : {}) }
+        const compactCallVoice = opts.isCurrentInput === true && this.isCallTurnMessage(messageId);
+        const extra = hearing || voiceDurations || voiceRefUnique !== undefined || compactCallVoice
+          ? {
+              ...opts,
+              ...(hearing ? { hearing } : {}),
+              ...(voiceDurations ? { voiceDurations } : {}),
+              ...(voiceRefUnique !== undefined ? { voiceRefUnique } : {}),
+              ...(compactCallVoice ? { compactCallVoice: true } : {}),
+            }
           : opts;
         const snapshots = this.d.voiceObservations?.snapshotsForRevision(messageId, revision, opts.isCurrentInput === true) ?? [];
         const r = projectRevisionBlocks(text, proj.attachments, { ...extra, voiceObservations: new Map(snapshots.map(snapshot => [snapshot.assetId, snapshot.text])) });
@@ -3053,6 +3086,7 @@ export class TurnSupervisor {
       ? (d.db.prepare('SELECT call_id FROM voice_stream_turns WHERE est_turn_id = ? LIMIT 1').get(turnId) as { call_id: string } | undefined)
       : undefined;
     const callRuleKey = liveCallRow && window?.id ? `${window.id}:${liveCallRow.call_id}` : null;
+    if (callRuleKey) this.pruneEndedCallRuleKeys();
     if (programFact?.kind === 'call_opening' && callRuleKey) {
       this.callRuleDelivered.add(callRuleKey);
     }
@@ -3062,7 +3096,10 @@ export class TurnSupervisor {
         liveCallFact = `[program_fact]\n${TurnSupervisor.LIVE_CALL_FACT_SHORT}`;
       } else {
         if (callRuleKey) this.callRuleDelivered.add(callRuleKey);
-        liveCallFact = `[program_fact]\n${TurnSupervisor.LIVE_CALL_FACT}`;
+        const firstFact = this.d.oidoHearing === true
+          ? `${TurnSupervisor.LIVE_CALL_FACT}${TurnSupervisor.LIVE_CALL_HEARING_NOTE}`
+          : TurnSupervisor.LIVE_CALL_FACT;
+        liveCallFact = `[program_fact]\n${firstFact}`;
       }
     }
     const rawTurnNote = this.turnNotes.get(turnId);

@@ -22,6 +22,9 @@ export class OnsetDetector {
   private turnOpen = false;
   /** 服务端是否已知当前这段有声（未知时下一次有声要补一条 voiced） */
   private serverKnowsVoiced = false;
+  /** C11：本回合已报过 unvoiced、正在等服务端 input_committed 回执期间，保留期间新起声的采样范围 */
+  private awaitingTurnClose = false;
+  private postUnvoicedBurst: { startPos: number; endPos: number; samples: number; ended: boolean } | null = null;
   private run: { startPos: number; samples: number } | null = null;
   private silenceSamples = 0;
   private readonly threshold: number;
@@ -47,28 +50,66 @@ export class OnsetDetector {
         if (this.run.samples >= this.confirmSamples) {
           this.turnOpen = true;
           this.serverKnowsVoiced = true;
+          this.awaitingTurnClose = false;
+          this.postUnvoicedBurst = null;
           events.push({ type: 'onset', pos: this.run.startPos });
         }
-      } else if (!this.serverKnowsVoiced) {
-        this.serverKnowsVoiced = true;
-        events.push({ type: 'voiced', pos: this.run.startPos });
+      } else {
+        if (this.awaitingTurnClose) {
+          if (!this.postUnvoicedBurst || this.postUnvoicedBurst.ended) {
+            this.postUnvoicedBurst = { startPos: this.run.startPos, endPos: pos + frameSamples, samples: this.run.samples, ended: false };
+          } else {
+            this.postUnvoicedBurst.endPos = pos + frameSamples;
+            this.postUnvoicedBurst.samples += frameSamples;
+          }
+        }
+        if (!this.serverKnowsVoiced) {
+          this.serverKnowsVoiced = true;
+          events.push({ type: 'voiced', pos: this.run.startPos });
+        }
       }
       return events;
     }
     const ended = this.run;
     this.run = null;
+    if (ended && this.postUnvoicedBurst && !this.postUnvoicedBurst.ended) {
+      this.postUnvoicedBurst.ended = true;
+      this.postUnvoicedBurst.endPos = ended.startPos + ended.samples;
+    }
     if (ended && !this.turnOpen && ended.samples >= this.shortBurstSamples) {
       // 短促有声没撑到确认窗就结束了：同样起声，是不是有效发言交给 ASR
       this.turnOpen = true;
       this.serverKnowsVoiced = true;
+      this.awaitingTurnClose = false;
+      this.postUnvoicedBurst = null;
       events.push({ type: 'onset', pos: ended.startPos });
     }
     this.silenceSamples += frameSamples;
     if (this.turnOpen && this.serverKnowsVoiced && this.silenceSamples >= this.unvoicedSamples) {
       this.serverKnowsVoiced = false;
+      this.awaitingTurnClose = true;
       events.push({ type: 'unvoiced', pos: Math.max(0, pos + frameSamples - this.silenceSamples) });
     }
     return events;
+  }
+
+  /**
+   * C11：收到上一句 input_committed 时检查回执在途交叉窗内是否已出现新短句/新起声。
+   * 若存在达到短句阈值的有声范围，保留其真实起点（必要时附带已结束位置）用于立即开启下一回合，
+   * 避免 240ms 短句在 reset 中整句丢失。
+   */
+  consumeCommitCarryover(pos: number): { onsetPos: number; endedPos: number | null } | null {
+    const burst = this.postUnvoicedBurst;
+    if (burst && burst.samples >= this.shortBurstSamples) {
+      const endedPos = burst.ended && !this.serverKnowsVoiced ? burst.endPos : null;
+      this.postUnvoicedBurst = null;
+      this.turnOpen = true;
+      this.awaitingTurnClose = endedPos !== null;
+      this.serverKnowsVoiced = endedPos === null;
+      return { onsetPos: burst.startPos, endedPos };
+    }
+    this.reset(pos);
+    return null;
   }
 
   /**
@@ -78,6 +119,8 @@ export class OnsetDetector {
   reset(pos: number): void {
     this.turnOpen = false;
     this.serverKnowsVoiced = false;
+    this.awaitingTurnClose = false;
+    this.postUnvoicedBurst = null;
     if (this.run) this.run = { startPos: pos, samples: 0 };
   }
 
@@ -85,6 +128,7 @@ export class OnsetDetector {
   clearPending(): void {
     this.run = null;
     this.silenceSamples = 0;
+    this.postUnvoicedBurst = null;
   }
 
   get isOpen(): boolean {

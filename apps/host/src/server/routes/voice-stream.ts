@@ -2,6 +2,7 @@
 // 自 server/http.ts 逐字搬迁：幂等接纳/取消代际/断线收口/原声取回与 oído 组合逐字保持
 // （批次1 修复后的准备阶段取消语义在此正本）。
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Db } from '../../db/connection.ts';
 import { json, readJson, ClientBodyError } from '../http-leaf.ts';
 import type { RequestDeps } from '../http.ts';
 import { sha256Hex } from '../../util/id.ts';
@@ -14,6 +15,39 @@ import {
   parseCallTrigger,
   type CallTrigger,
 } from '../../modules/voice/call-triggers.ts';
+
+/**
+ * C04：按会话（conversation_id）在宿主幂等接纳瞬间固定顺序屏障。
+ * 原声取回（fetchVoiceAssetAudio + saveBuffer）继续并行执行；
+ * 仅在落库 messages（submitUserMessageWithTurn）与入模型队列前按接纳顺序串行放行，
+ * 保证即便 A 取音慢于 B，用户消息 sequence 与模型输入顺序仍严格为 A → B。
+ */
+const voiceAdmissionChains = new WeakMap<Db, Map<string, Promise<void>>>();
+
+function claimAdmissionOrderSlot(db: Db, conversationId: string): { prior: Promise<void>; release: () => void } {
+  let byConv = voiceAdmissionChains.get(db);
+  if (!byConv) {
+    byConv = new Map();
+    voiceAdmissionChains.set(db, byConv);
+  }
+  const prior = byConv.get(conversationId) ?? Promise.resolve();
+  let resolveCurrent!: () => void;
+  const current = new Promise<void>((resolve) => {
+    resolveCurrent = resolve;
+  });
+  const tail = prior.then(() => current, () => current);
+  byConv.set(conversationId, tail);
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    resolveCurrent();
+    void tail.finally(() => {
+      if (byConv?.get(conversationId) === tail) byConv.delete(conversationId);
+    });
+  };
+  return { prior, release };
+}
 
 // ── R4（2026-10-23）+ 语音升级（2026-11-27，协议 v3）：voice ingress——Siren CoreBridge 的同窗电话入口（NDJSON）──
 // 合同（Siren packages/core-bridge/src/http-core-bridge.ts，逐字段对齐）：
@@ -42,6 +76,7 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     audio_ref?: unknown;
     audio_duration_ms?: unknown;
     degraded_asr?: unknown;
+    degraded_asr_reason?: unknown;
     trigger?: unknown;
     playback_report?: unknown;
   };
@@ -98,6 +133,8 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
   }
   d.db.prepare('INSERT INTO voice_stream_turns(call_id,turn_key,conversation_id,text_sha256,state,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
     .run(callId, turnKey, conversationId, textSha, 'admitted', nowIso, nowIso);
+  // C04：在幂等接纳同步边界立刻领取会话顺序位；普通用户轮先并行取原音，再按此顺序落消息库并入模型队列
+  const orderSlot = trigger ? null : claimAdmissionOrderSlot(d.db, conversationId);
   // 通话登记：未显式建呼时按首个电话轮自动立册（memory_only 以此为准）
   if (!d.db.prepare('SELECT 1 FROM voice_calls WHERE call_id=?').get(callId)) {
     d.db.prepare("INSERT OR IGNORE INTO voice_calls(call_id,conversation_id,state,started_at) VALUES (?,?,'active',?)").run(callId, conversationId, nowIso);
@@ -181,89 +218,104 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     //    est 取回字节存本地 chat_voice 资产并绑定为该消息附件（oído 快证据/按需深听可用）。
     //    失败不阻断通话（如实降级为纯文字轮）。
     const audioRef = typeof input.audio_ref === 'string' && /^siren:[A-Za-z0-9_-]{1,128}$/.test(input.audio_ref) ? input.audio_ref.slice('siren:'.length) : null;
+    const rawDegradedReason = typeof input.degraded_asr_reason === 'string' && /^[a-z0-9_:-]{1,64}$/i.test(input.degraded_asr_reason.trim())
+      ? input.degraded_asr_reason.trim()
+      : null;
+    const derivedSource = input.degraded_asr === true
+      ? (rawDegradedReason ? `siren:call:degraded:${rawDegradedReason}` : 'siren:call:degraded')
+      : 'siren:call';
     let attachment: { asset_id: string; presentation: 'voice'; caption?: string | null } | null = null;
     let pendingObsAssetId: string | null = null;
-    if (audioRef && d.media && d.sirenCall) {
-      try {
-        // R2-05（复审）：原声取回是**必要媒体保存**，不属可选观察
-        const audio = await d.sirenCall.fetchVoiceAssetAudio(audioRef, { timeoutMs: 8000, signal: prepareAbort.signal });
-        if (audio && !prepareAbort.signal.aborted) {
-          const asset = await d.media.saveBuffer({
-            bytes: audio.bytes, purpose: 'chat_voice',
-            operationId: `siren-call:${callId}:${turnKey}`,
-            createdBy: 'siren-bridge', origin: 'import', originService: 'siren', originRef: audioRef,
-          });
-          const headerDur = typeof (audio as { durationMs?: unknown }).durationMs === 'number' && Number.isFinite((audio as { durationMs: number }).durationMs)
-            ? Math.round((audio as { durationMs: number }).durationMs)
-            : null;
-          const bodyDur = typeof input.audio_duration_ms === 'number' && Number.isFinite(input.audio_duration_ms) && input.audio_duration_ms >= 0
-            ? Math.round(input.audio_duration_ms)
-            : null;
-          const durationMs = headerDur ?? bodyDur ?? wavDurationMs(audio.bytes);
-          const derivedSource = input.degraded_asr === true ? 'siren:call:degraded' : 'siren:call';
-          // 资产已存即先挂可信转写与真实原声时长（同步），取消也能以"原声+转写"保存这句话
-          d.db.prepare("INSERT INTO voice_transcripts(asset_id,conversation_id,operation_key,content_sha256,state,derived_text,derived_source,duration_ms,created_at,updated_at) VALUES (?,?,?,?,'ready',?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET derived_text=excluded.derived_text,derived_source=excluded.derived_source,duration_ms=COALESCE(excluded.duration_ms, voice_transcripts.duration_ms),updated_at=excluded.updated_at")
-            .run(asset.id, conversationId, `siren:${callId}:${turnKey}`, asset.content_sha256, textValue, derivedSource, durationMs, new Date().toISOString(), new Date().toISOString());
-          d.media.validateForSend([{ asset_id: asset.id, presentation: 'voice' }]); // §5.2：附件先全量校验再入事务
-          attachment = { asset_id: asset.id, presentation: 'voice' };
-          const callMode = (d.db.prepare('SELECT analysis_mode FROM voice_calls WHERE call_id=?').get(callId) as { analysis_mode: string | null } | undefined)?.analysis_mode ?? 'ordinary';
-          if (callMode === 'deep_listen' && d.voiceObservations && d.oido?.configured) {
-            pendingObsAssetId = asset.id; // 接纳后登记持久观察任务（worker 驱动；ordinary 不登记）
+    try {
+      if (audioRef && d.media && d.sirenCall) {
+        try {
+          // R2-05（复审）：原声取回是**必要媒体保存**，不属可选观察；多轮之间允许并行取回
+          const audio = await d.sirenCall.fetchVoiceAssetAudio(audioRef, { timeoutMs: 8000, signal: prepareAbort.signal });
+          if (audio && !prepareAbort.signal.aborted) {
+            const asset = await d.media.saveBuffer({
+              bytes: audio.bytes, purpose: 'chat_voice',
+              operationId: `siren-call:${callId}:${turnKey}`,
+              createdBy: 'siren-bridge', origin: 'import', originService: 'siren', originRef: audioRef,
+            });
+            const headerDur = typeof (audio as { durationMs?: unknown }).durationMs === 'number' && Number.isFinite((audio as { durationMs: number }).durationMs)
+              ? Math.round((audio as { durationMs: number }).durationMs)
+              : null;
+            const bodyDur = typeof input.audio_duration_ms === 'number' && Number.isFinite(input.audio_duration_ms) && input.audio_duration_ms >= 0
+              ? Math.round(input.audio_duration_ms)
+              : null;
+            const durationMs = headerDur ?? bodyDur ?? wavDurationMs(audio.bytes);
+            // 资产已存即先挂可信转写与真实原声时长（同步），取消也能以"原声+转写"保存这句话
+            d.db.prepare("INSERT INTO voice_transcripts(asset_id,conversation_id,operation_key,content_sha256,state,derived_text,derived_source,duration_ms,created_at,updated_at) VALUES (?,?,?,?,'ready',?,?,?,?,?) ON CONFLICT(asset_id) DO UPDATE SET derived_text=excluded.derived_text,derived_source=excluded.derived_source,duration_ms=COALESCE(excluded.duration_ms, voice_transcripts.duration_ms),updated_at=excluded.updated_at")
+              .run(asset.id, conversationId, `siren:${callId}:${turnKey}`, asset.content_sha256, textValue, derivedSource, durationMs, new Date().toISOString(), new Date().toISOString());
+            d.media.validateForSend([{ asset_id: asset.id, presentation: 'voice' }]); // §5.2：附件先全量校验再入事务
+            attachment = { asset_id: asset.id, presentation: 'voice' };
+            const callMode = (d.db.prepare('SELECT analysis_mode FROM voice_calls WHERE call_id=?').get(callId) as { analysis_mode: string | null } | undefined)?.analysis_mode ?? 'ordinary';
+            if (callMode === 'deep_listen' && d.voiceObservations && d.oido?.configured) {
+              pendingObsAssetId = asset.id; // 接纳后登记持久观察任务（worker 驱动；ordinary 不登记）
+            }
           }
+        } catch {
+          /* 原声取回/保存失败=纯文字轮（如实降级）；取消在下方统一收口，不被降级吞掉 */
         }
-      } catch {
-        /* 原声取回/保存失败=纯文字轮（如实降级）；取消在下方统一收口，不被降级吞掉 */
       }
-    }
 
-    // 联合审计 A03：已接纳的 final 是已经发生的话语——准备阶段挂断只停止回复（零模型派发），
-    // 不丢这句话：正式消息+归档 outbox 照常落库，turn 同事务落 failed 终态（不入队、启动恢复
-    // 不再派发）；不登记观察、不触发回忆检索。同键重试仍返回 cancelled 终态回执。
-    if (prepareAbort.signal.aborted) {
-      const cancelled = d.messages.submitUserMessageWithTurn({
-        conversationId,
+      // C04：等待本会话内先于自己被接纳的语音轮完成消息落库与入队，保证 message.sequence 与模型输入顺序与接纳一致
+      if (orderSlot) await orderSlot.prior;
+
+      // 联合审计 A03：已接纳的 final 是已经发生的话语——准备阶段挂断只停止回复（零模型派发），
+      // 不丢这句话：正式消息+归档 outbox 照常落库，turn 同事务落 failed 终态（不入队、启动恢复
+      // 不再派发）；不登记观察、不触发回忆检索。同键重试仍返回 cancelled 终态回执。
+      if (prepareAbort.signal.aborted) {
+        const cancelled = d.messages.submitUserMessageWithTurn({
+          conversationId,
+          content: attachment ? '' : textValue,
+          clientMessageId: `voice:${callId}:${turnKey}`,
+          occurredAt: new Date().toISOString(),
+          ...(attachment ? { attachments: [attachment] } : {}),
+          cancelledBeforeDispatch: 'CANCELLED_BEFORE_DISPATCH',
+        });
+        d.db.prepare('UPDATE voice_stream_turns SET est_turn_id=?, updated_at=? WHERE call_id=? AND turn_key=?')
+          .run(cancelled.turnId, new Date().toISOString(), callId, turnKey);
+        const vmsg = d.messages.getMessage(cancelled.message.id);
+        if (vmsg && !cancelled.duplicate) d.events.publish('message.persisted', { conversationId, turnId: cancelled.turnId, entityRef: vmsg.id, entityRevision: vmsg.sequence, payload: { message: vmsg } });
+        orderSlot?.release();
+        return;
+      }
+
+      const sub = d.messages.submitUserMessageWithTurn({
+        conversationId: conversationId,
         content: attachment ? '' : textValue,
         clientMessageId: `voice:${callId}:${turnKey}`,
         occurredAt: new Date().toISOString(),
         ...(attachment ? { attachments: [attachment] } : {}),
-        cancelledBeforeDispatch: 'CANCELLED_BEFORE_DISPATCH',
       });
-      d.db.prepare('UPDATE voice_stream_turns SET est_turn_id=?, updated_at=? WHERE call_id=? AND turn_key=?')
-        .run(cancelled.turnId, new Date().toISOString(), callId, turnKey);
-      const vmsg = d.messages.getMessage(cancelled.message.id);
-      if (vmsg && !cancelled.duplicate) d.events.publish('message.persisted', { conversationId, turnId: cancelled.turnId, entityRef: vmsg.id, entityRevision: vmsg.sequence, payload: { message: vmsg } });
-      return;
-    }
-
-    const sub = d.messages.submitUserMessageWithTurn({
-      conversationId: conversationId,
-      content: attachment ? '' : textValue,
-      clientMessageId: `voice:${callId}:${turnKey}`,
-      occurredAt: new Date().toISOString(),
-      ...(attachment ? { attachments: [attachment] } : {}),
-    });
-    if (!sub.duplicate) d.scheduler?.notePendingUserChat();
-    {
-      const vmsg = d.messages.getMessage(sub.message.id);
-      if (vmsg && (d.db.prepare('SELECT COUNT(*) n FROM runtime_stream_events WHERE kind = ? AND turn_id = ?').get('message.persisted', sub.turnId) as { n: number }).n === 0) {
-        d.events.publish('message.persisted', { conversationId, turnId: sub.turnId, entityRef: vmsg.id, entityRevision: vmsg.sequence, payload: { message: vmsg } });
+      if (!sub.duplicate) d.scheduler?.notePendingUserChat();
+      {
+        const vmsg = d.messages.getMessage(sub.message.id);
+        if (vmsg && (d.db.prepare('SELECT COUNT(*) n FROM runtime_stream_events WHERE kind = ? AND turn_id = ?').get('message.persisted', sub.turnId) as { n: number }).n === 0) {
+          d.events.publish('message.persisted', { conversationId, turnId: sub.turnId, entityRef: vmsg.id, entityRevision: vmsg.sequence, payload: { message: vmsg } });
+        }
+        if ((d.db.prepare('SELECT COUNT(*) n FROM runtime_stream_events WHERE kind = ? AND turn_id = ?').get('turn.started', sub.turnId) as { n: number }).n === 0) {
+          d.events.publish('turn.started', { conversationId, turnId: sub.turnId, attemptId: sub.attemptId, payload: {} });
+        }
       }
-      if ((d.db.prepare('SELECT COUNT(*) n FROM runtime_stream_events WHERE kind = ? AND turn_id = ?').get('turn.started', sub.turnId) as { n: number }).n === 0) {
-        d.events.publish('turn.started', { conversationId, turnId: sub.turnId, attemptId: sub.attemptId, payload: {} });
+      turnId = sub.turnId;
+      estTurnId = turnId;
+      // A06：接纳即登记持久观察任务（worker 单一驱动，不带视图注入派发）；ordinary 不登记。
+      if (pendingObsAssetId && attachment && d.voiceObservations && pendingObsAssetId === attachment.asset_id) {
+        d.voiceObservations.recordCallTurnObservation(sub.message.id, 1, attachment.asset_id, null);
       }
+      d.db.prepare("UPDATE voice_stream_turns SET est_turn_id=?, state='running', updated_at=? WHERE call_id=? AND turn_key=?")
+        .run(turnId, new Date().toISOString(), callId, turnKey);
+      d.supervisor.noteTurn(turnId, buildTurnNote);
+    } catch (err) {
+      orderSlot?.release();
+      throw err;
     }
-    turnId = sub.turnId;
-    estTurnId = turnId;
-    // A06：接纳即登记持久观察任务（worker 单一驱动，不带视图注入派发）；ordinary 不登记。
-    if (pendingObsAssetId && attachment && d.voiceObservations && pendingObsAssetId === attachment.asset_id) {
-      d.voiceObservations.recordCallTurnObservation(sub.message.id, 1, attachment.asset_id, null);
-    }
-    d.db.prepare("UPDATE voice_stream_turns SET est_turn_id=?, state='running', updated_at=? WHERE call_id=? AND turn_key=?")
-      .run(turnId, new Date().toISOString(), callId, turnKey);
-    d.supervisor.noteTurn(turnId, buildTurnNote);
   }
 
   if (clientGone) {
+    orderSlot?.release();
     const callEnded = Boolean(d.db.prepare("SELECT 1 FROM voice_calls WHERE call_id=? AND state='ended'").get(callId));
     void d.supervisor.stop(turnId, callEnded ? { reason: 'call_hard_hangup' } : undefined);
     return;
@@ -366,6 +418,7 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     }
   }, 25);
   d.supervisor.enqueue(turnId);
+  orderSlot?.release();
 }
 
 /**

@@ -20,6 +20,27 @@ export function callHotwords(config: Parameters<typeof speakerLabelsFromConfig>[
 
 export type CallControlInput = { action: 'invite' | 'status' | 'end' | 'cancel' | 'accept_call' | 'decline_call'; ttl_seconds?: number };
 
+/** C14：按 Db 登记通话终态回收监听，保证无论走 endCallConfirmed 还是 call-events 都能回收内存级通话元数据 */
+const callEndedListeners = new WeakMap<Db, Set<(callId: string) => void>>();
+
+export function onCallEnded(db: Db, listener: (callId: string) => void): () => void {
+  let listeners = callEndedListeners.get(db);
+  if (!listeners) {
+    listeners = new Set();
+    callEndedListeners.set(db, listeners);
+  }
+  listeners.add(listener);
+  return () => { listeners?.delete(listener); };
+}
+
+export function notifyCallEnded(db: Db, callId: string): void {
+  const listeners = callEndedListeners.get(db);
+  if (!listeners) return;
+  for (const fn of listeners) {
+    try { fn(callId); } catch { /* 单一监听异常不影响终态落库 */ }
+  }
+}
+
 /** 通话**投影**的确认终态（语音升级 2026-11-27，协议 v3）：把 voice_calls 从 active 收口为 ended。
  *  调用方：Siren 的 ended 通话事件（call-events.ts）与宿主对账（正本 ended / 无此通话）。
  *  幂等：只在 active→ended 时更新。
@@ -27,6 +48,7 @@ export type CallControlInput = { action: 'invite' | 'status' | 'end' | 'cancel' 
  *  （见 call-events.ts）；这里不另发事实——是否真实建立过会话以 Siren 的记录为准，est 不再自行推断。 */
 export function endCallConfirmed(db: Db, callId: string): { ended: boolean } {
   const upd = db.prepare("UPDATE voice_calls SET state='ended', ended_at=? WHERE call_id=? AND state='active'").run(new Date().toISOString(), callId);
+  notifyCallEnded(db, callId);
   return { ended: Number(upd.changes) === 1 };
 }
 

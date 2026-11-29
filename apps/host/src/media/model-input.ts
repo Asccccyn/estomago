@@ -60,12 +60,24 @@ export function sliceByByteBudget(text: string, offsetChars: number, budgetBytes
   return { pageText, nextOffset: end, done: end >= chars.length };
 }
 
+/** C07：按 S 透传的降级原因给出准确说明；未标明原因时使用中性「未获完整终稿」，不臆测超时 */
+function describeDegradedAsr(derivedSource: string | null): string {
+  if (derivedSource === 'siren:call:degraded:final_timeout') {
+    return '识别等待终稿超时，已按最后可用文本降级保留，尾部可能有缺漏';
+  }
+  if (derivedSource === 'siren:call:degraded:stream_closed_without_final') {
+    return '识别连接在终稿前断开，已按最后可用文本降级保留，尾部可能有缺漏';
+  }
+  return '识别未获完整终稿，已按最后可用文本降级保留，尾部可能有缺漏';
+}
+
 // R3″b（2026-10-24）：续读可用性默认 false——能力未经窗口核实时不宣传（诚实默认）；
 // 生产装配（supervisor）一律显式传入 windowHasTool 实值，默认只影响无窗口上下文的直接调用。
-export function projectRevisionBlocks(content: string, attachments: RevisionAttachment[], opts: { isCurrentInput?: boolean; hearing?: { available: boolean }; voiceDurations?: Map<string, number | null>; voiceObservations?: ReadonlyMap<string, string>; transcriptContinuationAvailable?: boolean; voiceRefUnique?: boolean } = {}): { blocks: ProjectedBlock[]; hasImage: boolean; hasVoiceWithoutTranscript: boolean } {
+export function projectRevisionBlocks(content: string, attachments: RevisionAttachment[], opts: { isCurrentInput?: boolean; hearing?: { available: boolean }; voiceDurations?: Map<string, number | null>; voiceObservations?: ReadonlyMap<string, string>; transcriptContinuationAvailable?: boolean; voiceRefUnique?: boolean; compactCallVoice?: boolean } = {}): { blocks: ProjectedBlock[]; hasImage: boolean; hasVoiceWithoutTranscript: boolean } {
   const withDefaults = { transcriptContinuationAvailable: false, ...opts };
   const isCurrentInput = opts.isCurrentInput === true;
   const hearing = opts.hearing?.available === true;
+  const compactCallVoice = opts.compactCallVoice === true;
   const blocks: ProjectedBlock[] = [];
   if (content.length > 0) blocks.push({ type: 'text', text: content });
   let hasImage = false;
@@ -80,20 +92,27 @@ export function projectRevisionBlocks(content: string, attachments: RevisionAtta
       // 4 字节/转义字符同样受 8192B 预算约束；续读提示只在本窗工具确有 transcript_read 时
       // 给出（旧冻结窗无此工具=如实受限提示，不宣传不存在的读取能力、不静默丢正文）。
       if (a.derived_text && a.derived_text.trim().length > 0) {
-        // B4（2026-11-04）：标记精简——"转写/来源/非亲笔"三信息保留，长度减半；
-        // "派生文字非亲笔"的解释收进 HOST_BOUNDARY_RULES 固定边界（[语音转写] 行一次声明）。
-        const isDegraded = a.derived_source === 'siren:call:degraded';
+        // B4（2026-11-04）+ C07（2026-11-29）：通话正常轮只留简短转写与必要事实（时长/多目标真实 audio_ref/降级事实），
+        // 固定 oido_analyze 工具说明已移至首次/新窗边界（LIVE_CALL_FACT），不再每轮重复原声/深听尾注。
+        const isDegraded = a.derived_source === 'siren:call:degraded' || (a.derived_source?.startsWith('siren:call:degraded:') ?? false);
         const displaySource = isDegraded ? 'siren:call|降级转写' : (a.derived_source ?? 'unspecified');
-        const sourceLine = `[语音转写|${displaySource}|非亲笔]`;
-        const degradedNote = isDegraded && isCurrentInput ? '；识别等待终稿超时，已按最后稳定文本降级保留，尾部可能有缺漏' : '';
-        // 排障单修复：多条语音候选时不虚假承诺"不带编号即默认本条"，而是明确给出本条 audio_ref
         const uniqueTarget = opts.voiceRefUnique !== false;
-        const oidoHint = uniqueTarget
-          ? '语气/声音证据须用 oido_analyze 查询（不带编号即默认本条）'
-          : `语气/声音证据须用 oido_analyze(audio_ref="est:${a.asset_id}") 查询`;
-        const tailLine = hearing && isCurrentInput
-          ? `\n[原声 ${durText} 已保留；${oidoHint}，转写不含语气${degradedNote}]`
-          : (degradedNote ? `\n[${degradedNote.slice(1)}]` : '');
+        const degradedReasonText = isDegraded && isCurrentInput ? describeDegradedAsr(a.derived_source) : '';
+        const sourceLine = compactCallVoice && isCurrentInput
+          ? `[语音转写|${displaySource}|${durText}${!uniqueTarget ? `|est:${a.asset_id}` : ''}|非亲笔]`
+          : `[语音转写|${displaySource}|非亲笔]`;
+        let tailLine = '';
+        if (compactCallVoice && isCurrentInput) {
+          tailLine = degradedReasonText ? `\n[${degradedReasonText}]` : '';
+        } else {
+          const degradedNote = degradedReasonText ? `；${degradedReasonText}` : '';
+          const oidoHint = uniqueTarget
+            ? '语气/声音证据须用 oido_analyze 查询（不带编号即默认本条）'
+            : `语气/声音证据须用 oido_analyze(audio_ref="est:${a.asset_id}") 查询`;
+          tailLine = hearing && isCurrentInput
+            ? `\n[原声 ${durText} 已保留；${oidoHint}，转写不含语气${degradedNote}]`
+            : (degradedReasonText ? `\n[${degradedReasonText}]` : '');
+        }
         if (withDefaults.transcriptContinuationAvailable === true) {
           const sliced = sliceByByteBudget(a.derived_text, 0, TRANSCRIPT_PAGE_BUDGET_BYTES, jsonEscapedByteLength(sourceLine) + jsonEscapedByteLength(tailLine) + 640);
           const moreHint = sliced.done ? '' : `\n[转写第 1/? 页（共 ${[...a.derived_text].length} 字，字节预算分页）；续读用 transcript_read（缺省即本条语音；无 cursor 从头，翻页传上页 next_cursor）]`;

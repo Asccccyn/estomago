@@ -9,7 +9,7 @@
 // trigger 发起，这里只投影接通）；模型自己结束的通话不再为"结束"另起一轮（避免自我回应循环）；
 // 事件不是"她亲口说了这句话"，以程序事实形式进入上下文。
 import type { Db } from '../../db/connection.ts';
-import { callEventResponseIsCurrent } from './call-service.ts';
+import { callEventResponseIsCurrent, notifyCallEnded } from './call-service.ts';
 import { parseEnvironmentObservation, type CallEnvironmentStore } from './call-environment.ts';
 
 export type CallEventType =
@@ -136,7 +136,10 @@ export function applyCallEvent(deps: CallEventDeps, event: CallEventDto): CallEv
       return 'projected';
     }
     case 'ended': {
-      if (event.call_id) deps.callEnvironment?.clear(event.call_id);
+      if (event.call_id) {
+        deps.callEnvironment?.clear(event.call_id);
+        notifyCallEnded(db, event.call_id);
+      }
       const row = db.prepare('SELECT state, connected_at FROM voice_calls WHERE call_id=?').get(event.call_id) as { state: string } | undefined;
       if (!row && event.had_session === false) return 'ignored'; // 从未连接的预留且本地没有投影：无事可做
       if (!row) {

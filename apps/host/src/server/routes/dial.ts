@@ -188,6 +188,7 @@ if (estCallEnd) {
     }
     d.db.prepare("UPDATE voice_calls SET state='ended', ended_at=? WHERE call_id=?").run(new Date().toISOString(), callId);
     d.callEnvironment?.clear(callId);
+    d.supervisor.releaseCallRuleState(callId);
     // 复审 D04：权威硬挂断立即定向取消本通电话运行中与排队中的模型/工具（绝不调用全局 stopAll）
     d.supervisor.cancelCallTurns(callId);
     // 结束回应机会由 Siren 的 ended 通话事件统一送达 /v1/call-events（幂等、防迟到），此处只收口投影。

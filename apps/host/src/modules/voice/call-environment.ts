@@ -11,6 +11,12 @@ export interface EnvironmentSoundEventDto {
   end_at?: string;
   duration: 'continuous' | 'short';
   uncertainty: 'low' | 'medium' | 'high';
+  /** C13：跨窗沿用短事件保留其原始分析编号、采集代次、自身播放污染标记与原始有效期 */
+  analysis_id?: string;
+  capture_id?: string;
+  possibly_contaminated?: boolean;
+  contamination_ratio?: number;
+  expires_at?: string;
 }
 
 export interface CallEnvironmentObservation {
@@ -50,6 +56,13 @@ export function parseEnvironmentObservation(raw: unknown): CallEnvironmentObserv
     const uncertainty = e['uncertainty'] === 'low' || e['uncertainty'] === 'medium' || e['uncertainty'] === 'high' ? e['uncertainty'] : 'high';
     const itemOut: EnvironmentSoundEventDto = { class: e['class'], at: e['at'], duration, uncertainty };
     if (isIso(e['end_at'])) itemOut.end_at = e['end_at'];
+    if (typeof e['analysis_id'] === 'string' && e['analysis_id']) itemOut.analysis_id = e['analysis_id'];
+    if (typeof e['capture_id'] === 'string' && e['capture_id']) itemOut.capture_id = e['capture_id'];
+    if (typeof e['possibly_contaminated'] === 'boolean') itemOut.possibly_contaminated = e['possibly_contaminated'];
+    if (typeof e['contamination_ratio'] === 'number' && Number.isFinite(e['contamination_ratio'])) {
+      itemOut.contamination_ratio = e['contamination_ratio'];
+    }
+    if (isIso(e['expires_at'])) itemOut.expires_at = e['expires_at'];
     events.push(itemOut);
   }
   const rawGaps = Array.isArray((cov as Record<string, unknown>)['gaps']) ? ((cov as Record<string, unknown>)['gaps'] as unknown[]) : [];
@@ -128,16 +141,22 @@ export class CallEnvironmentStore {
     return obs;
   }
 
-  /** 生成给模型的精简环境观察事实；无有效观察或无检出事件/缺口时返回 null */
+  /** 生成给模型的精简环境观察事实；无有效观察或无检出事件/缺口时返回 null（C13：逐项表达真实来源与播放污染标记） */
   snapshotNote(callId: string, nowMs = Date.now()): string | null {
     const obs = this.getActive(callId, nowMs);
     if (!obs) return null;
-    if (obs.events.length === 0 && obs.coverage.gaps.length === 0) return null;
+    const activeEvents = obs.events.filter((ev) => !ev.expires_at || Date.parse(ev.expires_at) > nowMs);
+    if (activeEvents.length === 0 && obs.coverage.gaps.length === 0) return null;
     const parts: string[] = [];
-    for (const ev of obs.events.slice(0, 6)) {
+    for (const ev of activeEvents.slice(0, 6)) {
       const kind = ev.duration === 'continuous' ? '持续背景声' : `刚才(${ev.at})听到短促声音`;
       const label = ENV_CLASS_LABELS[ev.class] ?? ev.class;
-      parts.push(`${kind}:${label}(${ev.class}，不确定度:${ev.uncertainty})`);
+      const evAnalysisId = ev.analysis_id ?? obs.analysis_id;
+      const evContaminated = ev.possibly_contaminated !== undefined ? ev.possibly_contaminated : obs.possibly_contaminated;
+      const meta: string[] = [`不确定度:${ev.uncertainty}`];
+      if (evAnalysisId !== obs.analysis_id) meta.push(`来源:oído ${evAnalysisId}`);
+      if (evContaminated) meta.push('可能受自身播放声音污染');
+      parts.push(`${kind}:${label}(${ev.class}，${meta.join('，')})`);
     }
     const notes: string[] = [`通话环境观察（oído ${obs.analysis_id}，覆盖约 ${obs.coverage.analyzed_s} 秒，截止 ${obs.expires_at}）：`];
     if (parts.length > 0) notes.push(parts.join('；') + '。');
