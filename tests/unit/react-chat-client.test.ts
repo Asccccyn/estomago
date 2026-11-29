@@ -357,14 +357,15 @@ test('后来发布的系统或助手消息立即隐藏旧失败消息的直接�
   }finally{h.client.stop()}
 })
 
-test('聊天保留心跳邀请与真实发言，牌面和工具进度不会成为聊天行',async()=>{
+test('聊天保留心跳邀请与真实发言，牌面不成聊天行；心跳轮照常承载思考与工具步骤',async()=>{
   const turnId='heartbeat-turn'
   const invite={...dto('invite','合成心跳邀请'),sequence:2,speaker:'system',turn_id:turnId,heartbeat:'invite'}
   const card={...dto('card','合成揭牌'),sequence:3,speaker:'system',turn_id:turnId,heartbeat:'progress',heartbeat_card:{run_id:'heartbeat-run'}}
   const ordinary={...dto('ordinary','普通对话回复'),sequence:4,speaker:'assistant'}
   const sent={...dto('sent','心跳真实发言'),sequence:5,speaker:'assistant',turn_id:turnId,heartbeat:'assistant'}
   const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[invite,card,ordinary],event_cursor:10,
-    active_turns:[{turn_id:turnId,state:'running',trigger:'cache_keepalive'}]}):undefined)
+    active_turns:[{turn_id:turnId,state:'running',trigger:'cache_keepalive'}]})
+    :url.includes('/turns/'+turnId+'/reasoning')?Response.json({blocks:[{id:'rbl',visibility:'summary',state:'complete',text:'合成心跳思考',created_at:'2026-10-13T12:00:01Z',updated_at:'2026-10-13T12:00:05Z'}],tools:[]}):undefined)
   try{
     assert.deepEqual(h.client.snapshot.messages.map(m=>m.id),['invite','ordinary'])
     assert.equal(h.client.snapshot.messages[0]?.system,true)
@@ -378,10 +379,28 @@ test('聊天保留心跳邀请与真实发言，牌面和工具进度不会成�
     const visible=h.client.snapshot.messages.find(m=>m.id==='sent')!
     assert.equal(visible.heartbeat,true)
     assert.equal(visible.text,sent.revision.content)
-    assert.equal(visible.steps,undefined)
+    assert.deepEqual(visible.steps?.map(s=>s.text),['heartbeat_draw · 进行中'])
     assert.equal(h.client.snapshot.messages.find(m=>m.id==='ordinary')?.steps?.length,1)
     await h.client.loadTurnDetails(turnId)
-    assert.equal(h.calls.some(call=>String(call.url).includes('/turns/'+turnId+'/reasoning')),false)
+    assert.ok(h.calls.some(call=>String(call.url).includes('/turns/'+turnId+'/reasoning')))
+    assert.deepEqual(h.client.snapshot.messages.find(m=>m.id==='sent')!.steps?.map(s=>s.text),['合成心跳思考','heartbeat_draw · 进行中'])
+  }finally{h.client.stop()}
+})
+
+test('安静结束的心跳（noop）：唤醒提示承载本轮思考，未抽卡提示不成聊天行',async()=>{
+  const turnId='silent-heartbeat-turn'
+  const invite={...dto('invite','合成心跳邀请'),sequence:2,speaker:'system',turn_id:turnId,heartbeat:'invite'}
+  const decline={...dto('decline','[心跳唤醒] 本轮未抽卡'),sequence:3,speaker:'system',turn_id:turnId,heartbeat:'progress'}
+  const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[invite,decline]}):undefined)
+  try{
+    assert.deepEqual(h.client.snapshot.messages.map(m=>m.id),['invite'])
+    h.client.handleEvent({kind:'reasoning.started',sequence:11,turn_id:turnId,attempt_id:'a1',block_id:'rbl',block_revision:1,occurred_at:'2026-10-13T12:00:01Z',payload:{visibility:'summary'}})
+    h.client.handleEvent({kind:'reasoning.delta',sequence:12,turn_id:turnId,attempt_id:'a1',block_id:'rbl',block_revision:2,occurred_at:'2026-10-13T12:00:03Z',payload:{delta:'这次先不打扰她',state:'streaming'}})
+    h.client.handleEvent({kind:'reasoning.completed',sequence:13,turn_id:turnId,attempt_id:'a1',block_id:'rbl',block_revision:2,occurred_at:'2026-10-13T12:00:03Z',payload:{state:'complete'}})
+    const wake=h.client.snapshot.messages[0]!
+    assert.equal(wake.system,true);assert.equal(wake.heartbeat,true);assert.equal(wake.turnId,turnId)
+    assert.deepEqual(wake.steps?.map(s=>s.text),['这次先不打扰她'])
+    assert.equal(wake.thinkSecs,2)
   }finally{h.client.stop()}
 })
 

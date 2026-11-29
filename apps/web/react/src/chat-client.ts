@@ -326,7 +326,7 @@ export class EstomagoClient {
       }))
       messages.push({id:m.id,role:m.speaker==='owner'?'user':'ai',text:m.revision.content||media.find(a=>a.kind==='voice')?.text||'',
         time:time(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateKey:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateLabel:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),tokens:m.speaker==='assistant'&&m.revision.content?Math.ceil([...m.revision.content].length/2.5):undefined,
-        publicationBreaks:m.publication_breaks,...(heartbeat?{heartbeat}:this.turnDetails(m.turn_id)),turnId:m.turn_id,system:m.speaker==='system',kind:media[0]?.kind,src:media[0]?.src,media,lateMedia:m.late_media===true,
+        publicationBreaks:m.publication_breaks,...this.turnDetails(m.turn_id),...(heartbeat?{heartbeat}:{}),turnId:m.turn_id,system:m.speaker==='system',kind:media[0]?.kind,src:media[0]?.src,media,lateMedia:m.late_media===true,
         replyState:m.reply_status?.state,
         canEdit:m.speaker==='owner'&&m.mutation_status?.can_edit===true,
         canRetry:m.speaker==='owner'&&Boolean(this.edits.has(m.id)?this.edits.get(m.id)!.resend:(m.id===latestOwner&&m.sequence===latestSequence&&m.reply_status?.can_retry&&!this.running.size)),
@@ -413,10 +413,7 @@ export class EstomagoClient {
     if(data.kind==='context.warning')void this.loadContext()
     if(data.kind==='window.rotated'){void this.loadRuntime();void this.loadContext()}
   }
-  private visibleTurn(id:string) {
-    const messages=[...this.raw.values()].filter(message=>message.turn_id===id)
-    return messages.length>0&&!messages.some(isHeartbeatMessage)
-  }
+  private visibleTurn(id:string) {return [...this.raw.values()].some(message=>message.turn_id===id)}
   private updateToolStep(turnId:string,data:Json) {
     const id=[data.attempt_id??'',data.request_id??'',data.tool_call_id??data.event_id??data.sequence].join(':')
     const steps=this.toolSteps.get(turnId)??[]

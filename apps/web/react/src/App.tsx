@@ -394,7 +394,7 @@ function AssistantReply({ parts, client, copy, selectionMode, selected }: {
   const tokens = parts.reduce((total, part) => total + (part.tokens ?? 0), 0)
   return (
     <div className="mb-8 w-[75%] pl-[2em]" data-reply-turn={first.turnId}>
-      {!first.heartbeat && (!selectionMode || first.pending) && (first.turnId || running || first.steps?.length) ? <Thinking m={last}
+      {(!selectionMode || first.pending) && (first.turnId || running || first.steps?.length) ? <Thinking m={last}
         onExpand={first.turnId ? () => client.loadTurnDetails(first.turnId!) : undefined}
         onStop={running && first.turnId ? () => void client.stopTurn(first.turnId!) : undefined} /> : null}
       {!first.pending && <>
@@ -652,7 +652,12 @@ export default function App() {
           {m.dateKey && (index === 0 || rows[index - 1]?.parts[0]?.dateKey !== m.dateKey) && <p className="mb-5 text-center text-[11px] text-[#a3a099]">{m.dateLabel ?? m.dateKey}</p>}
           <div data-message-id={m.system || m.role === 'user' ? m.id : undefined} className="flow-root">
           {m.system
-            ? <p role="status" aria-label="系统消息" className="mx-5 mb-4 whitespace-pre-wrap break-words text-center text-[12px] leading-relaxed text-[#8a8780]">{m.text}</p> : m.role === 'user' ? (
+            ? <>
+            <p role="status" aria-label="系统消息" className="mx-5 mb-4 whitespace-pre-wrap break-words text-center text-[12px] leading-relaxed text-[#8a8780]">{m.text}</p>
+            {/* 安静结束的心跳（noop）没有回复行可挂，思考开关落在唤醒提示下 */}
+            {m.heartbeat && m.turnId && !rows.some(row => row.key === 'reply:' + m.turnId) && !state.selectionMode
+              ? <div className="mb-4 pl-[2em]"><Thinking m={m} onExpand={() => client.loadTurnDetails(m.turnId!)} /></div> : null}
+            </> : m.role === 'user' ? (
           state.selectionMode ? (
             <button key={m.id} onClick={() => selectMessage(m.id)} aria-pressed={state.selected.has(m.id)}
               aria-label={state.selected.has(m.id) ? '取消选择这条' : '选择这条'}
