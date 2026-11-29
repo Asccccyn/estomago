@@ -5,6 +5,16 @@ import { definitionId } from '../capabilities/definition.ts';
 type ToolIntent = { label: string; ability?: string; phrases: readonly string[] };
 
 const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
+  ['reading_list_books', { label: '看共读书架', phrases: ['共读', 'Antinomy', '共读书架', '一起读书', '书架上有什么书'] }],
+  ['reading_get_toc', { label: '翻共读目录', phrases: ['图书目录', '共读目录', '查看章节', '这本书的目录'] }],
+  ['reading_get_page', { label: '按页读共读原文', phrases: ['读书页', '读这一页', '读下一页', '共读原文'] }],
+  ['reading_search_book', { label: '在书里找原句', phrases: ['书里找原句', '搜索书内原文', '书里找一句', '查书里的原话'] }],
+  ['reading_get_progress', { label: '看自己的共读进度', phrases: ['读到哪里了', '查看共读进度', '从上次的地方续读'] }],
+  ['reading_save_progress', { label: '保存自己的共读进度', phrases: ['记住读到哪一页', '保存共读进度', '记下读到的位置'] }],
+  ['reading_list_threads', { label: '找共读划线讨论', phrases: ['找共读批注', '这本书的划线讨论', '共读留言列表'] }],
+  ['reading_get_thread', { label: '读一条共读讨论', phrases: ['查看划线留言', '读批注里的消息', '读共读讨论'] }],
+  ['reading_add_annotation', { label: '给共读原文写批注', phrases: ['写批注', '给这句原文留批注', '共读批注'] }],
+  ['reading_reply_thread', { label: '在共读划线下回复', phrases: ['回复共读留言', '回这条批注', '在这条划线下回复'] }],
   ['memory_hold', {
     ability: '我可以把一件事记进记忆库',
     label: "我想主动记下一件事",

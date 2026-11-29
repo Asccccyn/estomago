@@ -150,6 +150,12 @@ integrations:
     credential_ref: null
     # base_url: http://127.0.0.1:8791
     # credential_ref: ESTOMAGO_OIDO_TOKEN   # 环境变量名（值绝不入配置/日志）
+  # Antinomy 共读 MCP。凭据须为 Antinomy 的 api 陪读身份，值只注入 Host 环境。
+  antinomy:
+    base_url: null
+    credential_ref: null
+    # base_url: http://127.0.0.1:8000
+    # credential_ref: ESTOMAGO_ANTINOMY_API_TOKEN
   siren:
     base_url: null
     credential_ref: null

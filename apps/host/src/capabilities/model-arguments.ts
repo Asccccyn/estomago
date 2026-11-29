@@ -33,6 +33,8 @@ const PROSE_FIELDS = new Map<string, readonly string[]>([
   ['chat_send_voice', ['text', 'tts_script']],
   ['voice_design', ['display_name', 'description', 'sample_text', 'default_direction', 'text', 'direction']],
   ['image_generate', ['prompt', 'title']],
+  ['reading_add_annotation', ['content']],
+  ['reading_reply_thread', ['content']],
 ]);
 
 const LITERAL_HAN_GUIDE = '用中文撰写，中文直接填汉字。原文、专名和代码保留实际字符。';

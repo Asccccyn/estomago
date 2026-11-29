@@ -424,6 +424,12 @@ export class Host {
     // P02.6：显式能力注册表装配（非自动发现）。本批只登记 oído 已迁能力（oido_get）；
     // 未迁工具继续走 HostToolExecutor 旧路径（集合不相交），旧路径不作为新路径回退。
     const capabilityRegistry = new (await import('./capabilities/registry.ts')).CapabilityRegistry();
+    const antinomy = opts.config.integrations.antinomy;
+    if (antinomy.base_url) {
+      const { AntinomyClient } = await import('./integrations/antinomy/client.ts');
+      const { registerAntinomyCapabilities } = await import('./modules/antinomy/module.ts');
+      registerAntinomyCapabilities(capabilityRegistry, new AntinomyClient(antinomy.base_url, antinomy.credential_ref));
+    }
     // 包4 §6.2（03_PROJECTION_MIGRATION）：模型可见说话人标签统一取身份配置
     // 的双方真实姓名（宿主用户/char）——memory/conversation 域投影共用同一份。
     const speakerLabels = (await import('./identity/speaker-labels.ts')).speakerLabelsFromConfig(opts.config);

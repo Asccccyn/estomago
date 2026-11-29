@@ -173,6 +173,7 @@ export type Config = {
     oido: IntegrationConfig;
     superposition: IntegrationConfig;
     zashidele: IntegrationConfig;
+    antinomy: { base_url: string | null; credential_ref: string | null };
   };
   notifications: {
     remote_enabled: boolean;
@@ -464,6 +465,7 @@ export const CONFIG_DEFAULTS: Config = {
     oido: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
     superposition: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
     zashidele: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
+    antinomy: { base_url: null, credential_ref: null },
   },
   notifications: {
     remote_enabled: false,
@@ -649,6 +651,7 @@ const SHAPE: SectionSpec = { section: {
     oido: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
     superposition: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
     zashidele: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
+    antinomy: { section: { base_url: 'string?', credential_ref: 'string?' } },
   } },
   notifications: { section: {
     remote_enabled: 'boolean', provider: 'string?', credential_ref: 'string?', aggregate_by_turn: 'boolean',
@@ -780,6 +783,16 @@ export function dsModelIdIssue(model: string): string | null {
 }
 
 // 产品硬规则（v0.2.1 固定，配置不得放宽；01 §6.2/§11.1、05 §2.1 + ESTOMAGO_OR_SELF_HOLD §6/§7）
+function isAntinomyBaseUrl(value: string | null): boolean {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    return !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash
+      && (url.protocol === 'https:' || (loopback && url.protocol === 'http:'));
+  } catch { return false; }
+}
+
 function checkHardRules(c: Config, issues: ValidationIssue[]): void {
   if (!['configured', 'subscription-first'].includes(c.runtime.access_policy)) {
     issues.push({ path: 'runtime.access_policy', message: '必须为 configured 或 subscription-first' });
@@ -827,6 +840,8 @@ function checkHardRules(c: Config, issues: ValidationIssue[]): void {
     // WP-04（JFA-C09）：mariposa base_url 纪律——loopback 允许 http（本机
     // 联调），非 loopback 强制 https（对齐 OR/DS 门，凭据不落明文链路）
     [(() => { const u = c.integrations.mariposa.base_url; return u == null || u === '' || u.startsWith('https://') || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/.*)?$/.test(u); })(), 'integrations.mariposa.base_url 必须 https（loopback 除外）'],
+    [isAntinomyBaseUrl(c.integrations.antinomy.base_url), 'integrations.antinomy.base_url 必须是 HTTPS 源站（本机 HTTP 除外）'],
+    [!c.integrations.antinomy.credential_ref || /^[A-Za-z_][A-Za-z0-9_]*$/.test(c.integrations.antinomy.credential_ref), 'integrations.antinomy.credential_ref 必须是环境变量名'],
     [c.openrouter.api_key_env.length > 0, 'openrouter.api_key_env 必须指定（凭据只经环境变量名引用）'],
     // DS 直连段硬规则（§6.1 同款纪律：https、凭据只经环境变量名、有界重试、粗估系数合理区间）
     [c.deepseek.base_url.startsWith('https://'), 'deepseek.base_url 必须 https（不降级明文）'],
