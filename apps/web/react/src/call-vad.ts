@@ -98,15 +98,16 @@ export class OnsetDetector {
    * 若存在达到短句阈值的有声范围，保留其真实起点（必要时附带已结束位置）用于立即开启下一回合，
    * 避免 240ms 短句在 reset 中整句丢失。
    */
-  consumeCommitCarryover(pos: number): { onsetPos: number; endedPos: number | null } | null {
+  consumeCommitCarryover(pos: number, committedEndPos = 0): { onsetPos: number; endedPos: number | null } | null {
     const burst = this.postUnvoicedBurst;
-    if (burst && burst.samples >= this.shortBurstSamples) {
+    const startPos = burst ? Math.max(burst.startPos, committedEndPos) : pos;
+    if (burst && burst.endPos - startPos >= this.shortBurstSamples) {
       const endedPos = burst.ended && !this.serverKnowsVoiced ? burst.endPos : null;
       this.postUnvoicedBurst = null;
       this.turnOpen = true;
       this.awaitingTurnClose = endedPos !== null;
       this.serverKnowsVoiced = endedPos === null;
-      return { onsetPos: burst.startPos, endedPos };
+      return { onsetPos: startPos, endedPos };
     }
     this.reset(pos);
     return null;

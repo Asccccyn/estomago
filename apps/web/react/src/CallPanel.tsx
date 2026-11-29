@@ -71,7 +71,7 @@ export function CallPanel({ conversationId, onExit, incoming, mode = 'ordinary' 
           </button>
         )}
         {phase === 'active' && view.handoffDegraded && (
-          <div className="mt-1 px-12 text-[11px] opacity-45">耐心等待模式（未接入语义停顿模型）</div>
+          <div className="mt-1 px-12 text-[11px] opacity-45">语义交棒暂未就绪，正在耐心等待</div>
         )}
         {error && <div className="mt-2 max-w-sm text-[13px] text-[#e08d6d]">{error}</div>}
         {error && secureMicrophoneUrl() && (

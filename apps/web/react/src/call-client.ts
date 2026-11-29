@@ -264,10 +264,14 @@ export class CallClient {
           this.events.onDraft?.(frame.text);
         }
         break;
+      case 'handoff_status':
+        this.handoffDegraded = frame.degraded;
+        this.refreshState();
+        break;
       case 'input_committed':
         if (frame.inputId !== this.inputId) return;
         if (frame.text) this.events.onFinal(frame.text);
-        this.closeTurn(true);
+        this.closeTurn(true, frame.endPos);
         break;
       case 'model_state':
         this.modelBusy = frame.state !== 'idle';
@@ -548,13 +552,13 @@ export class CallClient {
   }
 
   /** 她的回合已收口（提交 / 作废 / 失败）：释放因她起声而暂停或降音的旧播放；C11 保留提交回执交叉窗内的新短句 */
-  private closeTurn(fromCommit = false): void {
+  private closeTurn(fromCommit = false, committedEndPos?: number): void {
     this.inputId = null;
     this.inputState = null;
     this.lastDraftRevision = -1;
     this.events.onDraft?.('');
     this.events.onInputState?.(null);
-    const carryover = fromCommit ? this.vad?.consumeCommitCarryover(this.capture?.position ?? 0) ?? null : null;
+    const carryover = fromCommit ? this.vad?.consumeCommitCarryover(this.capture?.position ?? 0, committedEndPos) ?? null : null;
     if (!carryover) {
       this.vad?.reset(this.capture?.position ?? 0);
     }

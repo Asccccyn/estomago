@@ -258,6 +258,15 @@ test('C11（前端 VAD）：input_committed 晚到 350ms 时，期间已说完�
   assert.equal(carryover.endedPos, null); // 仅静音 80ms，仍待后续静音凑齐 300ms
 });
 
+test('同一句停顿后续说已在服务端提交区间内，收到回执不会再抢占一个空回合', () => {
+  const vad = new OnsetDetector({ confirmMs: 200, shortBurstMs: 80, unvoicedAfterMs: 300, threshold: 0.012 }, 16000);
+  let pos = 0;
+  for (const [frames, level] of [[18, 0.2], [25, 0], [12, 0.2], [160, 0]]) {
+    for (let i = 0; i < frames; i++, pos += 320) vad.push(level, pos, 320);
+  }
+  assert.equal(vad.consumeCommitCarryover(pos, pos - 320), null);
+});
+
 test('C13（宿主投影）：窗口 B 沿用窗口 A 的短事件时，模型提示引用 A 的 analysis_id 并保留播放污染说明', () => {
   const store = new CallEnvironmentStore();
   const future = new Date(Date.now() + 60_000).toISOString();

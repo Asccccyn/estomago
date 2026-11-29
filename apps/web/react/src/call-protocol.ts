@@ -55,7 +55,8 @@ export type ServerFrame =
   | { t: 'input_state'; inputId: string; state: InputState; reason?: string }
   /** 当前草稿快照（替换语义）：revision 单调递增，旧 revision 一律丢弃 */
   | { t: 'draft'; inputId: string; revision: number; text: string }
-  | { t: 'input_committed'; inputId: string; turnId: string; text: string; action: 'resume' | 'discard' }
+  | { t: 'handoff_status'; degraded: boolean }
+  | { t: 'input_committed'; inputId: string; turnId: string; text: string; action: 'resume' | 'discard'; endPos?: number }
   | { t: 'model_state'; state: string; responseId?: string }
   | { t: 'reply'; responseId: string; text: string }
   | ({ t: 'pcm' } & PcmHeader)
@@ -133,10 +134,12 @@ export function parseServerFrame(value: unknown): ServerFrame | null {
   }
   if (t === 'input_state') return id(m['input_id']) && str(m['state']) ? { t, inputId: m['input_id'], state: m['state'] as InputState, ...(str(m['reason']) ? { reason: m['reason'] } : {}) } : null;
   if (t === 'draft') return id(m['input_id']) && num(m['revision']) && str(m['text']) ? { t, inputId: m['input_id'], revision: m['revision'], text: m['text'] } : null;
+  if (t === 'handoff_status') return typeof m['degraded'] === 'boolean' ? { t, degraded: m['degraded'] } : null;
   if (t === 'input_committed') {
     const action = m['action'];
     return id(m['input_id']) && id(m['turn_id']) && str(m['text']) && (action === 'resume' || action === 'discard')
-      ? { t, inputId: m['input_id'], turnId: m['turn_id'], text: m['text'], action }
+      ? { t, inputId: m['input_id'], turnId: m['turn_id'], text: m['text'], action,
+        ...(typeof m['end_pos'] === 'number' && Number.isSafeInteger(m['end_pos']) && m['end_pos'] >= 0 ? { endPos: m['end_pos'] } : {}) }
       : null;
   }
   if (t === 'model_state') return str(m['state']) ? { t, state: m['state'], ...(id(m['response_id']) ? { responseId: m['response_id'] } : {}) } : null;
