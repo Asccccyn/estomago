@@ -393,12 +393,17 @@ function AssistantReply({ parts, client, copy, selectionMode, selected }: {
   const running = last.pending || last.streaming
   const content = selectionMode ? parts.map(part => ({ part, key: part.id, anchor: part.id })) : replyContent(parts)
   const tokens = parts.reduce((total, part) => total + (part.tokens ?? 0), 0)
+  if (first.silent && selectionMode) return null
   return (
     <div className="mb-8 w-[75%] pl-[2em]" data-reply-turn={first.turnId}>
-      {(!selectionMode || first.pending) && (first.turnId || running || first.steps?.length) ? <Thinking m={last}
+      {!first.silent && (!selectionMode || first.pending) && (first.turnId || running || first.steps?.length) ? <Thinking m={last}
         onExpand={first.turnId ? () => client.loadTurnDetails(first.turnId!) : undefined}
         onStop={running && first.turnId ? () => void client.stopTurn(first.turnId!) : undefined} /> : null}
-      {!first.pending && <>
+      {first.silent && <>
+        <Thinking m={last} onExpand={() => client.loadTurnDetails(first.turnId!)} />
+        <p className="text-[12px] text-[#a3a099]">这次没有回复</p>
+      </>}
+      {!first.pending && !first.silent && <>
         <div className="flex min-w-0 flex-col gap-3">
           {content.map(({part, key, anchor}) => {
             const text = <div className="font-claude break-words space-y-3 text-[15.5px] leading-[1.6] tracking-[-0.003em] text-[#1f1e1d]">

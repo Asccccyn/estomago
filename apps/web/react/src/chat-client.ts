@@ -2,7 +2,7 @@ import { canSend, buildOutgoingDraft } from '../../src/composer-logic.js'
 import type { SystemAlert } from './SystemAlerts'
 export type Step = { kind: 'think' | 'tool'; text: string; id?: string; sequence?: number; at?: string; label?: string; state?: 'running' | 'completed' | 'failed' }
 export type Media = { kind: 'voice' | 'image' | 'work'; src: string; text?: string; assetId?: string }
-export type ChatMessage = { id: string; role: 'user' | 'ai'; text: string; time: string; dateKey?: string; dateLabel?: string; tokens?: number; publicationBreaks?: { before_message_id: string; end_char: number }[]; thinkSecs?: number; thinking?: boolean; steps?: Step[]; pending?: boolean; streaming?: boolean; system?: boolean; heartbeat?: boolean; kind?: 'voice' | 'image' | 'work'; src?: string; media?: Media[]; turnId?: string; replyState?: string; canRetry?: boolean; retryReason?: string; canEdit?: boolean; editPending?: boolean; editUnconfirmed?: boolean; lateMedia?: boolean }
+export type ChatMessage = { id: string; role: 'user' | 'ai'; text: string; time: string; dateKey?: string; dateLabel?: string; tokens?: number; publicationBreaks?: { before_message_id: string; end_char: number }[]; thinkSecs?: number; thinking?: boolean; steps?: Step[]; pending?: boolean; streaming?: boolean; system?: boolean; heartbeat?: boolean; silent?: boolean; kind?: 'voice' | 'image' | 'work'; src?: string; media?: Media[]; turnId?: string; replyState?: string; canRetry?: boolean; retryReason?: string; canEdit?: boolean; editPending?: boolean; editUnconfirmed?: boolean; lateMedia?: boolean }
 export type Attachment = { id: string; file: Blob; name: string; kind: 'image' | 'voice'; assetId?: string; status: 'uploading' | 'transcribing' | 'ready' | 'failed' | 'uncertain'; error?: string; operationId: string; transcriptionId?: string; busy?: boolean }
 export type WorkItem = { id: string; t: string; d: string; at: string; icon?: string; href?: string }
 export type ActivityItem = { id: string; at: string; t: string; d: string }
@@ -321,6 +321,11 @@ export class EstomagoClient {
     const rows=[...this.raw.values()]
     const latestSequence=Math.max(0,...rows.map(m=>m.sequence))
     const heartbeatTurns=new Set(rows.filter(isHeartbeatMessage).map(m=>m.turn_id))
+    // A finished turn he left unanswered still has a thinking chain to read. Date view
+    // loads one day only, so a reply past midnight cannot be told apart from silence there.
+    const answered=new Set(rows.filter(m=>m.speaker==='assistant').map(m=>m.turn_id))
+    const silentTurns=this.snapshot.historyMode==='date'?new Set<string>()
+      :new Set(rows.filter(m=>m.speaker==='owner'&&m.turn_id&&m.reply_status?.state==='completed'&&!answered.has(m.turn_id)).map(m=>m.turn_id))
     for(const m of rows.sort((a,b)=>a.sequence-b.sequence)){
       if(!['owner','assistant','system'].includes(m.speaker))continue
       if(m.speaker==='system'&&(m.heartbeat==='progress'||m.heartbeat_card?.run_id))continue
@@ -342,11 +347,15 @@ export class EstomagoClient {
         canRetry:m.speaker==='owner'&&Boolean(this.edits.has(m.id)?this.edits.get(m.id)!.resend:(m.id===latestOwner&&m.sequence===latestSequence&&m.reply_status?.can_retry&&!this.running.size)),
         retryReason:[m.reply_status?.failure_code==='SDK_PROBE_EVIDENCE_EXPIRED' ? sdkProbeExpired : '', retryReasons[m.reply_status?.reason]].filter(Boolean).join(' ')||undefined,editPending:this.editBusy.has(m.id),editUnconfirmed:this.edits.has(m.id)&&!this.editBusy.has(m.id),
       })
+      if(m.speaker==='owner'&&silentTurns.has(m.turn_id)){
+        const owner=messages[messages.length-1]!
+        messages.push({id:'silent:'+m.turn_id,turnId:m.turn_id,role:'ai',text:'',time:'',dateKey:owner.dateKey,dateLabel:owner.dateLabel,silent:true,...this.turnDetails(m.turn_id)})
+      }
     }
     for(const id of this.running){
       if(heartbeatTurns.has(id))continue
       if(this.snapshot.historyMode==='date'&&!messages.some(m=>m.turnId===id))continue
-      const last=messages.filter(m=>m.turnId===id&&m.role==='ai'&&!m.system).at(-1)
+      const last=messages.filter(m=>m.turnId===id&&m.role==='ai'&&!m.system&&!m.silent).at(-1)
       if(last){last.streaming=true;continue}
       messages.push({id:'pending:'+id,turnId:id,role:'ai',text:'',time:'',pending:true,...this.turnDetails(id)})
     }

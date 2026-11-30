@@ -404,6 +404,42 @@ test('安静结束的心跳（noop）：唤醒提示承载本轮思考，未抽�
   }finally{h.client.stop()}
 })
 
+test('普通聊天里他读完没回（noop）：她的消息后留一条承载本轮思考的占位行；已回复的轮次不留',async()=>{
+  const turnId='chat-noop-turn',answeredId='chat-answered-turn'
+  const status=(attempt_id:string,state:string)=>({state,attempt_id,can_retry:false,reason:'RETRY_NOT_FAILED'})
+  const ownerNoop={...dto('owner-noop','（她的话）'),sequence:1,turn_id:turnId,reply_status:status('a1','completed')}
+  const ownerAnswered={...dto('owner-answered','（她的另一句话）'),sequence:2,turn_id:answeredId,reply_status:status('a2','completed')}
+  const reply={...dto('reply','（他的回复）'),sequence:3,speaker:'assistant',turn_id:answeredId}
+  const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[ownerNoop,ownerAnswered,reply],event_cursor:10})
+    :url.includes('/turns/'+turnId+'/reasoning')?Response.json({blocks:[{id:'rbl',visibility:'summary',state:'complete',text:'读完了，这次不用回',created_at:'2026-10-13T12:00:01Z',updated_at:'2026-10-13T12:00:03Z'}],tools:[]}):undefined)
+  try{
+    const ids=()=>h.client.snapshot.messages.map(m=>m.id)
+    assert.deepEqual(ids(),['owner-noop','silent:'+turnId,'owner-answered','reply'])
+    const silent=h.client.snapshot.messages[1]!
+    assert.equal(silent.role,'ai');assert.equal(silent.silent,true);assert.equal(silent.turnId,turnId);assert.equal(silent.pending,undefined)
+    await h.client.loadTurnDetails(turnId)
+    assert.ok(h.calls.some(call=>String(call.url).includes('/turns/'+turnId+'/reasoning')))
+    assert.deepEqual(h.client.snapshot.messages[1]!.steps?.map(s=>s.text),['读完了，这次不用回'])
+    assert.equal(h.client.snapshot.messages[3]!.silent,undefined)
+    // 按日期查看时只装了一天，跨零点的回复和「没回」分不清，所以不补占位行
+    assert.ok(await h.client.jumpToDate('2026-10-13'))
+    assert.deepEqual(ids(),['owner-noop','owner-answered','reply'])
+  }finally{h.client.stop()}
+})
+
+test('进行中的回合结束而他没说话：等待占位换成承载本轮思考的占位行',async()=>{
+  const turnId='live-noop-turn'
+  const owner={...dto('owner-live','（她的话）'),sequence:1,turn_id:turnId,reply_status:{state:'running',attempt_id:'a1',can_retry:false,reason:'RETRY_NOT_FAILED'}}
+  const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[owner],event_cursor:10,active_turns:[{turn_id:turnId,state:'running'}]}):undefined)
+  try{
+    const ids=()=>h.client.snapshot.messages.map(m=>m.id)
+    assert.deepEqual(ids(),['owner-live','pending:'+turnId])
+    h.client.handleEvent({kind:'turn.completed',sequence:11,turn_id:turnId,attempt_id:'a1'})
+    assert.deepEqual(ids(),['owner-live','silent:'+turnId])
+    assert.equal(h.client.snapshot.messages[1]!.silent,true)
+  }finally{h.client.stop()}
+})
+
 test('失败状态经SSE回放保留原因，打开活动日志不丢失也不重复',async()=>{
   const h=await setup(url=>url.includes('/context-records/events?')?Response.json({events:[]}):undefined)
   try{
