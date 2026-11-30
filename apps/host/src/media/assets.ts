@@ -348,6 +348,8 @@ export class MediaService {
           if (id === assetId && this.isAssetReferenced(assetId).referenced) {
             throw new MediaError('ASSET_REFERENCED', 409, '这份附件已被正式消息或内容引用，不能删除');
           }
+          // A draft can have a transcript before it has any published attachment references.
+          this.db.prepare('DELETE FROM voice_transcripts WHERE asset_id = ?').run(id);
           this.db.prepare("DELETE FROM media_assets WHERE id = ? AND m_sync_state = 'staged'").run(id);
           files.set(row.content_sha256, row.storage_key);
           if (id === assetId) discarded++;

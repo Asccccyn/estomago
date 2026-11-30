@@ -690,7 +690,11 @@ export class Host {
     this.mediaBackfillTimer.unref?.();
     // 相册重构 P2：M 落正待同步推进——同 backfill 的独立任务边界（单飞、有界批次、
     // 不进调度器串行链）。指数退避按行上 attempts 计算（30s·2^min(n,5)）。
-    this.mediaSyncTimer = setInterval(() => { void this.mediaMSyncTick(); }, 15_000);
+    this.mediaSyncTimer = setInterval(() => {
+      void this.mediaMSyncTick().catch((err) => {
+        this.logger.warn('media_sync_tick_failed', { code: stableErrorCode(err) });
+      });
+    }, 15_000);
     this.mediaSyncTimer.unref?.();
     // 包2 批C（BIND-01/02/06）：午夜来源绑定——E 维护 tick 为唯一调度点（M 无调度设施），
     // 状态唯一正本=source_bind_jobs；60s 检查 due，实际处理沿 Asia/Shanghai 上一 00:00 边界。

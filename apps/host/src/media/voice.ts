@@ -84,9 +84,10 @@ export class VoiceService {
       const adapter = new SirenAdapter(c.base_url, process.env[c.credential_ref!]!, this.transport);
       const result = await adapter.transcribe(audio.bytes, { format, mimeType: audio.mime, conversationId });
       if (!result) throw new SirenTranscriptionError('SIREN_NOT_CONFIGURED');
-      this.db.prepare("UPDATE voice_transcripts SET state='ready',derived_text=?,language=?,duration_ms=?,updated_at=? WHERE asset_id=?")
-        .run(result.text, result.language, result.durationMs, new Date().toISOString(), assetId);
-      return this.dto(this.db.prepare('SELECT * FROM voice_transcripts WHERE asset_id=?').get(assetId) as TranscriptRow, false);
+      const completed = this.db.prepare("UPDATE voice_transcripts SET state='ready',derived_text=?,language=?,duration_ms=?,updated_at=? WHERE asset_id=? RETURNING *")
+        .get(result.text, result.language, result.durationMs, new Date().toISOString(), assetId) as TranscriptRow | undefined;
+      if (!completed) throw new MediaError('ASSET_NOT_FOUND', 404, '语音草稿已移除');
+      return this.dto(completed, false);
     } catch (error) {
       // RR1（复审 2026-11-09）：错误分类只对**已派发 ASR** 的结果负责。预派发失败
       // （回源不可达/格式不支持）在上面各自的处理点已把行落成可重试的 failed 并抛

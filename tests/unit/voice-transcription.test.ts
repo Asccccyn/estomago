@@ -7,7 +7,7 @@ import { openDatabase } from '../../apps/host/src/db/connection.ts';
 import { migrate } from '../../apps/host/src/db/migrations.ts';
 import { sha256Hex } from '../../apps/host/src/util/id.ts';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
-import { MediaService, MediaError } from '../../apps/host/src/media/assets.ts';
+import { MediaService, MediaError, STAGED_UPLOAD_MAX_AGE_MS } from '../../apps/host/src/media/assets.ts';
 import { VoiceService } from '../../apps/host/src/media/voice.ts';
 import { MessageService } from '../../apps/host/src/messages/service.ts';
 import { projectRevisionBlocks } from '../../apps/host/src/media/model-input.ts';
@@ -34,7 +34,7 @@ function fixture(transport: typeof fetch) {
   messages.ensureConversation('primary');
   messages.ensureConversation('other');
   const voice = new VoiceService(db, media, config, transport);
-  const upload = (suffix = 0, createdBy = 'qiaosheng') => media.saveBuffer({ bytes: Uint8Array.from([0x1a,0x45,0xdf,0xa3,0x01,suffix]), purpose: 'chat_voice', operationId: `voice-upload-${suffix}`, createdBy, origin: 'upload' });
+  const upload = (suffix = 0, createdBy = 'qiaosheng', staged = false) => media.saveBuffer({ bytes: Uint8Array.from([0x1a,0x45,0xdf,0xa3,0x01,suffix]), purpose: 'chat_voice', operationId: `voice-upload-${suffix}`, createdBy, origin: 'upload', staged });
   return { root, db, config, media, messages, voice, upload, close() { db.close(); fs.rmSync(root, { recursive: true, force: true }); } };
 }
 
@@ -74,6 +74,44 @@ test('real ASR request shape; cached trusted transcript survives restart and is 
     assert.equal(edit.revision.attachments[0]?.derived_text, '可信语音转写');
     assert.equal((f.db.prepare('SELECT derived_text FROM message_attachments WHERE message_id=? AND revision=1').get(dto.id) as { derived_text:string }).derived_text, '可信语音转写');
     assert.equal(f.messages.submitUserMessageWithTurn({ conversationId: 'primary', content: '新增文字说明', clientMessageId: 'send-1', attachments }).duplicate, true);
+  } finally { f.close(); }
+});
+
+test('expired unsent audio is pruned together with its completed transcript', async () => {
+  const f = fixture(async () => Response.json({ text: '未发送草稿的转写' }));
+  try {
+    const draft = await f.upload(0, 'qiaosheng', true);
+    assert.equal((await f.voice.transcribe(draft.id, 'primary', 'asr-draft')).state, 'ready');
+    const expired = Date.parse(draft.created_at) + STAGED_UPLOAD_MAX_AGE_MS + 1;
+    assert.equal(f.media.pruneStagedUploads(expired), 1);
+    assert.equal(f.db.prepare('SELECT 1 FROM voice_transcripts WHERE asset_id = ?').get(draft.id), undefined);
+    assert.throws(() => f.media.getAsset(draft.id), (e: MediaError) => e.code === 'ASSET_NOT_FOUND');
+    assert.equal(f.media.pruneStagedUploads(expired), 0);
+  } finally { f.close(); }
+});
+
+test('discarding a voice draft while the ASR request is running drops the late result', async () => {
+  let reportStarted!: () => void;
+  let finish!: () => void;
+  const started = new Promise<void>((resolve) => { reportStarted = resolve; });
+  const gate = new Promise<void>((resolve) => { finish = resolve; });
+  const f = fixture(async () => {
+    reportStarted();
+    await gate;
+    return Response.json({ text: '已移除草稿的迟到转写' });
+  });
+  try {
+    const draft = await f.upload(0, 'qiaosheng', true);
+    const pending = f.voice.transcribe(draft.id, 'primary', 'asr-draft');
+    const rejected = assert.rejects(pending, (e: MediaError) => e.code === 'ASSET_NOT_FOUND');
+    try {
+      await Promise.race([started, rejected]);
+      assert.equal(f.media.discardStagedAssets([draft.id]), 1);
+    } finally {
+      finish();
+      await rejected;
+    }
+    assert.equal(f.db.prepare('SELECT 1 FROM voice_transcripts WHERE asset_id = ?').get(draft.id), undefined);
   } finally { f.close(); }
 });
 
