@@ -731,10 +731,10 @@ export default function App() {
         {state.attachments.length > 0 && <div className="mb-2 flex flex-wrap gap-2 text-[12px] text-[#8a8780]">{state.attachments.map(a => {
           const locked = client.isAttachmentLocked(a.id)
           return <div key={a.id} className="flex items-center gap-1">
-            <button disabled={locked} onClick={() => { if (a.status === 'failed') void client.retryAttachment(a.id) }}>{a.name} · {{ready:'待发送',uploading:'上传中',transcribing:'转写中',failed:'失败，点击重试',uncertain:'结果未确认'}[a.status]}</button>
+            <button disabled={locked} onClick={() => { if (a.status === 'failed') void client.retryAttachment(a.id) }}>{a.name} · {a.removal === 'pending' ? '移除中…' : a.removal === 'unconfirmed' ? '移除未确认，点 × 重试' : {ready:'待发送',uploading:'上传中',transcribing:'转写中',failed:'失败，点击重试',uncertain:'结果未确认'}[a.status]}</button>
             {a.kind === 'voice' && <button disabled={locked} aria-label="重新录制" onClick={() => { client.removeAttachment(a.id); void startRec() }} className="text-[#8a8780]">重录</button>}
             {a.kind === 'voice' && a.assetId && <button aria-label="试听录音" onClick={() => togglePreview(a.assetId!)} className="text-[#8a8780]">试听</button>}
-            <button disabled={locked} aria-label="移除附件" onClick={() => client.removeAttachment(a.id)}>×</button>
+            <button disabled={locked || a.removal === 'pending'} aria-label="移除附件" onClick={() => client.removeAttachment(a.id)}>×</button>
           </div>
         })}</div>}
         <div className="flex items-center gap-2">

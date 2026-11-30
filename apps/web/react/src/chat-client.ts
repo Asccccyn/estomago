@@ -3,7 +3,7 @@ import type { SystemAlert } from './SystemAlerts'
 export type Step = { kind: 'think' | 'tool'; text: string; id?: string; sequence?: number; at?: string; label?: string; state?: 'running' | 'completed' | 'failed' }
 export type Media = { kind: 'voice' | 'image' | 'work'; src: string; text?: string; assetId?: string }
 export type ChatMessage = { id: string; role: 'user' | 'ai'; text: string; time: string; dateKey?: string; dateLabel?: string; tokens?: number; publicationBreaks?: { before_message_id: string; end_char: number }[]; thinkSecs?: number; thinking?: boolean; steps?: Step[]; pending?: boolean; streaming?: boolean; system?: boolean; heartbeat?: boolean; silent?: boolean; kind?: 'voice' | 'image' | 'work'; src?: string; media?: Media[]; turnId?: string; replyState?: string; canRetry?: boolean; retryReason?: string; canEdit?: boolean; editPending?: boolean; editUnconfirmed?: boolean; lateMedia?: boolean }
-export type Attachment = { id: string; file: Blob; name: string; kind: 'image' | 'voice'; assetId?: string; status: 'uploading' | 'transcribing' | 'ready' | 'failed' | 'uncertain'; error?: string; operationId: string; transcriptionId?: string; busy?: boolean }
+export type Attachment = { id: string; file: Blob; name: string; kind: 'image' | 'voice'; assetId?: string; status: 'uploading' | 'transcribing' | 'ready' | 'failed' | 'uncertain'; error?: string; operationId: string; transcriptionId?: string; busy?: boolean; removal?: 'pending' | 'unconfirmed' }
 export type WorkItem = { id: string; t: string; d: string; at: string; icon?: string; href?: string }
 export type ActivityItem = { id: string; at: string; t: string; d: string }
 type Json = Record<string, any>
@@ -561,18 +561,20 @@ export class EstomagoClient {
   private async estimate() {
     const generation=this.estimateGeneration, revision=this.draftRevision
     if(!this.snapshot.draft.trim())return
-    const attachments=this.snapshot.attachments.filter(a=>a.status==='ready').map(a=>({asset_id:a.assetId}))
+    const attachments=this.settledAttachments().filter(a=>a.status==='ready').map(a=>({asset_id:a.assetId}))
     const signature=JSON.stringify(attachments),modelSignature=JSON.stringify(this.runtime)
     try {
       const data=await this.request('/token-estimates',this.json('POST',{conversation_id:'primary',client_draft_revision:revision,content:this.snapshot.draft,attachments,include_request_estimate:true}))
       if(generation!==this.estimateGeneration||revision!==this.draftRevision||data.client_draft_revision!==revision)return
-      if(signature!==JSON.stringify(this.snapshot.attachments.filter(a=>a.status==='ready').map(a=>({asset_id:a.assetId})))||modelSignature!==JSON.stringify(this.runtime))return
+      if(signature!==JSON.stringify(this.settledAttachments().filter(a=>a.status==='ready').map(a=>({asset_id:a.assetId})))||modelSignature!==JSON.stringify(this.runtime))return
       this.patch({draftEstimate:data.estimate??null})
     } catch {/* Estimates must not gate sending. */}
   }
   // R5（2026-10-23）：无转写语音可发——ASR failed/uncertain 的语音附件照常发送（服务端
   // 持可信状态：无转写走按需深听路径；unknown 绝不自动重放转写防双收费）。图片仍须 ready。
-  private sendableAttachments = () => this.snapshot.attachments.filter(a => a.kind !== 'voice' ? a.status === 'ready' : a.status !== 'uploading' && a.status !== 'transcribing' && Boolean(a.assetId))
+  /** A chip being removed is still on the server, but the user asked for it to go: it is neither sent nor estimated. */
+  private settledAttachments = () => this.snapshot.attachments.filter(a => !a.removal)
+  private sendableAttachments = () => this.settledAttachments().filter(a => a.kind !== 'voice' ? a.status === 'ready' : a.status !== 'uploading' && a.status !== 'transcribing' && Boolean(a.assetId))
   get canSend() {
     return this.snapshot.ready && !this.redirecting && !this.snapshot.composing && !this.snapshot.sending && !this.historyFetching()
       && (Boolean(this.pending && !this.pending.confirmedUnsent)
@@ -666,13 +668,29 @@ export class EstomagoClient {
   isAttachmentLocked = (id:string) => Boolean(this.pending && !this.pending.confirmedUnsent && this.pending.entries.some(a=>a.id===id))
   removeAttachment = (id:string) => {
     if(this.isAttachmentLocked(id))return
-    const removed=this.snapshot.attachments.find(a=>a.id===id)
-    this.patch({attachments:this.snapshot.attachments.filter(a=>a.id!==id)});this.scheduleEstimate()
-    // A staged upload exists only for this draft. The server discards it, or refuses when it was already sent.
-    if(removed?.assetId)this.discard(removed.assetId)
+    const a=this.snapshot.attachments.find(a=>a.id===id)
+    if(!a||a.removal==='pending')return
+    // The staged upload belongs to the server: the chip only goes away once it acknowledged the discard.
+    a.removal='pending';this.patch({attachments:[...this.snapshot.attachments]});this.scheduleEstimate()
+    // Without an upload receipt there is no asset to discard yet: upload() discards once the receipt
+    // arrives (an upload still in flight, or one retried here under the same asset key).
+    if(a.assetId)void this.discard(a);else if(!a.busy)void this.upload(a)
   }
   /** An unsent file must not outlive its draft; the server's own sweep covers drafts abandoned by a closed page. */
-  private discard(assetId:string){void this.request('/assets/'+encodeURIComponent(assetId)+'?staged=1',{method:'DELETE'}).catch(()=>{})}
+  private async discard(a:Attachment) {
+    try { await this.request('/assets/'+encodeURIComponent(a.assetId!)+'?staged=1',{method:'DELETE'}) }
+    catch(error) {
+      if(error instanceof LifecycleEnded)return
+      const e=error as Error & {status?:number;code?:string}
+      if(e.status!==404&&!(e.status===409&&e.code==='asset_not_staged')){
+        // Not reliably received: the chip stays so the removal can be retried, and it is never sent.
+        if(this.snapshot.attachments.includes(a)){a.removal='unconfirmed';this.patch({attachments:[...this.snapshot.attachments]});this.scheduleEstimate()}
+        this.notify(e.status===409?'服务器没有删除这份附件：它已被发出的消息引用':'附件还没有从服务器移除，请点 × 重试')
+        return
+      }
+    }
+    this.patch({attachments:this.snapshot.attachments.filter(x=>x.id!==a.id)});this.scheduleEstimate()
+  }
   retryAttachment = async (id:string) => {const a=this.snapshot.attachments.find(a=>a.id===id);if(a&&!this.isAttachmentLocked(id))await this.upload(a)}
   private async upload(a:Attachment) {
     if(a.busy)return
@@ -681,7 +699,7 @@ export class EstomagoClient {
       // Staged: the file stays on estómago and reaches Mariposa only when the message is actually sent.
       if(!a.assetId){const asset=await this.request('/assets?purpose='+(a.kind==='voice'?'chat_voice':'chat_image')+'&staged=1',{method:'POST',headers:{'Content-Type':'application/octet-stream','Idempotency-Key':a.operationId},body:a.file});a.assetId=asset.asset_id}
       // Removing an upload invalidates the draft; a late upload receipt must not start paid ASR.
-      if(!this.snapshot.attachments.includes(a)){if(a.assetId)this.discard(a.assetId);return}
+      if(a.removal||!this.snapshot.attachments.includes(a)){if(a.assetId)await this.discard(a);return}
       if(a.kind==='voice'){
         a.status='transcribing';this.patch({attachments:[...this.snapshot.attachments]})
         a.transcriptionId??=operationId()
@@ -692,6 +710,8 @@ export class EstomagoClient {
       if(error instanceof LifecycleEnded)return
       const e=error as Error&{code?:string};a.error=e.message
       a.status=['voice_transcription_unconfirmed','siren_outcome_unknown'].includes(e.code??'')?'uncertain':'failed'
+      // A removal waiting on this upload can only continue through the chip's own ×.
+      if(a.removal==='pending'&&!a.assetId)a.removal='unconfirmed'
       if(e.code&&a.status==='failed')a.transcriptionId=undefined
     }finally{a.busy=false;this.patch({attachments:[...this.snapshot.attachments]});this.scheduleEstimate()}
   }

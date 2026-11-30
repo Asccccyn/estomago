@@ -101,8 +101,8 @@ export class SirenAdapter {
     this.status = baseUrl ? 'available' : 'not_configured';
   }
 
-  /** POST /v1/voice/transcribe——multipart 音频→文字。 */
-  async transcribe(audioBytes: Uint8Array, opts: { format?: string; mimeType?: string; conversationId?: string } = {}): Promise<SirenTranscribeResult> {
+  /** POST /v1/voice/transcribe——multipart 音频→文字。signal 由调用方取消（草稿放弃 / 客户端断开）。 */
+  async transcribe(audioBytes: Uint8Array, opts: { format?: string; mimeType?: string; conversationId?: string; signal?: AbortSignal } = {}): Promise<SirenTranscribeResult> {
     if (this.status === 'not_configured') return null;
     const form = new FormData();
     const uploadBytes = new Uint8Array(audioBytes.byteLength);
@@ -117,7 +117,7 @@ export class SirenAdapter {
       headers: { 'Authorization': `Bearer ${this.token}` },
       body: form,
       redirect: 'error', // 禁止向重定向目标转发凭据和音频。
-      signal: AbortSignal.timeout(30000),
+      signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
     }); } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
     if (!res.ok) {
       if (res.status === 503 && (await res.json().catch(() => null))?.error === 'asr_unavailable') {

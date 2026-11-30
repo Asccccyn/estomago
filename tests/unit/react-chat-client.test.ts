@@ -162,6 +162,73 @@ test('语音必须完成可信转写才可发送，正文请求不携带客户�
     await h.client.send();assert.deepEqual(body.attachments,[{asset_id:'voice-fixture',presentation:'voice'}]);assert.equal(body.derived_text,undefined)
   }finally{h.client.stop()}
 })
+const settled=()=>new Promise<void>(r=>setImmediate(r))
+test('移除附件以服务端确认为准：确认之前标签留在输入框且不发送，确认之后才消失',async()=>{
+  let uploads=0,finish!:(r:Response)=>void
+  const h=await setup((url,init)=>{
+    if(url.startsWith('/api/v1/assets?'))return Response.json({asset_id:'asset-'+(++uploads)})
+    if(url==='/api/v1/assets/asset-1?staged=1'&&init?.method==='DELETE')return new Promise(r=>{finish=r})
+  })
+  try{
+    await h.client.queue(new Blob(['a']),'a.png');assert.equal(h.client.canSend,true)
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id)
+    assert.equal(h.client.snapshot.attachments[0]!.removal,'pending','服务器确认之前标签还在')
+    assert.equal(h.client.canSend,false,'移除中的附件不发送')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id)
+    assert.equal(h.calls.filter(c=>c.init?.method==='DELETE').length,1,'确认之前不重复发 DELETE')
+    finish(Response.json({asset_id:'asset-1',state:'discarded'}));await settled()
+    assert.equal(h.client.snapshot.attachments.length,0,'服务器确认之后才消失')
+  }finally{h.client.stop()}
+})
+test('移除请求未被服务器接收时保留可重试状态，不随消息发出；重试被接收后才消失',async()=>{
+  let uploads=0,deletes=0;const bodies:any[]=[]
+  const h=await setup((url,init)=>{
+    if(url.startsWith('/api/v1/assets?'))return Response.json({asset_id:'asset-'+(++uploads)})
+    if(url.endsWith('?staged=1')&&init?.method==='DELETE')return ++deletes===1?Promise.reject(new Error('lost')):Response.json({state:'discarded'})
+    if(url.endsWith('/messages')&&init?.method==='POST'){bodies.push(JSON.parse(String(init.body)));return Response.json({message:dto('m1','')})}
+  })
+  try{
+    await h.client.queue(new Blob(['a']),'a.png')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id);await settled()
+    assert.equal(h.client.snapshot.attachments[0]!.removal,'unconfirmed','请求没被接收：标签留着，可重试')
+    assert.match(h.client.snapshot.notice,/还没有从服务器移除/)
+    h.client.setDraft('正文');await h.client.send()
+    assert.equal(bodies[0].attachments,undefined,'移除未确认的附件不随消息发出')
+    assert.equal(h.client.snapshot.attachments.length,1,'发送之后标签仍在，等待重试移除')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id);await settled()
+    assert.equal(deletes,2);assert.equal(h.client.snapshot.attachments.length,0,'重试被接收后才消失')
+  }finally{h.client.stop()}
+})
+for(const [status,code] of [[404,null],[409,'asset_not_staged']] as const){
+test(`服务器答复附件已不在或已离开暂存（${status}）时视为已移除`,async()=>{
+  let uploads=0
+  const h=await setup((url,init)=>url.endsWith('?staged=1')&&init?.method==='DELETE'
+    ?Response.json(code?{error:{code,message:'已离开暂存'}}:{error:{code:'asset_not_found',message:'资产不存在'}},{status})
+    :url.startsWith('/api/v1/assets?')?Response.json({asset_id:'asset-'+(++uploads)}):undefined)
+  try{
+    await h.client.queue(new Blob(['a']),'a.png')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id);await settled()
+    assert.equal(h.client.snapshot.attachments.length,0)
+    assert.equal(h.client.snapshot.notice,'')
+  }finally{h.client.stop()}
+})
+}
+test('上传还在进行时点移除：回执到达后立刻放弃这份上传，不开始转写',async()=>{
+  let finishUpload!:(r:Response)=>void
+  const h=await setup((url,init)=>{
+    if(url.startsWith('/api/v1/assets?'))return new Promise(r=>{finishUpload=r})
+    if(url==='/api/v1/assets/asset-late?staged=1'&&init?.method==='DELETE')return Response.json({state:'discarded'})
+  })
+  try{
+    const queued=h.client.queue(new Blob(['voice']),'语音','voice')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id)
+    assert.equal(h.client.snapshot.attachments[0]!.removal,'pending')
+    finishUpload(Response.json({asset_id:'asset-late'}));await queued
+    assert.ok(h.calls.some(c=>c.url==='/api/v1/assets/asset-late?staged=1'&&c.init?.method==='DELETE'),'迟到回执一到就放弃')
+    assert.equal(h.calls.some(c=>c.url.endsWith('/transcribe')),false,'迟到的上传回执不触发付费转写')
+    assert.equal(h.client.snapshot.attachments.length,0)
+  }finally{h.client.stop()}
+})
 test('SSE按sequence去重，较旧修订不覆盖新内容',async()=>{
   const h=await setup()
   try{h.client.handleEvent({kind:'message.persisted',sequence:10,message:dto('m1','旧内容')})

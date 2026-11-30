@@ -17,10 +17,15 @@ export class VoiceService {
   private media: MediaService;
   private config: Config;
   private transport: typeof fetch;
+  /** asset_id → 在途 ASR 请求的取消柄。认领行保证同一资产至多一条在途。 */
+  private readonly inflight = new Map<string, AbortController>();
   constructor(db: Db, media: MediaService, config: Config, transport: typeof fetch = fetch) {
     if (transport !== fetch && process.env.ESTOMAGO_TEST_MODE !== '1') throw new Error('TEST_TRANSPORT_FORBIDDEN');
     this.db = db; this.media = media; this.config = config; this.transport = transport;
   }
+
+  /** 中止这份语音正在等待的 ASR：草稿已被放弃。 */
+  cancelTranscription(assetId: string): void { this.inflight.get(assetId)?.abort(); }
 
   status(): { available: boolean; reason: string | null; verification: 'configured' | 'blocked' } {
     const c = this.config.integrations.siren;
@@ -40,7 +45,8 @@ export class VoiceService {
     return { available: reason === null, reason, verification: reason === null ? 'configured' : 'blocked' };
   }
 
-  async transcribe(assetId: string, conversationId: string, operationKey: string) {
+  /** signal 来自发起请求的客户端连接：客户端断开即取消，结果按“远端未知”收口，绝不自动重放。 */
+  async transcribe(assetId: string, conversationId: string, operationKey: string, signal?: AbortSignal) {
     const asset = this.media.getAsset(assetId);
     if (asset.ingest_purpose !== 'chat_voice' || asset.created_by !== 'qiaosheng' || asset.origin !== 'upload') throw new MediaError('VOICE_ASSET_NOT_ALLOWED', 422, '只能转写自己上传的语音资产');
     this.media.validateForSend([{ asset_id: assetId, presentation: 'voice' }]);
@@ -64,6 +70,9 @@ export class VoiceService {
     this.db.prepare(`INSERT INTO voice_transcripts(asset_id,conversation_id,operation_key,state,content_sha256,created_at,updated_at)
       VALUES (?,?,?,'processing',?,?,?) ON CONFLICT(asset_id) DO UPDATE SET operation_key=excluded.operation_key,state='processing',error_code=NULL,updated_at=excluded.updated_at`)
       .run(assetId, conversationId, operationKey, asset.content_sha256, now, now);
+    const abort = new AbortController();
+    this.inflight.set(assetId, abort);
+    const asrSignal = signal ? AbortSignal.any([abort.signal, signal]) : abort.signal;
     try {
     // R3（复审 2026-11-08）：字节回源失败发生在 ASR 调用**之前**——不存在真实结果
     // 未知，收口为可换键重试的 failed（原实现直接抛出，行卡死 processing，M 恢复后
@@ -80,9 +89,14 @@ export class VoiceService {
       this.db.prepare("UPDATE voice_transcripts SET state='failed', error_code='VOICE_FORMAT_UNSUPPORTED', updated_at=? WHERE asset_id=? AND state='processing'").run(new Date().toISOString(), assetId);
       throw new MediaError('VOICE_FORMAT_UNSUPPORTED', 422, '语音格式不支持');
     }
+    if (asrSignal.aborted) {
+      // 取消发生在派发之前：没有真实结果未知，行落成可换键重试的 failed。
+      this.db.prepare("UPDATE voice_transcripts SET state='failed', error_code='VOICE_TRANSCRIPTION_CANCELLED', updated_at=? WHERE asset_id=? AND state='processing'").run(new Date().toISOString(), assetId);
+      throw new MediaError('VOICE_TRANSCRIPTION_CANCELLED', 409, '语音草稿已移除或请求方已断开，转写未发出');
+    }
       const c = this.config.integrations.siren;
       const adapter = new SirenAdapter(c.base_url, process.env[c.credential_ref!]!, this.transport);
-      const result = await adapter.transcribe(audio.bytes, { format, mimeType: audio.mime, conversationId });
+      const result = await adapter.transcribe(audio.bytes, { format, mimeType: audio.mime, conversationId, signal: asrSignal });
       if (!result) throw new SirenTranscriptionError('SIREN_NOT_CONFIGURED');
       const completed = this.db.prepare("UPDATE voice_transcripts SET state='ready',derived_text=?,language=?,duration_ms=?,updated_at=? WHERE asset_id=? RETURNING *")
         .get(result.text, result.language, result.durationMs, new Date().toISOString(), assetId) as TranscriptRow | undefined;
@@ -100,7 +114,7 @@ export class VoiceService {
         .run(!known || error.uncertain ? 'unknown' : 'failed', code, new Date().toISOString(), assetId);
       if (code === 'SIREN_ASR_UNAVAILABLE') throw new MediaError(code, 503, '语音识别已暂停，原音频已保留。');
       throw new MediaError(code, 502, '语音转写未完成，原音频已保留');
-    }
+    } finally { this.inflight.delete(assetId); }
   }
 
   private dto(row: TranscriptRow, cached: boolean) {

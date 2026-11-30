@@ -2145,4 +2145,19 @@ MIGRATIONS.push({
   CREATE INDEX IF NOT EXISTS idx_voice_call_opportunities_turn ON voice_call_opportunities(turn_id);`,
 });
 
+// v95（生命周期审计 2026-11-30）：已放弃的暂存上传——资产行与转写行在事务里直接删除，
+// 本地字节的删除单独登记在此：后台逐项重试（失败按次数退避、互不阻塞、重启续跑）。
+MIGRATIONS.push({
+  version: 95,
+  name: 'media-discard-queue',
+  sql: `CREATE TABLE IF NOT EXISTS media_discard_queue(
+  content_sha256 TEXT PRIMARY KEY,
+  storage_key TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL
+);`,
+});
+
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

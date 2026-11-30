@@ -98,6 +98,7 @@ export class MediaService {
   private config: Config;
   private mStore: MariposaMediaStore | null;
   private readonly stagedSyncs = new Map<string, Promise<boolean>>();
+  private lastDiscardSuccessAt: string | null = null;
   constructor(db: Db, mediaDir: string, config: Config, mStore: MariposaMediaStore | null = null) {
     this.db = db;
     this.mediaDir = mediaDir;
@@ -332,12 +333,13 @@ export class MediaService {
     }
   }
 
-  /** 放弃从未落正的暂存上传：删行与本地字节（静态 SVG 连同它的 PNG 视图）。已被引用则拒绝；
-   *  同一字节仍被其它资产需要时只删行、留文件。返回删掉的暂存上传数。 */
+  /** 放弃从未落正的暂存上传：删行与转写（静态 SVG 连同它的 PNG 视图）。已被引用则拒绝；
+   *  同一字节仍被其它资产需要时只删行、留文件。本地字节交 media_discard_queue 随后删除——
+   *  删不掉只登记重试，不回滚已经成立的放弃。返回删掉的暂存上传数。 */
   discardStagedAssets(assetIds: readonly string[]): number {
-    const files = new Map<string, string>();
-    let discarded = 0;
-    tx(this.db, () => {
+    const nowIso = new Date().toISOString();
+    const discarded = tx(this.db, () => {
+      let discarded = 0;
       for (const assetId of assetIds) {
         const view = this.staticSvgView(assetId);
         for (const id of view ? [assetId, view.id] : [assetId]) {
@@ -352,18 +354,62 @@ export class MediaService {
           // A draft can have a transcript before it has any published attachment references.
           this.db.prepare('DELETE FROM voice_transcripts WHERE asset_id = ?').run(id);
           this.db.prepare("DELETE FROM media_assets WHERE id = ? AND m_sync_state = 'staged'").run(id);
-          files.set(row.content_sha256, row.storage_key);
+          this.db.prepare('INSERT OR IGNORE INTO media_discard_queue(content_sha256, storage_key, created_at) VALUES (?, ?, ?)').run(row.content_sha256, row.storage_key, nowIso);
           if (id === assetId) discarded++;
         }
       }
-      // 标删行不再需要本地字节；未落正的行（pending/out_of_scope/其它 staged）仍是这些字节的唯一依赖。
-      for (const [sha, storageKey] of files) {
-        if (this.db.prepare("SELECT 1 FROM media_assets WHERE content_sha256 = ? AND state != 'missing'").get(sha)) continue;
-        const abs = path.join(this.mediaDir, storageKey);
-        if (fs.existsSync(abs)) fs.rmSync(abs);
-      }
+      return discarded;
     });
+    this.drainDiscardQueue();
     return discarded;
+  }
+
+  /** media_discard_queue 一跳（有界、最旧优先）：逐项删已放弃上传的本地字节，互不阻塞。
+   *  缺文件=已清理；同一字节仍被其它资产需要（含放弃之后才出现的同内容上传）=留文件；
+   *  删不掉按次数退避（30s·2^min(n,5)）后重试。查引用与删文件之间没有 await，同内容的
+   *  并发上传不会恰好插在两者之间。 */
+  drainDiscardQueue(limit = 20): { removed: number; kept: number; missing: number; failed: number } {
+    const nowIso = new Date().toISOString();
+    const rows = this.db.prepare('SELECT content_sha256, storage_key, attempts FROM media_discard_queue WHERE next_attempt_at IS NULL OR next_attempt_at <= ? ORDER BY created_at, content_sha256 LIMIT ?')
+      .all(nowIso, limit) as Array<{ content_sha256: string; storage_key: string; attempts: number }>;
+    const result = { removed: 0, kept: 0, missing: 0, failed: 0 };
+    for (const row of rows) {
+      const abs = path.join(this.mediaDir, row.storage_key);
+      try {
+        if (this.db.prepare("SELECT 1 FROM media_assets WHERE content_sha256 = ? AND state != 'missing'").get(row.content_sha256)) {
+          result.kept++;
+        } else {
+          let present: boolean;
+          try { fs.lstatSync(abs); present = true; }
+          catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; present = false; }
+          if (present) { fs.rmSync(abs); result.removed++; } else result.missing++;
+        }
+      } catch (err) {
+        const attempts = row.attempts + 1;
+        const e = err as NodeJS.ErrnoException;
+        this.db.prepare('UPDATE media_discard_queue SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE content_sha256 = ?')
+          .run(attempts, new Date(Date.now() + 30_000 * 2 ** Math.min(attempts, 5)).toISOString(),
+            (e.code ? `${e.code}${e.syscall ? ' ' + e.syscall : ''}` : String((err as Error).name)).slice(0, 200), row.content_sha256);
+        result.failed++;
+        continue;
+      }
+      this.db.prepare('DELETE FROM media_discard_queue WHERE content_sha256 = ?').run(row.content_sha256);
+    }
+    if (result.removed + result.kept + result.missing > 0) this.lastDiscardSuccessAt = new Date().toISOString();
+    return result;
+  }
+
+  /** 丢弃队列的观测口径：待办数、最老待办年龄、按原因（errno）计数。最近成功时间只保存在当前进程。 */
+  discardQueueStatus(): { pending: number; oldestAgeSeconds: number | null; failures: Record<string, number>; lastSuccessAt: string | null } {
+    const rows = this.db.prepare('SELECT created_at, last_error FROM media_discard_queue').all() as Array<{ created_at: string; last_error: string | null }>;
+    const failures: Record<string, number> = {};
+    for (const row of rows) if (row.last_error) failures[row.last_error] = (failures[row.last_error] ?? 0) + 1;
+    return {
+      pending: rows.length,
+      oldestAgeSeconds: rows.length ? Math.max(0, Math.round((Date.now() - Math.min(...rows.map((r) => Date.parse(r.created_at)))) / 1000)) : null,
+      failures,
+      lastSuccessAt: this.lastDiscardSuccessAt,
+    };
   }
 
   /** 过期仍无引用的暂存上传（页面被关、进程崩溃后没人再来移除）按同一规则清掉。 */

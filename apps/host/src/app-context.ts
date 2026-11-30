@@ -751,21 +751,44 @@ export class Host {
     if (!media) return;
     this.mediaSyncTicking = true;
     try {
-      // A staged upload never reaches M, so its cleanup does not wait for the master store.
-      const pruned = media.pruneStagedUploads();
-      if (pruned > 0) this.logger.info('staged_uploads_pruned', { pruned });
-      if (!this.mediaSyncStore) return;
-      const now = Date.now();
-      for (const item of media.pendingMSyncBatch(5)) {
-        if ((this.mediaMSyncRetryNotBefore.get(item.id) ?? 0) > now) continue; // 退避期：跳过不占批次
-        const before = item.m_sync_attempts;
-        const synced = await media.attemptMSync(item.id);
-        if (synced) this.mediaMSyncRetryNotBefore.delete(item.id);
-        else this.mediaMSyncRetryNotBefore.set(item.id, Date.now() + 30_000 * 2 ** Math.min(before + 1, 5));
+      // 四类维护各自成步：一步失败不占掉本跳的其余几步。
+      const steps: Array<[string, () => void | Promise<void>]> = [
+        // A staged upload never reaches M, so its cleanup does not wait for the master store.
+        ['staged_uploads', () => {
+          const pruned = media.pruneStagedUploads();
+          if (pruned > 0) this.logger.info('staged_uploads_pruned', { pruned });
+        }],
+        // 已放弃上传留下的字节（含上一进程遗留、上次删不掉的）在这里重试。
+        ['discarded_bytes', () => {
+          const drained = media.drainDiscardQueue();
+          if (drained.removed + drained.kept + drained.missing > 0) this.logger.info('media_discards_drained', { ...drained });
+          if (drained.failed) {
+            const { failures, ...status } = media.discardQueueStatus();
+            this.logger.warn('media_discards_failed', { ...drained, ...status, failures: JSON.stringify(failures) });
+          }
+        }],
+        ['master_sync', async () => {
+          if (!this.mediaSyncStore) return;
+          const now = Date.now();
+          for (const item of media.pendingMSyncBatch(5)) {
+            if ((this.mediaMSyncRetryNotBefore.get(item.id) ?? 0) > now) continue; // 退避期：跳过不占批次
+            const before = item.m_sync_attempts;
+            const synced = await media.attemptMSync(item.id);
+            if (synced) this.mediaMSyncRetryNotBefore.delete(item.id);
+            else this.mediaMSyncRetryNotBefore.set(item.id, Date.now() + 30_000 * 2 ** Math.min(before + 1, 5));
+          }
+        }],
+        ['cache_eviction', () => {
+          if (!this.mediaSyncStore) return;
+          // ALB-01：本地缓存超预算 LRU 逐出（M 已落正者才可逐；每跳有界）
+          const ev = media.evictCacheOverBudget();
+          if (ev.evicted > 0) this.logger.info('media_cache_evicted', { evicted: ev.evicted, cache_bytes: ev.cacheBytes });
+        }],
+      ];
+      for (const [step, run] of steps) {
+        try { await run(); }
+        catch (err) { this.logger.warn('media_maintenance_step_failed', { step, code: stableErrorCode(err) }); }
       }
-      // ALB-01：本地缓存超预算 LRU 逐出（M 已落正者才可逐；每跳有界）
-      const ev = media.evictCacheOverBudget();
-      if (ev.evicted > 0) this.logger.info('media_cache_evicted', { evicted: ev.evicted, cache_bytes: ev.cacheBytes });
     } finally { this.mediaSyncTicking = false; }
   }
 
