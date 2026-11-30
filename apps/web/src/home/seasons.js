@@ -35,6 +35,7 @@
     otter: [.740, .760, .765, .762, .738, .762],
     raccoon: [.735, .738, .751, .754, .738, .746],
   };
+  const rollSheet = '/home/assets/seasons/v1/rolling.webp';
   const POSE_SHEETS = {
     prone: { image: '/home/assets/seasons/v1/characters.webp', columns: 4, column: 0 },
     sit: { image: '/home/assets/seasons/v1/characters.webp', columns: 4, column: 1 },
@@ -81,6 +82,8 @@
   let current = requestedSeason < 0 ? 0 : requestedSeason;
   let destination = null;
   let busy = false;
+  let preparingIcons = null;
+  const cycleSheets = new Map();
   let width = 0;
   let height = 0;
   let panelWidth = 0;
@@ -193,6 +196,8 @@
     pair.setAttribute('aria-label', `${seasonLabels[season]}的水獭和小浣熊，前往${seasonLabels[(season + 1) % 4]}`);
     pair.style.left = `${resting[season].x * 100}%`;
     pair.append(animal('otter', resting[season].pose, '', resting[season].bodySizes[0]), animal('raccoon', resting[season].pose, '', resting[season].bodySizes[1]));
+    pair.addEventListener('pointerenter', () => prepareCycle(season));
+    pair.addEventListener('focus', () => prepareCycle(season));
     pair.addEventListener('click', () => advance(season));
     scene.append(pair);
     sceneLayer.append(scene);
@@ -206,14 +211,54 @@
   function cameraTransform(season) {
     return `translate3d(${cameraX(season)}px, ${cameraY}px, 0)`;
   }
+  async function decodeSheet(url, priority) {
+    const image = new Image();
+    image.fetchPriority = priority;
+    image.src = url;
+    await image.decode();
+    return image;
+  }
+
+  function prepareCycle(from) {
+    if (from === 3 || reducedMotion.matches || adjusting) return null;
+    const url = from === 0 ? rollSheet : POSE_SHEETS.walk.image;
+    if (!cycleSheets.has(url)) {
+      cycleSheets.set(url, decodeSheet(url, 'high').catch(() => {
+        cycleSheets.delete(url);
+        return null;
+      }));
+    }
+    return cycleSheets.get(url);
+  }
+
+  function prepareArrival(to) {
+    const loads = [decodeSheet(POSE_SHEETS[resting[to].pose].image, 'low')];
+    const groups = isDesktop() ? catNav.children : [catNav.children[to]];
+    for (const group of groups) {
+      for (const image of group.querySelectorAll('img')) {
+        image.fetchPriority = 'low';
+        image.loading = 'eager';
+        loads.push(image.decode());
+      }
+    }
+    const ready = Promise.allSettled(loads);
+    preparingIcons = ready;
+    ready.then(() => {
+      if (preparingIcons !== ready) return;
+      preparingIcons = null;
+      updateAccessibleScenes();
+    });
+  }
+
   function updateAccessibleScenes() {
     for (let i = 0; i < scenes.length; i++) {
       const hidden = !isDesktop() && i !== current;
       scenes[i].inert = busy || hidden;
       scenes[i].hidden = hidden && !adjusting && i !== destination;
-      catNav.children[i].hidden = !isDesktop() && i !== (destination ?? current);
+      catNav.children[i].hidden = hidden;
     }
-    catNav.inert = adjusting && !editCats;
+    catNav.hidden = busy || preparingIcons !== null;
+    catNav.inert = catNav.hidden || (adjusting && !editCats);
     viewport.dataset.season = seasonNames[current];
     viewport.dataset.busy = String(busy);
   }
@@ -272,7 +317,6 @@
     drawAtmosphere(elapsed);
   }
   new ResizeObserver(layout).observe(viewport);
-  panorama.addEventListener('load', layout);
 
   function animate(node, frames, options) {
     const animation = node.animate(frames, { fill: 'both', ...options });
@@ -307,28 +351,37 @@
     }
   }
 
-  function playCycle(node, kind, mode, start, end, duration, delay) {
+  function playCycle(node, kind, mode, start, end, duration, delay, sheetReady) {
     const size = node.querySelector('.animal-size');
     const sprite = size.querySelector('.animal-sprite');
     const layer = document.createElement('span');
     layer.className = `animal-cycle ${mode === 'roll' ? 'rolling-sprite' : 'walking-sprite'}`;
+    const walking = mode === 'walk';
+    layer.style.backgroundImage = `url('${walking ? POSE_SHEETS.walk.image : rollSheet}')`;
+    layer.style.backgroundSize = '600% 200%';
+    layer.style.transformOrigin = walking ? '50% 88%' : '50% 75%';
     size.append(layer);
+    // Keep the painted resting pose visible if the cycle sheet is still decoding.
+    node.classList.add('awaiting-cycle');
+    sheetReady.then(decoded => { if (decoded) node.classList.remove('awaiting-cycle'); });
     const visibility = [[0, 0], [start, 1], [end, 0], [1, 0]];
     const finished = Promise.all([
       animate(layer, visibility.map(([offset, opacity]) => ({ offset, opacity, easing: 'steps(1, end)' })), { duration, delay }),
       animate(sprite, visibility.map(([offset, opacity]) => ({ offset, opacity: 1 - opacity, easing: 'steps(1, end)' })), { duration, delay }),
     ]);
     const frames = [0, 1, 2, 3, 4, 5, 0].map((frame, index) => {
-      if (mode === 'walk') return { offset: index / 6, ...poseStyle(kind, 'walk', frame), easing: 'steps(1, end)' };
-      const shift = FOOT_ANCHOR - (.75 + (ROLLING_FEET[kind][frame] - .75) * .93);
-      return {
+      const keyframe = {
         offset: index / 6,
-        backgroundImage: "url('/home/assets/seasons/v1/rolling.webp')",
-        backgroundSize: '600% 200%',
         backgroundPosition: `${frame * 20}% ${kind === 'raccoon' ? '100%' : '0%'}`,
-        transform: `translateY(${shift * 100}%) scale(.93)`,
-        transformOrigin: '50% 75%', easing: 'steps(1, end)',
+        easing: 'steps(1, end)',
       };
+      if (walking) {
+        keyframe.translate = `0 ${(FOOT_ANCHOR - WALK_FEET[kind][frame]) * 100}%`;
+      } else {
+        const shift = FOOT_ANCHOR - (.75 + (ROLLING_FEET[kind][frame] - .75) * .93);
+        keyframe.transform = `translateY(${shift * 100}%) scale(.93)`;
+      }
+      return keyframe;
     });
     animate(layer, frames, { duration: mode === 'roll' ? 720 : 700, iterations: Infinity, delay: delay + duration * start });
     return { layer, finished };
@@ -340,6 +393,8 @@
     current = from;
     destination = to;
     busy = true;
+    const sheetReady = prepareCycle(from);
+    prepareArrival(to);
     updateAccessibleScenes();
     if (reducedMotion.matches) {
       pairs[from].hidden = true;
@@ -467,7 +522,7 @@
             return { offset, transform: groundPoint(from, startX + distance * progress, startGround + (finishGround - startGround) * progress + lane) };
           });
           poses = [[0, start.pose], [.92, finish.pose], [1, finish.pose]];
-          cycle = playCycle(traveler, kind, 'roll', .06, .92, duration, delay);
+          cycle = playCycle(traveler, kind, 'roll', .06, .92, duration, delay, sheetReady);
         } else if (from === 1) {
           frames = [
             { offset: 0, transform: point(from, start.x + startOffset, startY) },
@@ -478,7 +533,7 @@
             { offset: 1, transform: point(to, finish.x + finishOffset, finishY) },
           ];
           poses = [[0, start.pose], [.94, finish.pose], [1, finish.pose]];
-          cycle = playCycle(traveler, kind, 'walk', .10, .94, duration, delay);
+          cycle = playCycle(traveler, kind, 'walk', .10, .94, duration, delay, sheetReady);
         } else {
           frames = [
             { offset: 0, transform: point(from, start.x + startOffset, startY), opacity: 1 },
@@ -489,7 +544,7 @@
             { offset: 1, transform: groundPoint(from, .59, .355, .10), opacity: 0 },
           ];
           poses = [[0, start.pose], [1, start.pose]];
-          cycle = playCycle(traveler, kind, 'walk', .04, .98, duration, delay);
+          cycle = playCycle(traveler, kind, 'walk', .04, .98, duration, delay, sheetReady);
           journeys.push(animate(cycle.layer, [
             { offset: 0, scale: '-1 1', easing: 'steps(1, end)' },
             { offset: .30, scale: '1 1', easing: 'steps(1, end)' },

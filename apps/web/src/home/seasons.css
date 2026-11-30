@@ -30,7 +30,7 @@ html[data-position-editor="true"] #home-heartbeat { display: none; }
   padding: max(5px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
 }
 .cat-nav-season { position: relative; container-type: inline-size; flex: 1 1 0; min-width: 132px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
-.cat-nav-season[hidden], html[data-position-editor="true"] #cat-nav { display: none; }
+#cat-nav[hidden], .cat-nav-season[hidden], html[data-position-editor="true"] #cat-nav { display: none; }
 .cat-nav-button {
   display: grid;
   place-items: center;
@@ -87,6 +87,8 @@ html[data-position-editor="true"] #home-heartbeat { display: none; }
 .animal-size { position: absolute; inset: 0; transform-origin: 50% 88%; }
 .animal-pair .animal-size { pointer-events: auto; }
 .animal-sprite { display: block; width: 100%; height: 100%; background-repeat: no-repeat; }
+.awaiting-cycle .animal-sprite { opacity: 1 !important; }
+.awaiting-cycle .animal-cycle { visibility: hidden; }
 .animal-cycle { position: absolute; inset: 0; background-repeat: no-repeat; opacity: 0; pointer-events: none; }
 .animal-pair .animal-sprite { animation: breathe 4.9s ease-in-out infinite; }
 .animal-pair .animal:last-child .animal-sprite { animation-delay: -2.7s; animation-duration: 5.8s; }
