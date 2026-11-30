@@ -19,6 +19,26 @@ import { HoldCheckpointService } from '../../apps/host/src/memory/hold-checkpoin
 
 const CTX = { roomId: 'c1', windowId: 'w1', turnId: 't1', purpose: 'chat', activeReviewId: null, seenSequence: 1, seenMessages: [], requestId: 'req-1' } as const;
 
+import { WishstarService } from '../../apps/host/src/modules/wishstar/service.ts';
+
+test('读通知使用当前工具调用的稳定身份：重投同一页，同轮第二次主动读取使用新键', async () => {
+  const keys: string[] = [];
+  const pages = new Map<string, number>();
+  const service = new WishstarService({ wishstar: { async forward(method, path, _body, key) {
+    assert.equal(method, 'POST');
+    assert.equal(path, '/api/notifications/consume');
+    assert.ok(key);
+    keys.push(key);
+    if (!pages.has(key)) pages.set(key, pages.size + 1);
+    return { status: 200, body: { items: [{ title: '第' + pages.get(key) + '页' }], unread_count: 0, consumed: 1 } };
+  } } });
+  const run = (id: string, req: string) => service.wishstarTool('wishstar_notifications', {}, { ...CTX, toolCallId:id, requestId:req });
+  const first = await run('call_a','req_1'), retry = await run('call_a','req_2'), next = await run('call_b','req_2');
+  assert.deepEqual(first.output,retry.output);
+  assert.notDeepEqual(next.output,retry.output);
+  assert.equal(keys[0],keys[1]);assert.notEqual(keys[1],keys[2]);
+});
+
 type ForwardCall = { method: string; path: string; body?: Record<string, unknown>; idempotencyKey?: string };
 
 function makeTools(calls: ForwardCall[], respond: (c: ForwardCall) => { status: number; body: Record<string, unknown> }) {

@@ -1,10 +1,10 @@
 {
   "source": {
-    "source_commit": "3079cb6515905db71dbc054bee554cbfb7392f06",
+    "source_commit": "75c60d41306a97c15168ce17d65674fed1ce9f08",
     "source_files": {
       "app/config.py": "9f3bcec1b01077a29f5ca741486efc94a91a1fd8f36be5ac5e2f464dd9e74f92",
-      "app/api/routes.py": "62e6870d0aa40128ed64969383b0444264fce6a001369c0820db4961592b25a8",
-      "app/services/star_service.py": "c6ed9796e803c64d775392a25c2dd8b7ad75b30181ce29b5f40dc811a00dddcb"
+      "app/api/routes.py": "74cca81fba69b0dbcd31fd9548bcbbf6f6ae1d0be65296849a748c2b46948ff8",
+      "app/services/star_service.py": "a6bc323f814b65f16e7d1669e96f64c35f5bae28b731acc52ad6fe892fce66e4"
     },
     "limits": {
       "content": 2000,
@@ -16,12 +16,12 @@
   "verified_rejections": [
     "wrong_recipient",
     "duplicate_accept",
-    "content_limit",
-    "unresponded_star"
+    "content_limit"
   ],
+  "next_star_without_reply": true,
   "responses": {
     "wishstar_write_star": {
-      "id": "star_fe9f7a03c884",
+      "id": "star_b70e31b5f642",
       "author_id": "jiaming",
       "recipient_id": "qiaosheng",
       "content": "SYNTHETIC_MY_STAR AbC  原生空格。",
@@ -30,7 +30,7 @@
       "note": null,
       "visibility": "hidden",
       "state": "SEALED",
-      "written_at": "2026-11-04T17:51:35",
+      "written_at": "2026-11-30T19:44:26",
       "shared_at": null,
       "opened_at": null,
       "opened_by": null,
@@ -39,13 +39,15 @@
       "open_mode": null,
       "shared_origin": null,
       "cycle_id": null,
-      "created_at": "2026-11-04T17:51:35",
-      "updated_at": "2026-11-04T17:51:35"
+      "written_origin_trigger": "unknown",
+      "opened_origin_trigger": null,
+      "created_at": "2026-11-30T19:44:26",
+      "updated_at": "2026-11-30T19:44:26"
     },
     "wishstar_hidden_stars": {
       "items": [
         {
-          "id": "star_5ae1968b119c",
+          "id": "star_16825bd66d8f",
           "author_id": "jiaming",
           "recipient_id": "qiaosheng",
           "content": "SYNTHETIC_PRIVATE_REMAINING",
@@ -54,7 +56,7 @@
           "note": null,
           "visibility": "hidden",
           "state": "SEALED",
-          "written_at": "2026-11-04T17:51:35",
+          "written_at": "2026-11-30T19:44:26",
           "shared_at": null,
           "opened_at": null,
           "opened_by": null,
@@ -63,14 +65,16 @@
           "open_mode": null,
           "shared_origin": null,
           "cycle_id": null,
-          "created_at": "2026-11-04T17:51:35",
-          "updated_at": "2026-11-04T17:51:35",
+          "written_origin_trigger": "unknown",
+          "opened_origin_trigger": null,
+          "created_at": "2026-11-30T19:44:26",
+          "updated_at": "2026-11-30T19:44:26",
           "being_offered": false,
           "waiting_random_delivery": false,
           "in_active_session": false
         },
         {
-          "id": "star_fe9f7a03c884",
+          "id": "star_b70e31b5f642",
           "author_id": "jiaming",
           "recipient_id": "qiaosheng",
           "content": "SYNTHETIC_MY_STAR AbC  原生空格。",
@@ -79,7 +83,7 @@
           "note": null,
           "visibility": "hidden",
           "state": "OFFERED",
-          "written_at": "2026-11-04T17:51:35",
+          "written_at": "2026-11-30T19:44:26",
           "shared_at": null,
           "opened_at": null,
           "opened_by": null,
@@ -88,49 +92,83 @@
           "open_mode": null,
           "shared_origin": null,
           "cycle_id": null,
-          "created_at": "2026-11-04T17:51:35",
-          "updated_at": "2026-11-04T17:51:35",
+          "written_origin_trigger": "unknown",
+          "opened_origin_trigger": null,
+          "created_at": "2026-11-30T19:44:26",
+          "updated_at": "2026-11-30T19:44:26",
           "being_offered": true,
           "waiting_random_delivery": false,
           "in_active_session": false
         }
       ]
     },
+    "wishstar_shared_stars": {
+      "items": [
+        {
+          "id": "star_8c3939fbceda",
+          "author_id": "qiaosheng",
+          "recipient_id": "jiaming",
+          "content": "SYNTHETIC_ACCEPT_BODY AbC\n第二行",
+          "mood_type": null,
+          "mood_text": null,
+          "note": null,
+          "visibility": "hidden",
+          "state": "SHARED",
+          "written_at": "2026-11-30T19:44:26",
+          "shared_at": "2026-11-30T19:44:26",
+          "opened_at": "2026-11-30T19:44:26",
+          "opened_by": "jiaming",
+          "first_view_at": "2026-11-30T19:44:26",
+          "first_view_by": "jiaming",
+          "open_mode": "author_offer",
+          "shared_origin": "revealed_by_offer",
+          "cycle_id": null,
+          "written_origin_trigger": "unknown",
+          "opened_origin_trigger": "unknown",
+          "created_at": "2026-11-30T19:44:26",
+          "updated_at": "2026-11-30T19:44:26",
+          "author_name": "SYNTHETIC_qiaosheng",
+          "opened_by_name": "SYNTHETIC_jiaming",
+          "first_view_by_name": "SYNTHETIC_jiaming",
+          "source_label": "作者主动递出后拆开"
+        }
+      ]
+    },
     "wishstar_special_dates": {
       "items": [
         {
-          "id": "sd_e7ce74ef2f0e",
+          "id": "sd_6ab9de1d2db6",
           "name": "合成特殊日",
           "month": 11,
-          "day": 4,
+          "day": 30,
           "year": null,
           "type": "custom",
           "active": 1,
           "created_by": "qiaosheng",
-          "created_at": "2026-11-04T17:51:35"
+          "created_at": "2026-11-30T19:44:26"
         }
       ]
     },
     "wishstar_list_offers": {
       "incoming": [
         {
-          "id": "off_ad6beeb901b3",
+          "id": "off_2bd3250556d0",
           "sender_id": "qiaosheng",
           "recipient_id": "jiaming",
           "status": "offered",
-          "offered_at": "2026-11-04T17:51:35",
+          "offered_at": "2026-11-30T19:44:26",
           "opened_at": null,
           "message": null
         }
       ],
       "outgoing": [
         {
-          "id": "off_ff3cc37cc2ec",
-          "star_id": "star_fe9f7a03c884",
+          "id": "off_4f7b7cab5abb",
+          "star_id": "star_b70e31b5f642",
           "sender_id": "jiaming",
           "recipient_id": "qiaosheng",
           "status": "offered",
-          "offered_at": "2026-11-04T17:51:35",
+          "offered_at": "2026-11-30T19:44:26",
           "opened_at": null,
           "message": "SYNTHETIC_OFFER"
         }
@@ -139,7 +177,7 @@
     "wishstar_notifications": {
       "items": [
         {
-          "id": "ntf_83441356d99c",
+          "id": "ntf_0f7b26dded06",
           "recipient_id": "jiaming",
           "type": "HIDDEN_STAR_ADDED",
           "title": "SYNTHETIC_qiaosheng的瓶子里又多了星星",
@@ -147,29 +185,19 @@
           "star_id": null,
           "created_at": null,
           "is_read": 0
-        },
-        {
-          "id": "ntf_a262acc9dff1",
-          "recipient_id": "jiaming",
-          "type": "STAR_OFFERED",
-          "title": "SYNTHETIC_qiaosheng递给你一颗星星。",
-          "body": "接住它，正文才会展开。",
-          "star_id": null,
-          "is_read": 0,
-          "created_at": "2026-11-04T17:51:35"
         }
       ],
-      "unread_count": 2,
-      "consumed": 0
+      "unread_count": 0,
+      "consumed": 1
     },
     "wishstar_requests": {
       "incoming": [
         {
-          "id": "req_95dd0c42d0cb",
+          "id": "req_99e3b795c118",
           "requester_id": "qiaosheng",
           "owner_id": "jiaming",
           "status": "pending",
-          "requested_at": "2026-11-04T17:51:35",
+          "requested_at": "2026-11-30T19:44:26",
           "responded_at": null,
           "allocated_at": null,
           "opened_at": null
@@ -178,17 +206,17 @@
       "outgoing": []
     },
     "wishstar_offer_star": {
-      "id": "off_ff3cc37cc2ec",
-      "star_id": "star_fe9f7a03c884",
+      "id": "off_4f7b7cab5abb",
+      "star_id": "star_b70e31b5f642",
       "sender_id": "jiaming",
       "recipient_id": "qiaosheng",
       "status": "offered",
-      "offered_at": "2026-11-04T17:51:35",
+      "offered_at": "2026-11-30T19:44:26",
       "opened_at": null,
       "message": "SYNTHETIC_OFFER"
     },
     "wishstar_accept_offer": {
-      "id": "star_c1f7e618039e",
+      "id": "star_8c3939fbceda",
       "author_id": "qiaosheng",
       "recipient_id": "jiaming",
       "content": "SYNTHETIC_ACCEPT_BODY AbC\n第二行",
@@ -197,17 +225,19 @@
       "note": null,
       "visibility": "hidden",
       "state": "SHARED",
-      "written_at": "2026-11-04T17:51:35",
-      "shared_at": "2026-11-04T17:51:35",
-      "opened_at": "2026-11-04T17:51:35",
+      "written_at": "2026-11-30T19:44:26",
+      "shared_at": "2026-11-30T19:44:26",
+      "opened_at": "2026-11-30T19:44:26",
       "opened_by": "jiaming",
-      "first_view_at": "2026-11-04T17:51:35",
+      "first_view_at": "2026-11-30T19:44:26",
       "first_view_by": "jiaming",
       "open_mode": "author_offer",
       "shared_origin": "revealed_by_offer",
       "cycle_id": null,
-      "created_at": "2026-11-04T17:51:35",
-      "updated_at": "2026-11-04T17:51:35",
+      "written_origin_trigger": "unknown",
+      "opened_origin_trigger": "unknown",
+      "created_at": "2026-11-30T19:44:26",
+      "updated_at": "2026-11-30T19:44:26",
       "author_name": "SYNTHETIC_qiaosheng",
       "opened_by_name": "SYNTHETIC_jiaming",
       "first_view_by_name": "SYNTHETIC_jiaming",
@@ -223,32 +253,32 @@
       ]
     },
     "wishstar_request_star": {
-      "id": "req_95dd0c42d0cb",
+      "id": "req_99e3b795c118",
       "requester_id": "qiaosheng",
       "owner_id": "jiaming",
       "status": "pending",
-      "requested_at": "2026-11-04T17:51:35",
+      "requested_at": "2026-11-30T19:44:26",
       "responded_at": null,
       "allocated_at": null,
       "opened_at": null
     },
     "wishstar_respond_request": {
       "request": {
-        "id": "req_95dd0c42d0cb",
+        "id": "req_99e3b795c118",
         "requester_id": "qiaosheng",
         "owner_id": "jiaming",
         "status": "approved",
-        "requested_at": "2026-11-04T17:51:35",
-        "responded_at": "2026-11-04T17:51:35",
-        "allocated_at": "2026-11-04T17:51:35",
+        "requested_at": "2026-11-30T19:44:26",
+        "responded_at": "2026-11-30T19:44:26",
+        "allocated_at": "2026-11-30T19:44:26",
         "opened_at": null
       },
       "note": null
     },
     "wishstar_start_session": {
-      "id": "sess_4854de12c5c3",
+      "id": "sess_2410e2fcff95",
       "type": "special_day",
-      "special_date_id": "sd_e7ce74ef2f0e",
+      "special_date_id": "sd_6ab9de1d2db6",
       "initiated_by": "jiaming",
       "confirmed_by": null,
       "status": "waiting_confirmation",
@@ -259,39 +289,41 @@
       "quota_cutoff_at": null
     },
     "wishstar_confirm_session": {
-      "id": "sess_4854de12c5c3",
+      "id": "sess_2410e2fcff95",
       "type": "special_day",
-      "special_date_id": "sd_e7ce74ef2f0e",
+      "special_date_id": "sd_6ab9de1d2db6",
       "initiated_by": "jiaming",
       "confirmed_by": "qiaosheng",
       "status": "active",
-      "started_at": "2026-11-04T17:51:35",
+      "started_at": "2026-11-30T19:44:26",
       "ended_at": null,
-      "actor_a_count": 1,
-      "actor_b_count": 1,
+      "actor_a_count": 2,
+      "actor_b_count": 2,
       "quota_cutoff_at": null
     },
     "wishstar_take_star": {
-      "id": "star_f2c486f66503",
+      "id": "star_3e50937940e9",
       "author_id": "qiaosheng",
       "recipient_id": "jiaming",
-      "content": "SYNTHETIC_TAKE_BODY AbC  原生空格。",
+      "content": "SYNTHETIC_SECOND_STAR",
       "mood_type": null,
       "mood_text": null,
       "note": null,
       "visibility": "hidden",
       "state": "SHARED",
-      "written_at": "2026-11-04T17:51:35",
-      "shared_at": "2026-11-04T17:51:35",
-      "opened_at": "2026-11-04T17:51:35",
+      "written_at": "2026-11-30T19:44:26",
+      "shared_at": "2026-11-30T19:44:26",
+      "opened_at": "2026-11-30T19:44:26",
       "opened_by": "jiaming",
-      "first_view_at": "2026-11-04T17:51:35",
+      "first_view_at": "2026-11-30T19:44:26",
       "first_view_by": "jiaming",
       "open_mode": "special_day",
       "shared_origin": "revealed_by_special_day",
-      "cycle_id": "sess_4854de12c5c3",
-      "created_at": "2026-11-04T17:51:35",
-      "updated_at": "2026-11-04T17:51:35",
+      "cycle_id": "sess_2410e2fcff95",
+      "written_origin_trigger": "unknown",
+      "opened_origin_trigger": "unknown",
+      "created_at": "2026-11-30T19:44:26",
+      "updated_at": "2026-11-30T19:44:26",
       "author_name": "SYNTHETIC_qiaosheng",
       "opened_by_name": "SYNTHETIC_jiaming",
       "first_view_by_name": "SYNTHETIC_jiaming",
@@ -307,50 +339,17 @@
       ]
     },
     "wishstar_finish_session": {
-      "id": "sess_4854de12c5c3",
+      "id": "sess_2410e2fcff95",
       "type": "special_day",
-      "special_date_id": "sd_e7ce74ef2f0e",
+      "special_date_id": "sd_6ab9de1d2db6",
       "initiated_by": "jiaming",
       "confirmed_by": "qiaosheng",
       "status": "completed",
-      "started_at": "2026-11-04T17:51:35",
-      "ended_at": "2026-11-04T17:51:35",
-      "actor_a_count": 1,
-      "actor_b_count": 1,
+      "started_at": "2026-11-30T19:44:26",
+      "ended_at": "2026-11-30T19:44:26",
+      "actor_a_count": 2,
+      "actor_b_count": 2,
       "quota_cutoff_at": null
-    },
-    "wishstar_shared_stars": {
-      "items": [
-        {
-          "id": "star_21545ae0d3a4",
-          "author_id": "qiaosheng",
-          "recipient_id": "jiaming",
-          "content": "SYNTHETIC_SHARED_VISIBLE",
-          "mood_type": null,
-          "mood_text": null,
-          "note": null,
-          "visibility": "visible",
-          "state": "SHARED",
-          "written_at": "2026-11-25T22:10:09",
-          "shared_at": "2026-11-25T22:10:09",
-          "opened_at": "2026-11-25T22:10:09",
-          "opened_by": "qiaosheng",
-          "first_view_at": null,
-          "first_view_by": null,
-          "open_mode": "visible_from_start",
-          "shared_origin": "visible_from_start",
-          "cycle_id": null,
-          "created_at": "2026-11-25T22:10:09",
-          "updated_at": "2026-11-25T22:10:09",
-          "author_name": "宿主用户",
-          "being_offered": false,
-          "waiting_random_delivery": false,
-          "in_active_session": false,
-          "new_response_ids": [],
-          "responses": [],
-          "views": []
-        }
-      ]
     }
   }
 }

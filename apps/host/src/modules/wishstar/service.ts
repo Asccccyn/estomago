@@ -2,6 +2,7 @@
 // 以 jiaming 身份调用许愿星。写星使用显式业务键，仪式等动作按原请求身份派生。
 import type { HeartbeatReceipt, ToolExecContext, ToolExecResult } from '../../capabilities/contracts.ts';
 import { starReplyOperationId, starWriteOperationId } from './operation-ids.ts';
+import { sha256Hex } from '../../util/id.ts';
 import type { HeartbeatSource } from '../../../../../packages/contracts/src/heartbeat.ts';
 import { originTriggerFromContext, type OriginTrigger } from '../../runtime/origin-trigger.ts';
 
@@ -96,7 +97,7 @@ export class WishstarService {
       wishstar_offer_star: { method: 'POST', path: '/api/offers', body: { star_id: args.star_id, ...(args.message ? { message: args.message } : {}) }, write: true },
       wishstar_list_offers: { method: 'GET', path: '/api/offers', write: false },
       wishstar_accept_offer: { method: 'POST', path: `/api/offers/${encodeURIComponent(String(args.offer_id))}/accept`, write: true },
-      wishstar_notifications: { method: 'GET', path: '/api/notifications', write: false },
+      wishstar_notifications: { method: 'POST', path: '/api/notifications/consume', write: true },
       wishstar_requests: { method: 'GET', path: '/api/requests', write: false },
       wishstar_shared_stars: { method: 'GET', path: '/api/stars/shared', write: false },
     };
@@ -104,9 +105,11 @@ export class WishstarService {
     if (!call) return { ok: false, output: { error_code: 'TOOL_NOT_IN_ALLOWLIST' } };
     // 写星的同键重试可能跨模型请求；HTTP 只发送有界 ASCII 摘要。
     const isStarCreate = name === 'wishstar_write_star';
-    const opKey = isStarCreate
-      ? starWriteOperationId(args.idempotency_key)
-      : `ws:${ctx.turnId ?? 'noturn'}:${ctx.requestId}:ro`;
+    let opKey = `ws:${ctx.turnId ?? 'noturn'}:${ctx.requestId}:ro`;
+    if (isStarCreate) opKey = starWriteOperationId(args.idempotency_key);
+    if (name === 'wishstar_notifications') {
+      opKey = 'ws:notifications:' + sha256Hex(JSON.stringify([ctx.roomId, ctx.turnId, ctx.toolCallId ?? ctx.requestId]));
+    }
     const trigger = call.write ? originTriggerFromContext(ctx) : undefined;
     const r = await this.wishstar.forward(call.method, call.path, call.body, call.write ? opKey : undefined, ctx.signal, trigger);
     if (call.write && r.body.error_code === 'WISHSTAR_CANCELLED') return { ok: false, output: { error_code: 'CANCELLED' } };

@@ -44,7 +44,10 @@ test('许愿星实际领域 DTO：六种读取、请求定位、所有写分支�
   responseName=target;const result=await run('wishstar_read',{what});
   assert.ok(Object.keys(result).length,what);
   if(what==='requests')requestId=(result.incoming as any[])[0].id;
-  if(what==='notifications')assert.equal(result.consumed,0);
+  if(what==='notifications'){
+   assert.equal(calls.at(-1).method,'POST');assert.equal(calls.at(-1).url,'/api/notifications/consume');
+   assert.equal(result.consumed,fixture[target].consumed);assert.equal(result.unread_count,fixture[target].unread_count);
+  }
   if(what==='hidden'){assert.equal((result.items as any[])[0].content,'SYNTHETIC_PRIVATE_REMAINING');assert.equal((result.items as any[])[0].being_offered,false);}
  }
  const args:Record<string,Record<string,unknown>>={
