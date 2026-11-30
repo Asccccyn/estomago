@@ -99,7 +99,7 @@ export function projectRevisionBlocks(content: string, attachments: RevisionAtta
         const uniqueTarget = opts.voiceRefUnique !== false;
         const degradedReasonText = isDegraded && isCurrentInput ? describeDegradedAsr(a.derived_source) : '';
         const sourceLine = compactCallVoice && isCurrentInput
-          ? `[语音转写|${displaySource}|${durText}${!uniqueTarget ? `|est:${a.asset_id}` : ''}|非亲笔]`
+          ? `[语音转写|${displaySource}|非亲笔][${durText}${!uniqueTarget ? `|est:${a.asset_id}` : ''}]`
           : `[语音转写|${displaySource}|非亲笔]`;
         let tailLine = '';
         if (compactCallVoice && isCurrentInput) {

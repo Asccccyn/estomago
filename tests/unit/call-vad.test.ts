@@ -84,6 +84,17 @@ test('收口后 reset：允许下一次起声开新回合；她若还在说，�
   assert.deepEqual(f.speech(12), [{ type: 'onset', pos: posAtClose }]);
 });
 
+test('说话时静音再解除：保留回合并只上报一次真正的新起声', () => {
+  const detector = new OnsetDetector(PARAMS, 16000);
+  const f = new Feeder(detector);
+  f.speech(12);
+  detector.clearPending();
+  assert.equal(detector.isOpen, true);
+  const resumeAt = f.position;
+  assert.deepEqual(f.speech(10), [{ type: 'voiced', pos: resumeAt }]);
+  assert.deepEqual(f.speech(10), []);
+});
+
 test('交棒前的长思考停顿：无声再久也只是"继续等"，不产生任何发送类事件，回合保持打开', () => {
   const detector = new OnsetDetector(PARAMS, 16000);
   const f = new Feeder(detector);

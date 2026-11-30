@@ -127,6 +127,8 @@ export class OnsetDetector {
 
   /** 静音期间清空尚未跨过确认窗的候选起声，防止解除静音后把静音前的 onset_pos 带进来（§5.10） */
   clearPending(): void {
+    // 静音收齐此前的候选音频。若明确要求等待，解除静音后的新起声要报给同一回合。
+    this.serverKnowsVoiced = false;
     this.run = null;
     this.silenceSamples = 0;
     this.postUnvoicedBurst = null;
