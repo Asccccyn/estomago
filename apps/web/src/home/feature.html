@@ -28,9 +28,12 @@
   <script>
     (() => {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('feature') === 'reading') {
+        location.replace('/chat?activity=reading');
+        return;
+      }
       const pages = {
         calendar: { title: '日历与记忆', season: 'spring' },
-        reading: { title: '共读', season: 'winter' },
         anniversaries: { title: '纪念日', season: 'summer' },
         moments: { title: '朋友圈', season: 'autumn' },
         album: { title: '相册', season: 'summer' },
@@ -50,7 +53,7 @@
       const title = feature === 'album' && subject ? albumNames[subject] : page.title;
       document.getElementById('feature-title').textContent = title;
       if (page.note) document.getElementById('feature-note').textContent = page.note;
-      const returnSeason = (feature === 'calendar' || feature === 'reading') && params.get('season') === 'summer' ? 'summer' : page.season;
+      const returnSeason = feature === 'calendar' && params.get('season') === 'summer' ? 'summer' : page.season;
       document.getElementById('back-to-seasons').href = '/home/index.html?season=' + returnSeason;
       document.title = title + ' · estómago';
     })();

@@ -110,6 +110,7 @@ export type SupervisorDeps = {
   supervisor?: TurnSupervisor; // 启动恢复重派用（recoverSchedule 静态方法无 this；实例注入后才可 enqueue）
   selections?: import('../context/manual-selection.ts').ManualSelectionService; // WP3（2026-10-08）：人工历史选集——新窗历史携带的唯一来源
   contentClient?: import('../integrations/content/client.ts').ContentClient | null; // 相册重构 P5：携带集合读取/消费（未装配=无携带注入，如实降级不阻塞聊天）
+  collectChatNotices?: (room: string, windowId: string, signal: AbortSignal) => Promise<void>;
   archives?: import('../modules/archives/service.ts').ArchiveService; // 相册重构 P4：存档一次性通知（装配期投递）
   // P04.5：开窗资料窄端口（BootstrapPort=三个 bootstrap 读原语的结构子集）——
   // supervisor 不再从 tools 拉原始 Mariposa client；装配根绑定同一受控客户端。
@@ -3166,6 +3167,13 @@ export class TurnSupervisor {
     // ALB-11（审计 2026-11-08，03 §4.2）：宿主一次性通知在下一次正常请求尾部追加为
     // 独立 system 数据块（与浮现注入同一追加位；不进冻结轨迹前缀、不改历史）。取出
     // 不立即标记——按本轮实际投递证据在终态收口（confirmNoticesDelivered）。
+    if (inputMessage && this.d.collectChatNotices) {
+      try {
+        await this.d.collectChatNotices(turn.conversation_id, window.id, runToken.controller.signal);
+      } catch {
+        d.logger.warn('host_notice_source_unavailable', {});
+      }
+    }
     const pendingNoticeBatch = this.d.archives ? this.d.archives.takePendingNotices(turn.conversation_id, true) : [];
     const hostNoticeMessages: OrMessage[] = pendingNoticeBatch.map((n) => ({ role: 'system', content: [{ type: 'text', text: n.text }] }) as OrMessage);
     const orMessages: OrMessage[] = [...orBaseMessages, ...hostMemory, ...hostNoticeMessages,

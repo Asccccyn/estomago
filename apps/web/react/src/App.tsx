@@ -796,7 +796,7 @@ export default function App() {
             ) : <textarea ref={composerRef} rows={1} aria-label="回复消息" value={input} onChange={(e) => setInput(e.target.value)} title={`Enter 换行，⌘/Ctrl+Enter 发送${state.draftEstimate ? ` · 正文预计 ${state.draftEstimate.message_text_tokens ?? '未知'} token（粗估）` : ''}`}
               onCompositionStart={() => client.setComposing(true)} onCompositionEnd={() => client.setComposing(false)}
               onKeyDown={(e) => { if (shouldSendOnKeydown(e)) { e.preventDefault(); send(); } }}
-              placeholder="回复…" className="min-w-0 flex-1 resize-none bg-transparent px-1 text-[16px] outline-none placeholder:text-[#a3a099]" />}
+              placeholder={new URLSearchParams(location.search).get('activity') === 'reading' ? '想和char一起读哪本书？' : '回复…'} className="min-w-0 flex-1 resize-none bg-transparent px-1 text-[16px] outline-none placeholder:text-[#a3a099]" />}
             {msgs.some(m=>m.pending||m.streaming) && <button aria-label="停止回复" onClick={() => {const running=msgs.filter(m=>m.pending||m.streaming).at(-1);if(running?.turnId)void client.stopTurn(running.turnId)}} className="shrink-0 rounded-lg px-2 py-1 text-[13px] text-[#8a8780]">停止</button>}
             {rec !== null ? (
               <button onClick={() => stopRec(true)} aria-label="结束录音" title="结束录音（进入试听）"

@@ -54,9 +54,9 @@ export class AntinomyClient {
         return fail('ANTINOMY_CONTRACT_MISMATCH', '共读服务提供的工具合同与当前映射不一致。');
       }
       const participant = await client.callTool({ name: identity.name, arguments: {} }, CallToolResultSchema, { signal: lifetime }) as CallToolResult;
-      if (participant.isError || participant.structuredContent?.participant_id !== 'api' ||
+      if (participant.isError || participant.structuredContent?.participant_id !== 'owner' ||
           participant.structuredContent.auth_mapping_type !== 'bearer_token') {
-        return fail('ANTINOMY_IDENTITY_MISMATCH', '共读凭据未绑定到 est 使用的char.api 身份。');
+        return fail('ANTINOMY_IDENTITY_MISMATCH', '共读凭据未绑定到 est 使用的char的共读身份。');
       }
 
       lifetime.throwIfAborted();

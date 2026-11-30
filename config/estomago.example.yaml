@@ -155,7 +155,7 @@ integrations:
     base_url: null
     credential_ref: null
     # base_url: http://127.0.0.1:8000
-    # credential_ref: ESTOMAGO_ANTINOMY_API_TOKEN
+    # credential_ref: ESTOMAGO_ANTINOMY_TOKEN
   siren:
     base_url: null
     credential_ref: null

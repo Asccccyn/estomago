@@ -426,10 +426,14 @@ export class Host {
     // 未迁工具继续走 HostToolExecutor 旧路径（集合不相交），旧路径不作为新路径回退。
     const capabilityRegistry = new (await import('./capabilities/registry.ts')).CapabilityRegistry();
     const antinomy = opts.config.integrations.antinomy;
+    let collectChatNotices: ((room: string, windowId: string, signal: AbortSignal) => Promise<void>) | undefined;
     if (antinomy.base_url) {
       const { AntinomyClient } = await import('./integrations/antinomy/client.ts');
       const { registerAntinomyCapabilities } = await import('./modules/antinomy/module.ts');
-      registerAntinomyCapabilities(capabilityRegistry, new AntinomyClient(antinomy.base_url, antinomy.credential_ref));
+      const client = new AntinomyClient(antinomy.base_url, antinomy.credential_ref);
+      registerAntinomyCapabilities(capabilityRegistry, client);
+      const notices = await import('./integrations/antinomy/notices.ts');
+      collectChatNotices = (room, windowId, signal) => notices.collectReadingNotices(db, client, room, windowId, signal);
     }
     // 包4 §6.2（03_PROJECTION_MIGRATION）：模型可见说话人标签统一取身份配置
     // 的双方真实姓名（宿主用户/char）——memory/conversation 域投影共用同一份。
@@ -497,6 +501,7 @@ export class Host {
       wishstar, replyTarget: (ref, ctx) => heartbeat.replyTarget(ref, ctx),
     });
     const supervisor = new TurnSupervisor({
+      collectChatNotices,
       mediaTools,
       wishstar,
       voiceObservations: voiceObsService,
