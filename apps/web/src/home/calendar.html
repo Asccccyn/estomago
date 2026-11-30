@@ -27,6 +27,7 @@
     h2{font-size:1.2rem;margin:1.3rem 0 .4rem} #feedback:empty,#month-error:empty,#plan-gaps:empty{display:none}
     input[type=date]{font:inherit;padding:4px 8px;border:1px solid #c2cbbd;border-radius:6px;background:#fffdf6}
     :focus-visible{outline:2px solid #386c58;outline-offset:2px}
+    .diary-card .detail-box,.diary-card>.warn{flex-basis:100%}.diary-editor{margin:1rem 0;padding:16px;border:1px solid #c2cbbd;border-radius:12px;background:#fffdf6}.diary-editor label{display:block;margin:12px 0}.diary-editor input,.diary-editor textarea,.diary-editor select{display:block;width:100%;margin-top:5px;padding:8px 10px;border:1px solid #c2cbbd;border-radius:6px;background:#fffef9;color:inherit;font:inherit}.diary-editor textarea{resize:vertical}.diary-editor h3,.diary-editor h4{margin:.7rem 0;font-weight:500}.diary-word-row{padding:10px;margin:8px 0;border:1px solid #d5dcd0;border-radius:8px}.diary-word-row button{margin-top:6px;font-size:.8rem}.diary-comparison .body-text{white-space:pre-wrap}.diary-card .tag{margin-left:4px}
   </style>
 </head>
 <body><main>
@@ -43,11 +44,17 @@
     <div id="sections"></div>
   </section>
   <section id="view-diary" hidden>
-    <h1>日记本</h1>
+    <div class="head"><h1>日记本</h1><button id="diary-create">写今天的日记</button></div>
+    <p class="muted">日记可以编辑，不能删除；写入日期自动记录，不可补档。日记不参与召回，已 pin 的日记会带入下一次开窗包。</p>
+    <p class="muted" id="diary-pin-summary">开窗日记最多 10 条，其中我的日记最多 5 条。</p>
+    <p class="muted">char的日记没有单独名额限制。我们都可以选择或取消 pin；取消只移出开窗包，日记仍保留。</p>
+    <div id="diary-editor"></div>
     <div class="tabs">
       <button data-diary-author="" aria-pressed="true">全部日记</button>
       <button data-diary-author="qiaosheng" aria-pressed="false">我的日记</button>
       <button data-diary-author="jiaming" aria-pressed="false">char的日记</button>
+      <button id="diary-pinned" aria-pressed="false">只看已 pin</button>
+      <button id="diary-refresh">刷新</button>
     </div>
     <p id="diary-feedback" role="status" class="muted"></p>
     <div id="diary-items"></div>

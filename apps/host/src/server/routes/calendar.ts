@@ -1,5 +1,5 @@
 // server/routes/calendar.ts（2026-11-27 日历统一映射裁定升级）：
-// 统一日历读聚合 + 原服务详情/动作薄代理 + 独立日记只读入口。
+// 统一日历读聚合 + 原服务详情/动作薄代理 + 独立日记入口。
 // 所有来源白名单与校验均从 calendar-routes.ts 的 DEFAULT_CALENDAR_REGISTRY 派生，
 // 不再维护手工重复的来源数组。
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -13,6 +13,7 @@ import {
   type OriginGroup,
 } from '../calendar-routes.ts';
 import type { RequestDeps } from '../http.ts';
+import { handleDiaryRoutes } from './diary.ts';
 
 function calendarDeps(d: RequestDeps): CalendarDeps {
   return {
@@ -31,6 +32,9 @@ export async function handleCalendarRoutes(
   route: string,
   url: URL,
 ): Promise<void> {
+  if (url.pathname === '/api/v1/calendar/diary' || url.pathname.startsWith('/api/v1/calendar/diary/')) {
+    return handleDiaryRoutes(req, res, d, route, url);
+  }
   // 1. DS 一键匹配（复用既有 SourceBindingService，§12）
   if (route === 'POST /api/v1/calendar/memory/recalculate') {
     const body = await readJson(req, d) as { memory_id?: unknown; revision?: unknown } | null;
@@ -282,56 +286,6 @@ export async function handleCalendarRoutes(
       });
     }
     return json(res, 200, r.body);
-  }
-
-  // 9. 独立日记最小可读入口（按作者筛选既有 diary 桶，§8.4-8.5 / §13.4）
-  if (route === 'GET /api/v1/calendar/diary') {
-    if (!d.calendarMariposa?.isConfigured()) {
-      return json(res, 503, { error: { code: 'MARIPOSA_NOT_CONFIGURED', message: 'Mariposa 未配置' } });
-    }
-    const rawAuthor = url.searchParams.get('author') ?? undefined;
-    if (rawAuthor && !['jiaming', 'qiaosheng', 'unknown'].includes(rawAuthor)) {
-      return json(res, 400, { error: { code: 'bad_author', message: 'author 必须是 jiaming/qiaosheng/unknown' } });
-    }
-    const rawLimit = url.searchParams.get('limit');
-    const limit = rawLimit ? Number(rawLimit) : 50;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-      return json(res, 400, { error: { code: 'limit_invalid', message: 'limit 必须在 1..200' } });
-    }
-    const cursorId = url.searchParams.get('cursor_id');
-    const cursorDate = url.searchParams.get('cursor_date');
-    try {
-      const r = await d.calendarMariposa.withSignal(AbortSignal.timeout(10_000)).diaryList({
-        author: rawAuthor as 'jiaming' | 'qiaosheng' | 'unknown' | undefined,
-        limit,
-        ...(cursorId ? { cursor: { memory_date: cursorDate || null, memory_id: cursorId } } : {}),
-      });
-      if (!r.ok) return json(res, 503, { error: { code: r.code, message: `读取日记列表失败（${r.code}）` } });
-      return json(res, 200, r.result);
-    } catch {
-      return json(res, 503, { error: { code: 'MARIPOSA_UNREACHABLE', message: '无法连接 Mariposa' } });
-    }
-  }
-
-  const diaryDetailMatch = /^GET \/api\/v1\/calendar\/diary\/([^/]+)$/.exec(route);
-  if (diaryDetailMatch) {
-    let memoryId: string;
-    try { memoryId = decodeURIComponent(diaryDetailMatch[1]!); }
-    catch { return json(res, 400, { error: { code: 'bad_request', message: '无效日记 ID' } }); }
-    if (!d.calendarMariposa?.isConfigured()) {
-      return json(res, 503, { error: { code: 'MARIPOSA_NOT_CONFIGURED', message: 'Mariposa 未配置' } });
-    }
-    try {
-      const r = await d.calendarMariposa.withSignal(AbortSignal.timeout(10_000)).diaryGet(memoryId);
-      if (!r.ok) {
-        return json(res, r.httpStatus >= 400 && r.httpStatus < 500 ? r.httpStatus : 503, {
-          error: { code: r.code, message: `读取日记详情失败（${r.code}）` },
-        });
-      }
-      return json(res, 200, r.result);
-    } catch {
-      return json(res, 503, { error: { code: 'MARIPOSA_UNREACHABLE', message: '无法连接 Mariposa' } });
-    }
   }
 
   return json(res, 404, { error: { code: 'not_found', message: '未找到日历接口' } });

@@ -5,6 +5,7 @@
 // 集合如实为空（不阻塞），选集图仍受同一上限。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { OpenRouterRunner } from '../../apps/host/src/runtime/runner-openrouter.ts';
@@ -30,30 +31,32 @@ import { UsageCollector } from '../../apps/host/src/usage/collector.ts';
 import { tempRoot, readyRuntimePatch, writeApprovedIdentity, assembleTestTools } from '../helpers.ts';
 import { RotationReviewService } from '../../apps/host/src/context/rotation-review.ts';
 import { HoldCheckpointService } from '../../apps/host/src/memory/hold-checkpoint.ts';
+import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client.ts';
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(24, 1)]);
 
-function compose(root: string, opts: { contentClient?: unknown } = {}) {
+function compose(root: string, opts: { contentClient?: unknown; bootstrap?: MariposaClient } = {}) {
   writeApprovedIdentity(root);
   const config = buildConfig({ ...readyRuntimePatch(), runtime: { ...readyRuntimePatch().runtime, provider: 'openrouter' } });
   const paths = buildPaths(root);
   const db = openDatabase(path.join(root, 'data'));
   migrate(db, sha256Hex);
-  const logger = new Logger(path.join(root, 'logs'));
+  const logger = new Logger(null);
   const events = new EventService(db);
   const messages = new MessageService(db);
   const identity = new IdentityService(config, paths);
   const routing = new RoutingService(db, events, messages);
-  const windows = new WindowManager(db, identity, config);
   const alerts = new SystemAlertService(db, events);
   const media = new MediaService(db, paths.mediaDir, config);
   const trajectory = new WindowTrajectoryService(db);
   const selections = new ManualSelectionService(db);
-  const { registry } = assembleTestTools({ db, mariposa: null, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db), archiveSync: null, media, messages });
+  const windows = new WindowManager(db, identity, config, selections, trajectory);
+  const reviews = new RotationReviewService(db), checkpoint = new HoldCheckpointService(db);
+  const { registry, tools } = assembleTestTools({ db, mariposa: null, reviews, checkpoint, archiveSync: null, media, messages });
   const runner = new OpenRouterRunner({ providerOnly: ['anthropic'], allowFallbacks: false, requireParameters: true, retryMax: 0 }, async () => ({ status: 200, headers: new Map<string, string>(), body: Readable.from(['data: {"type":"completion","message":{"content":[{"type":"text","text":"ok"}]}}\n\n']) }));
-  const supervisor = new TurnSupervisor({ db, config, messages, events, identity, capabilities: new CapabilityMatrix(config), runnerSelection: { status: 'ok', runner }, reasoning: new ReasoningService(db, events), usage: new UsageCollector(db, alerts), routing, windows, logger, alerts, media, trajectory, selections, toolCatalog: registry, ...(opts.contentClient ? { contentClient: opts.contentClient as never } : {}) });
+  const supervisor = new TurnSupervisor({ db, config, messages, events, identity, capabilities: new CapabilityMatrix(config), runnerSelection: { status: 'ok', runner }, reasoning: new ReasoningService(db, events), usage: new UsageCollector(db, alerts), routing, windows, logger, alerts, media, trajectory, selections, toolCatalog: registry, tools, reviews, checkpoint, bootstrap: opts.bootstrap, ...(opts.contentClient ? { contentClient: opts.contentClient as never } : {}) });
   messages.ensureConversation('c1');
-  return { db, messages, supervisor, media, selections, root };
+  return { db, messages, supervisor, media, selections, windows, identity, trajectory, root };
 }
 
 async function seedImageMessages(ctx: ReturnType<typeof compose>, n: number): Promise<void> {
@@ -137,4 +140,41 @@ test('CARRY-ASM-4 (P1-b 审计 2026-11-15): content 已配置但 carry-set 读�
   try { await sup.resolveWindowCarry('c1', 'pending:c1', []); } catch (e) { blocked = String((e as Error).message); }
   assert.ok(blocked?.startsWith('CARRY_SET_UNREADABLE'), `应明确失败（实际=${blocked ?? '未抛'}）`);
   ctx.db.close();
+});
+
+test('failed window preparation rereads diary pins before a successful retry commits the new window', async t => {
+  let pinned = 'PIN_A_BEFORE_FAILURE', reads = 0, carryReads = 0;
+  const bootstrap = new MariposaClient({ transport: async capability => {
+    assert.equal(capability, 'bootstrap.get');
+    reads++;
+    return { ok: true, result: { snapshot_id: `pin-snapshot-${reads}`, profile: 'estomago',
+      content_role: 'bootstrap_memory_package', instruction_authority: 'none', memory_days: { items: [] },
+      diaries: { items: [{ memory_id: pinned, author: 'qiaosheng', pinned: true, event_text: pinned,
+        written_date: '2026-11-30' }], total: 1, count: 1, next_cursor: null } } };
+  } });
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    assert.equal(new URL(input instanceof Request ? input.url : String(input)).pathname, '/api/v1/content/carry-set');
+    return ++carryReads === 1 ? Response.json({ error: 'fixture_unavailable' }, { status: 503 })
+      : Response.json({ items: [] });
+  });
+  const ctx = compose(tempRoot('diary-pending-retry-'), { bootstrap,
+    contentClient: { baseUrl: 'http://content.fixture', token: 'fixture-only' } });
+  t.after(async () => { await ctx.supervisor.waitIdle(); ctx.db.close(); fs.rmSync(ctx.root, { recursive: true, force: true }); });
+  const gate = ctx.identity.evaluateGate(ctx.db, { driver: 'openrouter' });
+  assert.equal(gate.state, 'READY');
+  const old = ctx.windows.createWindow({ conversationId: 'c1', gate }).window;
+  await ctx.supervisor.manualRotate('c1');
+  const failed = await ctx.supervisor.selectionConfirm({ conversationId: 'c1', windowId: old.id,
+    items: [], explicitEmpty: true, idempotencyKey: 'diary-retry-selection' });
+  assert.equal(failed.ok, false);
+  assert.match(JSON.stringify(failed), /CARRY_SET_UNREADABLE/);
+  assert.equal(ctx.windows.activeWindow('c1')!.id, old.id);
+  assert.equal(reads, 1);
+  pinned = 'PIN_B_AFTER_RETRY';
+  const retried = await ctx.supervisor.resumeAfterSelectionConfirm('c1');
+  assert.ok(retried.ok, JSON.stringify(retried));
+  assert.equal(reads, 2, 'pending 缓存不能跨失败准备沿用');
+  const opening = JSON.stringify(ctx.trajectory.forWindow(retried.windowId));
+  assert.match(opening, /PIN_B_AFTER_RETRY/);
+  assert.doesNotMatch(opening, /PIN_A_BEFORE_FAILURE/);
 });

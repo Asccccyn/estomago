@@ -207,6 +207,10 @@ export class HeartbeatSources {
         const result = await this.external.memory.memoryGet(source.id, signal);
         if (!result.ok) return { status: result.httpStatus === 403 ? 'forbidden' : result.httpStatus === 404 ? 'deleted' : 'unavailable' };
         if (result.result.visibility !== 'active') return { status: 'forbidden' };
+        // Existing daily choices/cards may predate diary exclusion. Keep their
+        // explicit history readable, but never surface diaries as memory cards.
+        if (phase !== 'history' && Array.isArray(result.result.categories)
+          && result.result.categories.includes('diary')) return { status: 'unavailable' };
         const memory = this.activeMemory(result.result);
         if (!memory || memory.memory_id !== source.id || memory.version !== source.revision) return { status: 'revision_unavailable' };
         return this.payload([memory.original_title, memory.text].filter(Boolean).join('\n\n'), []);

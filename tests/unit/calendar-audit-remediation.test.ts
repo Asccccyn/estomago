@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
@@ -102,7 +103,7 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
   const ids = [
     'back', 'month', 'month-error', 'plan-gaps', 'grid', 'day', 'feedback', 'sections',
     'prev', 'next', 'refresh', 'tab-calendar', 'tab-diary', 'view-calendar', 'view-diary',
-    'diary-feedback', 'diary-items',
+    'diary-feedback', 'diary-items', 'diary-create', 'diary-editor', 'diary-pinned', 'diary-refresh', 'diary-pin-summary',
   ];
   for (const id of ids) {
     const el = new MiniElement('div');
@@ -142,9 +143,14 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
     Object,
     Error,
     encodeURIComponent,
+    crypto: webcrypto,
     fetch: fetchImpl,
   };
-  const src = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/calendar.js'), 'utf8');
+  const diarySrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/diary-notebook.js'), 'utf8')
+    .replace('export function createDiaryNotebook', 'function createDiaryNotebook');
+  vm.runInNewContext(diarySrc, sandbox, { filename: 'diary-notebook.js' });
+  const src = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/calendar.js'), 'utf8')
+    .replace(/^import \{ createDiaryNotebook \} from '.\/diary-notebook.js'\n/m, '');
   vm.runInNewContext(src, sandbox, { filename: 'calendar.js' });
   return { byId, diaryAuthorBtns };
 }
@@ -516,6 +522,160 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
   await diaryMoreBtn.onclick!();
   await flush();
   assert.ok(byId.get('diary-items')!.textContent.includes('char日记第二页'));
+});
+
+test('日记真实前端：今日写入、话语、幂等重试、双方编辑冲突保草稿和 pin 不伪成功', async () => {
+  const entries = [{
+    memory_id: 'diary_char', author: 'jiaming', original_title: 'char的日记',
+    written_date: '2026-11-30', memory_date: '2026-11-30', created_at: '2026-11-30T00:00:00Z', updated_at: '2026-11-30T00:00:00Z',
+    text: '日记正文', excerpt: '日记正文', version: 1, pinned: false,
+    our_words: [{ word_id: 'word_1', speaker: 'jiaming', text: '记得这句话' }],
+  }];
+  const writes: Array<{ path: string; method: string; args: Record<string, unknown>; key: string }> = [];
+  let creates = 0, edits = 0, pins = 0;
+  const summary = () => ({ total: entries.filter(e => e.pinned).length, qiaosheng: entries.filter(e => e.pinned && e.author === 'qiaosheng').length, limit: 10, qiaosheng_limit: 5 });
+  const response = (data: unknown, status = 200) => ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(data)) });
+  const { byId } = runCalendarJs(async (raw, init) => {
+    const url = new URL(raw, 'http://localhost');
+    const route = url.pathname.replace(/^\/api\/v1\/calendar\//, '');
+    if (init?.method && init.method !== 'GET') {
+      const args = JSON.parse(String(init.body));
+      const key = (init.headers as Record<string, string>)['Idempotency-Key'];
+      writes.push({ path: route, method: init.method, args, key });
+      if (route === 'diary' && init.method === 'POST') {
+        if (++creates === 1) return response({ error: { code: 'TEMPORARY', message: '暂时未能保存' } }, 503);
+        const saved = { ...entries[0]!, memory_id: 'diary_owner', author: 'qiaosheng', ...args, our_words: args.our_words };
+        entries.push(saved);
+        return response({ ...saved, pin_summary: summary() });
+      }
+      if (route === 'diary/diary_char' && init.method === 'PATCH') {
+        if (++edits === 1) {
+          entries[0]!.version = 2; entries[0]!.text = '另一端的新版本';
+          return response({ error: { code: 'VERSION_CONFLICT', message: '日记已被修改' } }, 409);
+        }
+        Object.assign(entries[0]!, args, { version: 3 });
+        return response({ ...entries[0], pin_summary: summary() });
+      }
+      if (route === 'diary/diary_char/pin') {
+        if (++pins === 1) return response({ error: { code: 'DIARY_PIN_LIMIT', message: '名额已满' } }, 409);
+        entries[0]!.pinned = args.pinned;
+        return response({ memory_id: 'diary_char', pinned: args.pinned, pin_summary: summary() });
+      }
+      throw new Error('意外写入路径 ' + route);
+    }
+    if (route === 'diary') return response({ items: entries.filter(e => url.searchParams.get('pinned') !== 'true' || e.pinned), next_cursor: null, pin_summary: summary() });
+    if (route.startsWith('diary/')) return response({ ...entries.find(e => e.memory_id === route.slice(6)), pin_summary: summary() });
+    return response({});
+  });
+  await byId.get('tab-diary')!.onclick!(); await flush();
+  await byId.get('diary-create')!.onclick!();
+  const composer = byId.get('diary-editor')!;
+  const input = (box: MiniElement, name: string) => box.findAll(el => el.getAttribute('aria-label') === name)[0]!;
+  const button = (box: MiniElement, text: string) => box.findAll(el => el.tagName === 'BUTTON' && el.textContent === text)[0]!;
+  input(composer, '日记标题').value = '今天回忆昨天';
+  input(composer, '日记正文').value = '我的日记草稿';
+  await button(composer, '添加一句话').onclick!();
+  input(composer, '这句话的说话人').value = 'jiaming';
+  input(composer, '我们的话').value = '一句没有绑定原文的话';
+  await button(composer, '保存日记').onclick!();
+  assert.equal(input(composer, '日记正文').value, '我的日记草稿');
+  assert.ok(composer.textContent.includes('暂时无法确认'));
+  assert.equal(input(composer, '日记正文').disabled, true);
+  await button(composer, '重试确认').onclick!(); await flush();
+  assert.equal(writes[0]!.key, writes[1]!.key, '相同草稿重试使用相同幂等键');
+  assert.deepEqual(writes[1]!.args, { original_title: '今天回忆昨天', text: '我的日记草稿', our_words: [{ speaker: 'jiaming', text: '一句没有绑定原文的话' }] });
+  assert.equal(composer.children.length, 0, '保存成功后关闭创作表单');
+
+  const list = byId.get('diary-items')!;
+  await button(list, '编辑日记').onclick!();
+  input(list, '日记正文').value = '保留我的修改草稿';
+  await button(list, '保存日记').onclick!();
+  assert.equal(input(list, '日记正文').value, '保留我的修改草稿');
+  assert.equal(button(list, '保存日记').disabled, true);
+  await button(list, '读取新版本，保留草稿').onclick!();
+  assert.ok(list.textContent.includes('另一端的新版本'));
+  assert.equal(input(list, '日记正文').value, '保留我的修改草稿');
+  await button(list, '保存日记').onclick!(); await flush();
+  const editWrites = writes.filter(w => w.method === 'PATCH');
+  assert.equal(editWrites[0]!.args.expected_version, 1);
+  assert.equal(editWrites[1]!.args.expected_version, 2);
+  assert.equal(editWrites[1]!.args.text, '保留我的修改草稿');
+  assert.equal(entries[0]!.author, 'jiaming', '编辑请求不改变原作者');
+  assert.ok(editWrites.every(w => !('author' in w.args) && !('memory_date' in w.args) && !('written_date' in w.args)));
+
+  const pin = button(list, 'pin 到开窗包');
+  await pin.onclick!();
+  assert.equal(pin.textContent, 'pin 到开窗包');
+  assert.equal(pin.disabled, false);
+  assert.ok(list.textContent.includes('名额已满'));
+  await pin.onclick!();
+  assert.equal(pin.textContent, '取消 pin');
+  assert.equal(byId.get('diary-pin-summary')!.textContent, '开窗日记 1/10 条，其中我的日记 0/5 条。');
+  const pinWrites = writes.filter(w => w.path.endsWith('/pin'));
+  assert.equal(pinWrites[0]!.key, pinWrites[1]!.key);
+  await byId.get('diary-pinned')!.onclick!(); await flush();
+  assert.equal(list.findAll(el => el.tagName === 'ARTICLE').length, 1);
+  await button(list, '取消 pin').onclick!(); await flush();
+  assert.equal(list.findAll(el => el.tagName === 'ARTICLE').length, 0);
+  assert.equal(entries.length, 2, '取消 pin 不删除日记');
+  assert.ok(!list.findAll(el => el.tagName === 'BUTTON').some(el => /删除/.test(el.textContent)));
+});
+
+test('日记丢响应：明确拒绝可编辑，未知结果冻结原请求，STALE读取现有篇后继续PATCH', async () => {
+  const writes: Array<{ path: string; method: string; args: Record<string, unknown>; key: string }> = [];
+  const summary = { total: 0, qiaosheng: 0, limit: 10, qiaosheng_limit: 5 };
+  let saved: Record<string, unknown> | null = null;
+  const response = (data: unknown, status = 200) => ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(data)) });
+  const { byId } = runCalendarJs(async (raw, init) => {
+    const route = new URL(raw, 'http://localhost').pathname.replace(/^\/api\/v1\/calendar\//, '');
+    if (init?.method && init.method !== 'GET') {
+      const args = JSON.parse(String(init.body));
+      const key = (init.headers as Record<string, string>)['Idempotency-Key'];
+      writes.push({ path: route, method: init.method, args, key });
+      if (writes.length === 1) return response({ error: { code: 'INVALID_ARGUMENT', message: '明确校验失败' } }, 400);
+      if (!saved) {
+        saved = { ...args, memory_id: 'already_saved', author: 'qiaosheng', version: 1, pinned: false, written_date: '2026-11-30', created_at: '2026-11-30T00:00:00Z' };
+        // The first POST committed; its HTTP response was lost, then another
+        // legitimate editor advanced the same diary before this user retries.
+        saved.version = 2; saved.text = '另一端已更新的正文';
+        throw new TypeError('network response lost');
+      }
+      if (init.method === 'POST') return response({ error: { code: 'OPERATION_REPLAY_STALE', message: '原操作已完成', detail: { memory_id: 'already_saved' } } }, 409);
+      assert.equal(route, 'diary/already_saved');
+      assert.equal(args.expected_version, 2);
+      saved = { ...saved, ...args, version: 3 };
+      return response({ ...saved, pin_summary: summary });
+    }
+    if (route === 'diary/already_saved') return response({ ...saved, pin_summary: summary });
+    if (route === 'diary') return response({ items: saved ? [saved] : [], next_cursor: null, pin_summary: summary });
+    return response({});
+  });
+  await byId.get('tab-diary')!.onclick!(); await flush();
+  await byId.get('diary-create')!.onclick!();
+  const composer = byId.get('diary-editor')!;
+  const input = (name: string) => composer.findAll(el => el.getAttribute('aria-label') === name)[0]!;
+  const button = (text: string) => composer.findAll(el => el.tagName === 'BUTTON' && el.textContent === text)[0]!;
+  input('日记标题').value = '最初草稿标题'; input('日记正文').value = '需要保留的草稿';
+  await button('保存日记').onclick!();
+  assert.equal(input('日记正文').disabled, false, '明确校验失败不能锁死草稿');
+  input('日记标题').value = '修正后的标题';
+  await button('保存日记').onclick!();
+  assert.equal(input('日记正文').disabled, true);
+  assert.equal(button('取消').disabled, true);
+  await button('重试确认').onclick!();
+  assert.equal(writes[1]!.key, writes[2]!.key);
+  assert.deepEqual(writes[1]!.args, writes[2]!.args);
+  assert.equal(input('日记正文').disabled, true, 'STALE先核对已保存的篇，不能重新创建');
+  await button('读取已保存日记，保留草稿').onclick!();
+  assert.equal(input('日记正文').value, '需要保留的草稿');
+  assert.equal(input('日记正文').disabled, false);
+  assert.ok(composer.textContent.includes('另一端已更新的正文'));
+  input('日记正文').value = '对照后修订同一篇';
+  await button('保存日记').onclick!(); await flush();
+  assert.deepEqual(writes.map(w => w.method), ['POST', 'POST', 'POST', 'PATCH']);
+  assert.equal(writes[3]!.path, 'diary/already_saved');
+  assert.equal(composer.children.length, 0);
+  assert.equal(byId.get('diary-items')!.findAll(el => el.tagName === 'ARTICLE').length, 1);
 });
 
 test('P1-11：Wishstar 配置拒绝角色环境变量碰撞，且客户端核验 /api/auth/me 阻止非宿主用户凭据读私人星', async () => {

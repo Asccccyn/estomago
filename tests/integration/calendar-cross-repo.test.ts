@@ -20,6 +20,7 @@ import { Host } from '../../apps/host/src/app-context.ts';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client.ts';
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
+import { WindowBootstrapMachine } from '../../apps/host/src/runtime/window-bootstrap.ts';
 
 const MARIPOSA_DIR = '/Users/owner/Projects/mariposa';
 const SUPERPOSITION_DIR = '/Users/owner/Projects/superposition';
@@ -213,7 +214,7 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
     operationId: 'cross-op-diary-1',
     holdPayload: {
       original_title: 'char的一篇日记', text: '今天的日记正文', categories: ['diary'],
-      creation_mode: 'retrospective', memory_date: '2026-11-20',
+      creation_mode: 'contemporaneous',
     },
   });
   assert.equal(memDiary.ok, true);
@@ -365,6 +366,101 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   const diaryFull = await getJson(`/api/v1/calendar/diary/${encodeURIComponent(memDiary.receipt!.memory_id)}`);
   assert.equal(diaryFull.text, '今天的日记正文');
   assert.equal(diaryFull.author, 'jiaming');
+});
+
+test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保留作者，双方互选 pin 并进入真实开窗', { skip: !CAN_RUN_CROSS_REPO }, async t => {
+  const diaryAsset = await fetch(`${eBase}/home/diary-notebook.js`, { headers: { Cookie: cookie }, redirect: 'manual' });
+  assert.equal(diaryAsset.status, 200, '浏览器模块必须由真实 HTTP 白名单服务');
+  assert.match(diaryAsset.headers.get('content-type') ?? '', /javascript/);
+  assert.match(await diaryAsset.text(), /export function createDiaryNotebook/);
+  const { db, root } = makeDb();
+  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' });
+  const { tools, registry } = assembleTestTools({ db, mariposa: m, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db) });
+  const roomId = 'diary-cross-room', windowId = 'diary-cross-window';
+  db.prepare("INSERT INTO conversations(id,created_at) VALUES(?,datetime('now'))").run(roomId);
+  db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE','now','now')").run(windowId, roomId);
+  freezeWindowTools(db, windowId, registry.currentCatalog(), 'direct', { diary_read: 'C', diary_write: 'C', diary_pin: 'C' });
+  const ctx = { roomId, windowId, turnId: null, requestId: 'diary-cross-request', toolCallId: 'diary-call', activeReviewId: null, purpose: 'chat' as const, seenSequence: 0, seenMessages: [] };
+  const call = async (name: string, args: Record<string, unknown>) => {
+    if (name.startsWith('diary_')) {
+      const definition = await tools.execute('tool_define', { name }, ctx);
+      assert.ok(definition.ok, JSON.stringify(definition.output));
+    }
+    return tools.execute(name, args, ctx);
+  };
+  const owner = async (method: string, suffix: string, payload: Record<string, unknown>, key: string, status = 200, origin = eBase) => {
+    const response = await fetch(`${eBase}/api/v1/calendar/diary${suffix}`, { method,
+      headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(payload) });
+    const result = await response.json() as Record<string, any>;
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result;
+  };
+  const input = { original_title: '宿主用户写的日记', text: '今天回忆昨天，写入日期是今天。', our_words: [{ speaker: 'qiaosheng', text: '没有绑定聊天原文的摘录' }] };
+  const q = await owner('POST', '', input, 'cross-diary-owner-create');
+  assert.equal(q.author, 'qiaosheng');
+  assert.equal(q.pinned, false);
+  assert.equal(q.our_words[0].text, input.our_words[0].text);
+  const replay = await owner('POST', '', input, 'cross-diary-owner-create');
+  assert.equal(replay.memory_id, q.memory_id);
+  await owner('POST', '', { ...input, authored_by: 'jiaming' }, 'cross-diary-spoof', 400);
+  await owner('POST', '', { ...input, memory_date: '2020-01-01' }, 'cross-diary-backdate', 400);
+  const disguised = await call('diary_write', { action: 'create', ...input, author: 'qiaosheng', idempotency_key: 'cross-model-spoof' });
+  assert.equal(disguised.ok, false);
+  const forbidden = await call('memory.diary.owner.create', { ...input, idempotency_key: 'cross-owner-cap' });
+  assert.equal(forbidden.ok, false);
+
+  const text = '合成日记'.repeat(1600) + '__LONG_DIARY_END__';
+  const words = [{ speaker: 'jiaming', text: '长句😀'.repeat(1000) + '__LONG_WORD_END__' },
+    ...Array.from({ length: 40 }, (_, i) => ({ speaker: 'jiaming', text: `同组第${i}句` + '话'.repeat(100) }))];
+  const j = await call('diary_write', { action: 'create', original_title: 'char写的日记', text, our_words: words, idempotency_key: 'cross-diary-char-create' });
+  assert.ok(j.ok, JSON.stringify(j.output));
+  assert.equal(j.output.author, 'jiaming');
+  const edited = await call('diary_write', { action: 'update', memory_id: q.memory_id, expected_version: q.version,
+    text: 'char修订了这篇，原作者仍然是宿主用户。', idempotency_key: 'cross-diary-char-edit' });
+  assert.ok(edited.ok, JSON.stringify(edited.output));
+  assert.equal(edited.output.author, 'qiaosheng');
+  assert.equal(edited.output.created_at, undefined, '模型包只保留日记需要的字段');
+  assert.equal(edited.output.date_confidence, undefined);
+  const original = await m.diaryGet(String(q.memory_id));
+  assert.ok(original.ok);
+  assert.equal(original.result.created_at, q.created_at);
+  assert.equal(edited.output.written_date, q.written_date);
+  assert.deepEqual((edited.output.our_words as Array<Record<string, unknown>>).map(word => Object.keys(word).sort()),
+    [['speaker', 'text', 'word_id']]);
+  await owner('PATCH', `/${j.output.memory_id}`, { expected_version: j.output.version, original_title: '她改过标题的日记' }, 'cross-diary-owner-edit');
+  await owner('PATCH', `/${j.output.memory_id}`, { expected_version: 2, text: '不应写入' }, 'cross-diary-bad-origin', 403, 'https://untrusted.invalid');
+  const stale = await owner('PATCH', `/${q.memory_id}`, { expected_version: q.version, text: '不能覆盖新版本' }, 'cross-diary-stale', 409);
+  assert.ok(stale.error);
+  const charPin = await call('diary_pin', { memory_id: q.memory_id, pinned: true, idempotency_key: 'cross-diary-char-pin' });
+  assert.ok(charPin.ok, JSON.stringify(charPin.output));
+  const ownerPin = await owner('POST', `/${j.output.memory_id}/pin`, { pinned: true }, 'cross-diary-owner-pin');
+  assert.equal(ownerPin.pin_summary.total, 2);
+  assert.equal(ownerPin.pin_summary.qiaosheng, 1);
+  const list = await call('diary_read', { action: 'list', pinned: true });
+  assert.ok(list.ok, JSON.stringify(list.output));
+  assert.equal((list.output.items as unknown[]).length, 2);
+  const first = await m.bootstrapGet();
+  assert.ok(first.ok);
+  assert.equal((first.result.diaries as { total: number }).total, 2);
+  const ordinary = (first.result.memory_days as { items: Array<{ memory_id: string }> }).items;
+  assert.ok(ordinary.every(item => item.memory_id !== q.memory_id && item.memory_id !== j.output.memory_id));
+  const machine = new WindowBootstrapMachine({ bootstrap: m, config: buildConfig({}), events: { publish() {} } as never });
+  const opening = await machine.windowBootstrap('actual-diary-opening');
+  assert.ok(opening?.includes('__LONG_DIARY_END__'));
+  assert.ok(opening?.includes('char修订了这篇'));
+  assert.ok(opening?.includes('没有绑定聊天原文的摘录'));
+  assert.ok(opening?.includes('写入日期'));
+  for (const word of words) assert.ok(opening?.includes(word.text), '长句续段与同说话人多句必须逐字无损');
+  assert.ok(!opening?.includes('日记未全载'));
+  await owner('POST', `/${j.output.memory_id}/pin`, { pinned: false }, 'cross-diary-unpin');
+  assert.equal(await machine.windowBootstrap('actual-diary-opening'), opening, '当前开窗内容冻结');
+  const next = await machine.windowBootstrap('next-diary-opening');
+  assert.ok(!next?.includes('__LONG_DIARY_END__'));
+  assert.ok(next?.includes('char修订了这篇'));
+  const still = await m.diaryGet(String(j.output.memory_id));
+  assert.ok(still.ok);
+  assert.equal(still.result.text, text, '取消pin不删除日记');
 });
 
 test('历史 hold 归因贯通真实工具分发、M 领域回执及关联纠错', { skip: !CAN_RUN_CROSS_REPO }, async (t) => {

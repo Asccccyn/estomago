@@ -3,7 +3,7 @@ import type { HostToolSpec } from '../capabilities/contracts.ts';
 // 开窗里的简明用法。执行和按需查询仍读取窗口冻结的完整 schema。
 const GUIDES = new Map<string, string>([
   ['memory_hold', `记下你自己想记的一件事。填 original_title、完整的 text、至少一个 categories 和 creation_mode。标题 1 到 30 字。原话用你能核对的引语。
-分类值是 daily 日常、milestone 关系重大转折、sad 难过、sweet 甜蜜、date 约会、plan 计划、sex 性事、anniversary 纪念或第一次、reloplay 角色扮演、diary 成篇信或日记。diary 和 reloplay 要各自单选。选 plan 时关联已有计划给 plan_ids；新建计划则省略 plan_ids 并填 plan_due_at（明确 DDL，YYYY-MM-DD 或带时区 ISO 时刻）。
+分类值是 daily 日常、milestone 关系重大转折、sad 难过、sweet 甜蜜、date 约会、plan 计划、sex 性事、anniversary 纪念或第一次、reloplay 角色扮演。reloplay 单选。成篇日记用 diary_write，日记不能补档。选 plan 时关联已有计划给 plan_ids；新建计划则省略 plan_ids 并填 plan_due_at（明确 DDL，YYYY-MM-DD 或带时区 ISO 时刻）。
 当下记录选 contemporaneous，省略 memory_date 就用今天。可填 mood_tags 和 mood_note，心情标签最多三个{mood_values}。补记选 retrospective，并填事情发生的 memory_date，格式 YYYY-MM-DD。日期把握可填 date_confidence，值为 exact、inferred 或 unknown。
 回执 saved: true 和 memory_id 表示已记下。可以直接存。结果未知时先等宿主核对。`],
   ['memory_update', `发现一条已经记下的事写错了，可以直接改那一条。填原来的 memory_id 和最新版本 expected_version，版本从保存或读取回执取。改正文时，text 填改好的全文。也可改 original_title、categories、memory_date 或 date_confidence。其余字段省略就保留。版本冲突时先读新的内容和版本，再决定怎么改。`],

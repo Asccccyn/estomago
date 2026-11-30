@@ -366,6 +366,50 @@ test('I, event and words continuations finish before optional moods and I leads 
   assert.deepEqual(warnings,[]);assert.deepEqual(observed,[]);assert.equal((host as any).byWindow.has('ordered'),true);
 });
 
+test('word continuations join partial Unicode lines and count every text within one speaker group', async () => {
+  const cursor = (item_offset: number, char_offset: number) => ({ memory_id: 'd_words', field: 'our_words', item_offset, char_offset });
+  let pages = 0;
+  const { host, warnings } = hostFor(async (capability, args) => {
+    if (capability === 'bootstrap.get') return success({ ...metadata, memory_days: { items: [] },
+      diaries: { items: [{ memory_id: 'd_words', pinned: true, author: 'qiaosheng', written_date: '2026-11-30',
+        our_words: [{ speaker: 'qiaosheng', texts: ['甲😀'] }], our_words_total_items: 4,
+        our_words_truncated: true, our_words_next: cursor(0, 2) }], total: 1, count: 1, next_cursor: null } });
+    pages++;
+    assert.equal(args.section, 'memory_item');
+    assert.deepEqual(args.cursor, pages === 1 ? cursor(0, 2) : cursor(2, 1));
+    return success({ ...metadata, section: 'memory_item', memory_id: 'd_words', field: 'our_words', total_items: 4,
+      item_offset: pages === 1 ? 0 : 2, char_offset: pages === 1 ? 2 : 1,
+      items: [{ speaker: 'qiaosheng', texts: pages === 1 ? ['乙', '一', '二'] : ['三', '末'] }],
+      next_cursor: pages === 1 ? cursor(2, 1) : null });
+  });
+  const opening = await host.windowBootstrap('words-joined');
+  assert.equal(pages, 2);
+  for (const text of ['甲😀乙', '一', '二三', '末']) assert.ok(opening?.includes('宿主用户：' + text));
+  assert.deepEqual(warnings, []);
+  assert.equal(host.take('words-joined'), opening);
+  assert.equal(host.coverageFor('words-joined', [{ role: 'system', content: opening }]), null);
+});
+
+test('unfinished word continuation at the page guard is reported and never frozen as complete', async () => {
+  const cursor = (char_offset: number) => ({ memory_id: 'd_limit', field: 'our_words', item_offset: 0, char_offset });
+  let pages = 0;
+  const { host } = hostFor(async (capability, args) => {
+    if (capability === 'bootstrap.get') return args.loaded_snapshot_id ? validSnapshot() : success({ ...metadata,
+      memory_days: { items: [] }, diaries: { items: [{ memory_id: 'd_limit', pinned: true, author: 'jiaming',
+        our_words: [{ speaker: 'jiaming', texts: ['甲'] }], our_words_total_items: 1,
+        our_words_truncated: true, our_words_next: cursor(1) }], total: 1, count: 1, next_cursor: null } });
+    pages++;
+    assert.deepEqual(args.cursor, cursor(pages));
+    return success({ ...metadata, section: 'memory_item', memory_id: 'd_limit', field: 'our_words',
+      item_offset: 0, char_offset: pages, total_items: 1,
+      items: [{ speaker: 'jiaming', texts: ['续'] }], next_cursor: cursor(pages + 1) });
+  });
+  const opening = await host.windowBootstrap('words-page-limit');
+  assert.equal(pages, 64);
+  assert.match(opening!, /我们的话.*未全载/);
+  assert.equal(host.take('words-page-limit'), undefined);
+});
+
 test('opening orders event dates without disturbing same-day order or word coverage', async () => {
   const word = { resource_ref: 'word:synthetic', content_version: '1', start_char: 0, end_char: 4 };
   const recent = { memory_id: 'recent', memory_date: '2026-11-19', original_title: '最新记忆' };
@@ -585,6 +629,46 @@ test('npm test file selectors reject unknown, outside-group and missing paths wi
     assert.match(result.stderr, /--file/);
     assert.doesNotMatch(result.stdout, /串行执行/);
   }
+});
+
+test('diary pagination reports partial delivery, retries next preparation and never adds recall coverage', async () => {
+  const entry = (id: string, text: string) => ({ memory_id: id, original_title: '合成日记', event_text: text,
+    version: 1, author: 'qiaosheng', written_date: '2026-11-30', pinned: true, our_words: [] });
+  let attempts = 0;
+  const { host, observed, warnings } = hostFor(async (capability, payload) => {
+    if (capability === 'bootstrap.get' && payload.loaded_snapshot_id) return validSnapshot();
+    if (capability === 'bootstrap.get') return success({ ...metadata, i: { content: 'I_PRESERVED' },
+      memory_days: { items: [] }, diaries: { items: [entry('d1', 'DIARY_FIRST')], count: 1, total: 2, next_cursor: { diaries_offset: 1 } } });
+    assert.equal(payload.section, 'diaries');
+    assert.deepEqual(payload.cursor, { diaries_offset: 1 });
+    if (++attempts === 1) return failure('HTTP_503', 503);
+    return success({ ...metadata, section: 'diaries', items: [entry('d2', 'DIARY_SECOND')], count: 1, total: 2, next_cursor: null });
+  });
+  const partial = await host.windowBootstrap('diary-window');
+  assert.match(partial!, /DIARY_FIRST/);
+  assert.match(partial!, /日记未全载（已载 1\/2 条）/);
+  assert.equal(host.take('diary-window'), undefined);
+  assert.doesNotMatch(JSON.stringify({ warnings, observed }), /DIARY_FIRST/);
+  const full = await host.windowBootstrap('diary-window');
+  assert.match(full!, /DIARY_SECOND/);
+  assert.equal(host.take('diary-window'), full);
+  assert.equal(host.coverageFor('diary-window', [{ role: 'system', content: full }]), null);
+});
+
+test('a diary unpinned while paging invalidates the whole snapshot and never leaks its old prefix', async () => {
+  let reads = 0;
+  const { host } = hostFor(async (capability) => {
+    if (capability === 'bootstrap.next') return failure('SNAPSHOT_STALE', 409);
+    reads++;
+    if (reads === 1) return success({ ...metadata, i: { content: 'OLD_I' }, memory_days: { items: [] },
+      diaries: { items: [{ memory_id: 'd_old', event_text: 'UNPINNED_DIARY', author: 'jiaming', written_date: '2026-11-30', pinned: true }], count: 1, total: 2, next_cursor: { diaries_offset: 1 } } });
+    return success({ ...metadata, snapshot_id: 'snap_new', i: { content: 'NEW_I' }, memory_days: { items: [] },
+      diaries: { items: [], count: 0, total: 0, next_cursor: null } });
+  });
+  const text = await host.windowBootstrap('diary-stale');
+  assert.equal(reads, 2);
+  assert.match(text!, /NEW_I/);
+  assert.doesNotMatch(text!, /UNPINNED_DIARY|OLD_I/);
 });
 
 // Codex P1-6（2026-11-16）：M 真实计划续页包形——首页 items/next_cursor 在 plans 节内；

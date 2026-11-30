@@ -206,7 +206,7 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (!d.auth.isAuthorized(req)) {
       return json(res, 401, { error: { code: 'unauthorized', message: '需要认证' } });
     }
-    const mutating = req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE';
+    const mutating = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
     if (mutating && !d.auth.originAllowed(req, String(req.headers.host ?? ''))) {
       return json(res, 403, { error: { code: 'bad_origin', message: 'Origin 校验失败' } });
     }

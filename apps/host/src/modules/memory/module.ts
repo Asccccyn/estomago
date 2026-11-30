@@ -11,6 +11,7 @@ import { projectMemoryToolResult } from './projection.ts';
 import { HOLD_INPUT, HOLD_MOOD_RULE, MEMORY_UPDATE_INPUT, RECALL_PLAN, ROUND2_INPUT, TRACE_INPUT, RELATION_INPUT, I_ITEM_INPUT, QUOTE_SELECTION } from './hold-contract.ts';
 import { currentMoodCategories } from './mood-vocab.ts';
 import { MemoryToolsService } from './service.ts';
+import { registerDiaryCapabilities } from './diary.ts';
 
 /** memory_hold 定义工厂（唯一正本；P04.5：词表枚举随 currentMoodCategories() 每次构建，
  *  已冻结窗口仍读数据库原 spec 不受影响——04 §J definition() 口径）。 */
@@ -24,7 +25,8 @@ export function memoryHoldDefinition(): HostToolSpec {
         type: 'object',
         properties: {
           original_title: { ...HOLD_INPUT.properties.original_title, description:'记忆标题（长度按 Unicode 码点计）' },
-          categories: {type:HOLD_INPUT.properties.categories.type,items:HOLD_INPUT.properties.categories.items,minItems:1,description:HOLD_INPUT.properties.categories.description},
+          categories: {type:HOLD_INPUT.properties.categories.type,items:{...HOLD_INPUT.properties.categories.items,enum:HOLD_INPUT.properties.categories.items.enum.filter((category:string)=>category!=='diary')},minItems:1,
+            description:HOLD_INPUT.properties.categories.description.replace('diary、reloplay 各自单分类隔离。','reloplay 单分类隔离。').replace(/；diary=[^；]*/,'')+'。成篇日记请用 diary_write。'},
           text: { ...HOLD_INPUT.properties.text, description: HOLD_INPUT.properties.text.description },
           plan_ids: { ...HOLD_INPUT.properties.plan_ids },
           plan_due_at: { ...HOLD_INPUT.properties.plan_due_at },
@@ -415,6 +417,7 @@ export type MemoryModuleDeps = {
 
 /** 装配入口：memory 域已迁能力。 */
 export function registerMemoryCapabilities(registry: { register(d: CapabilityDescriptor<any, any>): void }, deps: MemoryModuleDeps, service?: MemoryToolsService): MemoryToolsService {
+  registerDiaryCapabilities(registry, deps.mariposa);
   const svc = service ?? new MemoryToolsService(deps);
   void svc;
   const labels = deps.speakerLabels;

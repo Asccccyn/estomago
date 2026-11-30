@@ -2504,6 +2504,10 @@ export class TurnSupervisor {
   private async prepareInitialTrajectory(conversationId: string, gate: import('../identity/service.ts').GateResult, selectionId: string | null): Promise<{ messages: import('./or-payload.ts').OrMessage[]; manifest: import('../context/review-policy.ts').ManifestEntry[] } | null> {
     const d = this.d;
     const dv = this.drv();
+    const pendingKey = `pending:${conversationId}`;
+    // A failed prepare/commit has not frozen a real window. Each new attempt
+    // must reread the current pins and other bootstrap state.
+    this.bootstrapMachine.delete(pendingKey);
     if (!dv) {
       const sdkSelection = selectionId ? d.selections?.get(selectionId) : null;
       if (sdkSelection?.items?.length) throw new Error('SDK_SELECTION_TRANSPORT_UNAVAILABLE');
@@ -2511,15 +2515,15 @@ export class TurnSupervisor {
     }
     if (!d.trajectory) throw new Error('ROTATION_TRAJECTORY_UNAVAILABLE');
     const materials = gate.state === 'READY' && gate.manifest ? d.identity.loadVerifiedMaterials(gate.manifest) : null;
-    const boot = await this.bootstrapMachine.windowBootstrap(`pending:${conversationId}`, undefined, conversationId, materials?.memoryAnchorsText);
+    const boot = await this.bootstrapMachine.windowBootstrap(pendingKey, undefined, conversationId, materials?.memoryAnchorsText);
     const sel = selectionId && d.selections ? d.selections.get(selectionId) : null;
     const loadedSelection = d.selections && sel ? d.selections.loadForProjection(sel) : [];
-    const carry = await this.resolveWindowCarry(conversationId, `pending:${conversationId}`, loadedSelection);
+    const carry = await this.resolveWindowCarry(conversationId, pendingKey, loadedSelection);
     const built = this.buildEnvelope({
       conversationId,
       materials,
       bootText: boot,
-      episodeFragment: this.bootstrapMachine.episodeFragmentFor(`pending:${conversationId}`),
+      episodeFragment: this.bootstrapMachine.episodeFragmentFor(pendingKey),
       dialogue: [],
       tailUserText: ' ',
       selectedMessages: loadedSelection,

@@ -55,6 +55,7 @@ export type HeartbeatProjection = {
 export const HEARTBEAT_ACTION_KINDS = [
   'selection', 'star_reply', 'star_write', 'star_request', 'star_respond', 'star_offer', 'star_accept',
   'memory_hold', 'memory_update', 'relation_link', 'relation_correct',
+  'diary_write', 'diary_pin',
   'anchor_write', 'plan_write', 'i_write', 'post', 'comment', 'album', 'creation', 'image', 'archive', 'wake', 'chat',
 ] as const;
 export type HeartbeatActionKind = (typeof HEARTBEAT_ACTION_KINDS)[number];

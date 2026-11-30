@@ -22,7 +22,7 @@ export type MariposaTransportMeta = { originTrigger?: OriginTrigger };
 // （claim/终态重放/崩溃恢复；见 mariposa app.py 的 idempotency_key）。
 export type MariposaTransport = (capability: string, payload: Record<string, unknown>, signal?: AbortSignal, envelope?: Record<string, unknown>, meta?: MariposaTransportMeta) => Promise<MariposaCallResult>;
 
-export type BootstrapSection = 'memory_days' | 'plans' | 'plan_content' | 'i' | 'memory_item';
+export type BootstrapSection = 'memory_days' | 'diaries' | 'plans' | 'plan_content' | 'i' | 'memory_item';
 /** Text offsets are Unicode code points, not JavaScript UTF-16 indices. */
 export type MoodTextCursor = { memory_id: string; field: 'mood_text'; offset: number };
 export type BootstrapPageMetadata = {
@@ -608,9 +608,11 @@ export class MariposaClient {
     });
   }
 
-  async diaryList(args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; limit?: number; cursor?: { memory_date: string | null; memory_id: string } } = {}): Promise<MariposaCallResult> {
+  async diaryList(args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; pinned?: boolean; limit?: number; cursor_date?: string | null; cursor?: { memory_date: string | null; memory_id: string } } = {}): Promise<MariposaCallResult> {
     return this.transport('memory.diary.list', {
       ...(args.author ? { author: args.author } : {}),
+      ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
+      ...(args.cursor_date !== undefined ? { cursor_date: args.cursor_date } : {}),
       ...(args.limit ? { limit: args.limit } : {}),
       ...(args.cursor ? { cursor: args.cursor } : {}),
     });
@@ -618,6 +620,13 @@ export class MariposaClient {
 
   async diaryGet(memoryId: string): Promise<MariposaCallResult> {
     return this.transport('memory.diary.get', { memory_id: memoryId });
+  }
+
+  /** Canonical diaries live in M. The owner branch is called only by authenticated
+   * owner HTTP routes; neither model schemas nor browser payloads select identity. */
+  async diaryWrite(action: 'create' | 'update' | 'pin', payload: Record<string, unknown>, idempotencyKey: string, owner = false): Promise<MariposaCallResult> {
+    return this.transport(`memory.diary.${owner ? 'owner.' : ''}${action}`, payload, undefined,
+      { idempotency_key: idempotencyKey });
   }
 
   // 包4（2026-11-18）：sourceBindingBind / sourceBindingCorrect 随模型面手工绑定退役移除——

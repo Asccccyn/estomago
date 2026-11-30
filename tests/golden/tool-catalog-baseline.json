@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "ed98915b385b5b7984e2f13d8a9d5dcf1d1cb2e1",
+  "baselineCommit": "67fe571de69a22cff5b011c4601a998b88c4e01c",
   "order": [
     "memory_hold",
     "memory_recall",
@@ -58,7 +58,10 @@
     "archives_search",
     "heartbeat_draw",
     "wishstar_reply_star",
-    "voice_design"
+    "voice_design",
+    "diary_read",
+    "diary_write",
+    "diary_pin"
   ],
   "deferredOrder": [
     "tool_catalog",
@@ -66,7 +69,7 @@
     "tool_invoke"
   ],
   "definitionIds": {
-    "memory_hold": "td_52b972d898b03c460e77c348",
+    "memory_hold": "td_c0d66b88cbcdbdc229d81a12",
     "memory_recall": "td_f04b9ec291761a699096791f",
     "memory_recall_next": "td_c159234fa8bf8cd32fcd9ad7",
     "memory_read_full": "td_5aa135ad50bcff5c497c94bf",
@@ -123,9 +126,12 @@
     "archives_search": "td_249b4a683b8cc293ef4a3163",
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
     "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78",
-    "voice_design": "td_db3f3d958947fb4fe33c9e6f"
+    "voice_design": "td_db3f3d958947fb4fe33c9e6f",
+    "diary_read": "td_2b7e82a0d40128daa51456e7",
+    "diary_write": "td_b9cf1eef6c5210ba64fd78a2",
+    "diary_pin": "td_86249c4cd8c39d0fbdaddfa3"
   },
-  "toolsSha256": "1767c48ae30fd70d4eaec580549d540e084fae06ef382806e8be27fda7792a53",
+  "toolsSha256": "9408bd0a35d16d4f7cf162d32115f722af9ae7b5523db3391814096727dbe9de",
   "tools": [
     {
       "type": "function",
@@ -154,12 +160,11 @@
                   "plan",
                   "sex",
                   "anniversary",
-                  "reloplay",
-                  "diary"
+                  "reloplay"
                 ]
               },
               "minItems": 1,
-              "description": "普通分类可并列多选；diary、reloplay 各自单分类隔离。daily=日常；milestone=关系重大转折或对我们是什么有新结论；第一次归 anniversary，争吵不归此类；sad=事件本身是难过的；sweet=事件本身温柔、亲密或被爱；当时情绪另写心情；date=约会；plan=计划桶，须以 plan_ids 绑定已有计划；sex=做爱；anniversary=纪念日、值得纪念的时刻或第一次；reloplay=角色扮演的虚构剧情；diary=成篇的信或日记，一篇一桶"
+              "description": "普通分类可并列多选；reloplay 单分类隔离。daily=日常；milestone=关系重大转折或对我们是什么有新结论；第一次归 anniversary，争吵不归此类；sad=事件本身是难过的；sweet=事件本身温柔、亲密或被爱；当时情绪另写心情；date=约会；plan=计划桶，须以 plan_ids 绑定已有计划；sex=做爱；anniversary=纪念日、值得纪念的时刻或第一次；reloplay=角色扮演的虚构剧情。成篇日记请用 diary_write。"
             },
             "text": {
               "type": "string",
@@ -185,7 +190,7 @@
                 "contemporaneous",
                 "retrospective"
               ],
-              "description": "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。"
+              "description": "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。日记例外：只能 contemporaneous 且不传日期/发生区间；建议用 memory.diary.create。"
             },
             "memory_date": {
               "type": "string",
@@ -2992,6 +2997,424 @@
             "action"
           ],
           "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "diary_read",
+        "description": "直接翻阅两人的日记，不进行召回。action=list可按作者或pinned筛选；action=get按memory_id读全文、当前版本与原话。列表返回当前pin名额。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "list",
+                "get"
+              ]
+            },
+            "author": {
+              "type": "string",
+              "enum": [
+                "jiaming",
+                "qiaosheng",
+                "unknown"
+              ]
+            },
+            "pinned": {
+              "type": "boolean"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "cursor_date": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cursor": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "memory_date": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "memory_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "memory_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "list"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "author": {
+                    "type": "string",
+                    "enum": [
+                      "jiaming",
+                      "qiaosheng",
+                      "unknown"
+                    ]
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200
+                  },
+                  "cursor_date": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "cursor": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "memory_date": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "memory_id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  "action": {
+                    "const": "list"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "get"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "memory_id"
+                ],
+                "properties": {
+                  "memory_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "action": {
+                    "const": "get"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "diary_write",
+        "description": "写或修订日记，正本保存到Mariposa。create写你自己的新日记，update可修订任一方日记并保留原作者，带memory_id和expected_version。日期自动记上海当天写入日期，不能补档或删除。our_words可选填说话人与原话，无需绑定聊天原文；编辑省略则保留，传数组则更新整组。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "create",
+                "update"
+              ]
+            },
+            "original_title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 30
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "our_words": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "speaker",
+                  "text"
+                ],
+                "properties": {
+                  "speaker": {
+                    "type": "string",
+                    "enum": [
+                      "jiaming",
+                      "qiaosheng"
+                    ]
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "word_id": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "memory_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expected_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "idempotency_key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
+            }
+          },
+          "required": [
+            "action",
+            "idempotency_key"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "create"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "original_title",
+                  "text"
+                ],
+                "properties": {
+                  "original_title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 30
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "our_words": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "speaker",
+                        "text"
+                      ],
+                      "properties": {
+                        "speaker": {
+                          "type": "string",
+                          "enum": [
+                            "jiaming",
+                            "qiaosheng"
+                          ]
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  },
+                  "action": {
+                    "const": "create"
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "update"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "memory_id",
+                  "expected_version"
+                ],
+                "properties": {
+                  "memory_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "expected_version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "original_title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 30
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "our_words": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "speaker",
+                        "text"
+                      ],
+                      "properties": {
+                        "speaker": {
+                          "type": "string",
+                          "enum": [
+                            "jiaming",
+                            "qiaosheng"
+                          ]
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "word_id": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    }
+                  },
+                  "action": {
+                    "const": "update"
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "diary_pin",
+        "description": "把任一方的日记带入下次开窗，或取消携带。设 pinned=true/false；共享最多10条，其中宿主用户写的最多5条，char写的无额外个人限额。满额时先明确取消某篇pin，再选择新的；取消pin不删除日记。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "memory_id",
+            "pinned",
+            "idempotency_key"
+          ],
+          "properties": {
+            "memory_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "pinned": {
+              "type": "boolean"
+            },
+            "idempotency_key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
+            }
+          }
         }
       }
     }

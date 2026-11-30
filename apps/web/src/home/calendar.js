@@ -1,3 +1,5 @@
+import { createDiaryNotebook } from './diary-notebook.js'
+
 const element = (id) => document.getElementById(id)
 const today = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Shanghai",
@@ -6,11 +8,8 @@ let date = today
 let month = date.slice(0, 7)
 let dayLoad = 0
 let monthLoad = 0
-let diaryLoad = 0
 let activeTab = "calendar"
 let calendarStarted = false
-let currentDiaryAuthor = ""
-let diaryCursor = null
 let lastRefreshAt = Date.now()
 const working = new Set()
 
@@ -100,12 +99,16 @@ async function request(url, options) {
     throw new Error("请重新登录。")
   }
   const data = await res.json().catch(() => ({}))
-  if (!res.ok)
-    throw new Error(
-      data.error?.message ?? "日历请求失败（HTTP " + res.status + "）",
-    )
+  if (!res.ok) {
+    const error = new Error(data.error?.message ?? "日历请求失败（HTTP " + res.status + "）")
+    error.code = data.error?.code
+    error.detail = data.error?.detail
+    throw error
+  }
   return data
 }
+
+const diaryNotebook = createDiaryNotebook({ request, element, fmtLocalDay, authorLabels: AUTHOR_LABELS })
 
 function drawDays(days) {
   const grid = element("grid")
@@ -1128,100 +1131,6 @@ async function loadDay() {
   lastRefreshAt = Date.now()
 }
 
-function renderDiaryCard(item) {
-  const card = document.createElement("article")
-  card.className = "card"
-  const copy = document.createElement("div")
-  const tag = document.createElement("span")
-  tag.className = "tag"
-  tag.textContent = AUTHOR_LABELS[item.author] || item.author
-  const title = document.createElement("strong")
-  title.textContent = item.original_title
-  const meta = document.createElement("p")
-  meta.className = "muted"
-  meta.textContent = `日期：${item.memory_date || fmtLocalDay(item.created_at) || "未定"} · 创建于 ${fmtLocalDay(item.created_at)}`
-  const excerpt = document.createElement("p")
-  excerpt.textContent = item.excerpt || ""
-  copy.append(tag, title, meta, excerpt)
-
-  const detailBox = document.createElement("div")
-  detailBox.className = "detail-box"
-  detailBox.hidden = true
-
-  const btn = document.createElement("button")
-  btn.textContent = "阅读全文"
-  btn.onclick = async () => {
-    if (!detailBox.hidden) { detailBox.hidden = true; btn.textContent = "阅读全文"; return }
-    btn.textContent = "收起"
-    detailBox.hidden = false
-    detailBox.textContent = "正在读取…"
-    try {
-      const full = await request("diary/" + encodeURIComponent(item.memory_id))
-      detailBox.replaceChildren()
-      const body = document.createElement("div")
-      body.className = "body-text"
-      body.textContent = full.text || ""
-      detailBox.append(body)
-    } catch (err) {
-      detailBox.textContent = err.message
-    }
-  }
-  card.append(copy, btn, detailBox)
-  return card
-}
-
-async function loadDiary(author = currentDiaryAuthor, append = false) {
-  const reqId = append ? diaryLoad : ++diaryLoad
-  if (!append) {
-    currentDiaryAuthor = author
-    diaryCursor = null
-    for (const btn of document.querySelectorAll("[data-diary-author]")) {
-      btn.setAttribute("aria-pressed", String(btn.dataset.diaryAuthor === author))
-    }
-    element("diary-feedback").textContent = "正在读取日记…"
-    element("diary-items").replaceChildren()
-  }
-  try {
-    const qs = new URLSearchParams({ limit: "50" })
-    if (author) qs.set("author", author)
-    if (append && diaryCursor) {
-      if (diaryCursor.memory_date) qs.set("cursor_date", diaryCursor.memory_date)
-      if (diaryCursor.memory_id) qs.set("cursor_id", diaryCursor.memory_id)
-    }
-    const res = await request("diary?" + qs)
-    // P1-6：过期作者请求不落屏，杜绝快速切换作者串列表
-    if (reqId !== diaryLoad || author !== currentDiaryAuthor) return
-    const box = element("diary-items")
-    const oldMore = box.querySelector("button.diary-load-more")
-    if (oldMore) oldMore.remove()
-    for (const item of res.items || []) {
-      box.append(renderDiaryCard(item))
-    }
-    diaryCursor = res.next_cursor || null
-    if (diaryCursor) {
-      const moreBtn = document.createElement("button")
-      moreBtn.className = "diary-load-more load-more"
-      moreBtn.textContent = "加载更多日记"
-      moreBtn.onclick = () => {
-        moreBtn.disabled = true
-        moreBtn.textContent = "加载中…"
-        void loadDiary(author, true)
-      }
-      box.append(moreBtn)
-    }
-    element("diary-feedback").textContent = box.children.length ? "" : "暂无日记。"
-  } catch (err) {
-    if (reqId !== diaryLoad || author !== currentDiaryAuthor) return
-    if (append) {
-      const moreBtn = element("diary-items")?.querySelector("button.diary-load-more")
-      if (moreBtn) {
-        moreBtn.disabled = false
-        moreBtn.textContent = "加载失败，点击重试"
-      }
-    }
-    element("diary-feedback").textContent = err.message
-  }
-}
 
 function setTab(which) {
   activeTab = which
@@ -1235,7 +1144,7 @@ function setTab(which) {
     void loadMonth()
     void loadDay()
   }
-  if (!isCal) void loadDiary(currentDiaryAuthor, false)
+  if (!isCal) void diaryNotebook.load()
 }
 
 function changeMonth(delta) {
@@ -1271,8 +1180,6 @@ element("next").onclick = () => changeMonth(1)
 element("refresh").onclick = () => Promise.all([loadMonth(), loadDay()])
 element("tab-calendar").onclick = () => setTab("calendar")
 element("tab-diary").onclick = () => setTab("diary")
-for (const btn of document.querySelectorAll("[data-diary-author]")) {
-  btn.onclick = () => void loadDiary(btn.dataset.diaryAuthor, false)
-}
+diaryNotebook.bind()
 
 setTab(pageParams.get("tab") === "diary" ? "diary" : "calendar")

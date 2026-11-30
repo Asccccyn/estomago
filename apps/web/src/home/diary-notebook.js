@@ -1,0 +1,301 @@
+export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabels }) {
+  let author = ""
+  let cursor = null
+  let pinnedOnly = false
+  let loadEpoch = 0
+  let loadingMore = false
+  let unconfirmedEditor = null
+  const definiteRejection = (error) => /^(SCHEMA_VIOLATION|INVALID_.*|VERSION_CONFLICT|ORIGINAL_TITLE_.*|DIARY_(TEXT_REQUIRED|DATE_IMMUTABLE|CATEGORY_IMMUTABLE|FIELD_NOT_ALLOWED|OWNER_HOST_REQUIRED|NOT_ACTIVE)|FORBIDDEN|UNAUTHORIZED|UNAUTHENTICATED|NOT_FOUND|OWNER_MISMATCH|LEGACY_CONTENT_GAP|IDEMPOTENCY_(KEY_REQUIRED|CONFLICT)|RATE_LIMITED|QUOTA_EXCEEDED|MARIPOSA_NOT_CONFIGURED|bad_request)$/.test(error.code || "")
+
+  const make = (tag, text, className) => {
+    const node = document.createElement(tag)
+    if (text !== undefined) node.textContent = text
+    if (className) node.className = className
+    return node
+  }
+  const makeButton = (text, action) => {
+    const button = make("button", text)
+    button.type = "button"
+    button.onclick = action
+    return button
+  }
+  const errorText = (error) => /PIN.*LIMIT|LIMIT.*PIN/.test(error.code || "")
+    ? "开窗日记名额已满。请先在「只看已 pin」中取消一条，再选择这篇日记。"
+    : error.message
+  const showSummary = (summary) => {
+    const box = element("diary-pin-summary")
+    if (!box) return
+    box.textContent = summary
+      ? `开窗日记 ${summary.total}/${summary.limit} 条，其中我的日记 ${summary.qiaosheng}/${summary.qiaosheng_limit} 条。`
+      : "开窗日记最多 10 条，其中我的日记最多 5 条。"
+  }
+  const write = async (path, method, args, attempt) => {
+    const payload = JSON.stringify(args)
+    if (attempt.payload !== payload) {
+      attempt.payload = payload
+      attempt.key = "diary-ui-" + crypto.randomUUID()
+      attempt.path = path; attempt.method = method
+    }
+    return request(path, {
+      method,
+      headers: { "Content-Type": "application/json", "Idempotency-Key": attempt.key },
+      body: payload,
+    })
+  }
+
+  function editor(entry, onSaved, onCancel) {
+    const form = make("form", undefined, "diary-editor")
+    const title = make("input")
+    title.type = "text"; title.maxLength = 30; title.value = entry?.original_title || ""
+    title.required = true; title.setAttribute("aria-label", "日记标题")
+    const body = make("textarea")
+    body.rows = 8; body.value = entry?.text || ""; body.required = true
+    body.setAttribute("aria-label", "日记正文")
+    const titleLabel = make("label", "标题")
+    const bodyLabel = make("label", "正文")
+    titleLabel.append(title); bodyLabel.append(body)
+    const wordBox = make("div", undefined, "diary-words")
+    const wordFields = []
+    let record = entry
+    let expectedVersion = entry?.version
+    let busy = false
+    let conflict = false
+    let recovery = null
+    let savedId = null
+    const attempt = {}
+    const status = make("p", "", "warn")
+    status.setAttribute("role", "status")
+    const comparison = make("div", undefined, "diary-comparison")
+    const setRecovery = (value) => {
+      recovery = value
+      if (value) unconfirmedEditor = form
+      else if (unconfirmedEditor === form) unconfirmedEditor = null
+    }
+
+    const addWord = (word = { speaker: "qiaosheng", text: "" }) => {
+      const row = make("div", undefined, "diary-word-row")
+      const speaker = make("select")
+      speaker.setAttribute("aria-label", "这句话的说话人")
+      for (const [value, label] of [["qiaosheng", "我"], ["jiaming", "char"]]) {
+        const option = make("option", label); option.value = value; speaker.append(option)
+      }
+      speaker.value = word.speaker
+      const text = make("textarea")
+      text.rows = 2; text.value = word.text; text.setAttribute("aria-label", "我们的话")
+      const wordRecord = { word_id: word.word_id, speaker, text, row, remove: null }
+      const remove = makeButton("移除这句话", () => {
+        if (busy || recovery) return
+        const index = wordFields.indexOf(wordRecord)
+        if (index >= 0) wordFields.splice(index, 1)
+        row.remove()
+      })
+      wordRecord.remove = remove
+      row.append(speaker, text, remove); wordBox.append(row); wordFields.push(wordRecord)
+    }
+    for (const word of entry?.our_words || []) addWord(word)
+    const add = makeButton("添加一句话", () => { if (!busy && !recovery) addWord() })
+    const reload = makeButton("读取新版本，保留草稿", async () => {
+      const target = savedId || record?.memory_id
+      if (!target || busy || recovery === "unknown") return
+      busy = true; syncControls()
+      try {
+        const latest = await request("diary/" + encodeURIComponent(target))
+        if (latest.memory_id !== target || !Number.isInteger(latest.version)) throw new Error("日记读取结果不完整，请重试。")
+        record = latest
+        expectedVersion = latest.version; conflict = false
+        setRecovery(null); savedId = null
+        attempt.payload = null; attempt.key = null
+        comparison.replaceChildren(make("h4", "对照最新版本：" + latest.original_title), make("p", latest.text, "body-text"))
+        for (const word of latest.our_words || []) comparison.append(make("p", `${authorLabels[word.speaker] || word.speaker}：${word.text}`, "body-text"))
+        status.textContent = "已读取现有日记。你的草稿仍保留，请对照后再保存；后续修改会写入这一篇日记。"
+      } catch (error) { status.textContent = errorText(error) }
+      finally { busy = false; syncControls() }
+    })
+    reload.hidden = true
+    const save = makeButton("保存日记", async () => {
+      if (busy || conflict || recovery === "stale" || (unconfirmedEditor && unconfirmedEditor !== form)) return
+      if (recovery !== "unknown" && (!title.value.trim() || !body.value.trim())) { status.textContent = "请填写标题和正文。"; return }
+      if (recovery !== "unknown" && wordFields.some(word => !word.text.value.trim())) { status.textContent = "请填写每句话，或移除空白行。"; return }
+      const args = recovery === "unknown" ? JSON.parse(attempt.payload) : {
+        ...(record ? { expected_version: expectedVersion } : {}),
+        original_title: title.value.trim(), text: body.value.trim(),
+        our_words: wordFields.map(word => ({
+          ...(word.word_id ? { word_id: word.word_id } : {}),
+          speaker: word.speaker.value, text: word.text.value.trim(),
+        })),
+      }
+      busy = true; unconfirmedEditor = form; syncControls()
+      status.textContent = "正在保存…"
+      try {
+        const path = recovery === "unknown" ? attempt.path : record ? "diary/" + encodeURIComponent(record.memory_id) : "diary"
+        const method = recovery === "unknown" ? attempt.method : record ? "PATCH" : "POST"
+        const saved = await write(path, method, args, attempt)
+        if (!saved || typeof saved.memory_id !== "string" || !Number.isInteger(saved.version)) throw new Error("日记保存回应不完整。")
+        setRecovery(null)
+        showSummary(saved.pin_summary); onSaved(saved)
+      } catch (error) {
+        if (error.code === "OPERATION_REPLAY_STALE") {
+          savedId = typeof error.detail?.memory_id === "string" ? error.detail.memory_id : record?.memory_id
+          setRecovery("stale")
+          status.textContent = "这次保存已经完成，日记随后又有修改。请读取现有日记核对；你的草稿仍保留。"
+        } else if (definiteRejection(error)) {
+          setRecovery(null); attempt.payload = null; attempt.key = null
+          status.textContent = errorText(error)
+          conflict = error.code === "VERSION_CONFLICT"
+        } else {
+          setRecovery("unknown")
+          status.textContent = "暂时无法确认是否保存成功，内容已保留。请点击「重试确认」，确认这次保存后再编辑。"
+        }
+      } finally {
+        busy = false; syncControls()
+      }
+    })
+    const cancel = makeButton("取消", () => { if (!busy && !recovery) onCancel() })
+    function syncControls() {
+      const locked = busy || !!recovery
+      title.disabled = locked; body.disabled = locked; add.disabled = locked; cancel.disabled = locked
+      for (const word of wordFields) { word.speaker.disabled = locked; word.text.disabled = locked; word.remove.disabled = locked }
+      save.disabled = busy || conflict || recovery === "stale"
+      save.textContent = recovery === "unknown" ? "重试确认" : "保存日记"
+      reload.disabled = busy
+      reload.hidden = !conflict && !(recovery === "stale" && savedId)
+      reload.textContent = recovery === "stale" ? "读取已保存日记，保留草稿" : "读取新版本，保留草稿"
+    }
+    form.addEventListener("submit", (event) => { event.preventDefault(); void save.onclick() })
+    const actions = make("div", undefined, "actions")
+    actions.append(save, cancel)
+    form.append(
+      make("h3", entry ? "编辑日记" : "写今天的日记"),
+      make("p", entry ? `最初写于 ${entry.written_date || fmtLocalDay(entry.created_at)}，作者和写入日保留。` : "保存时记录今天的日期（上海时间）。可以回忆过去，不能补填写入日期。", "muted"),
+      titleLabel, bodyLabel, make("h4", "我们的话（可选，不需要绑定原文）"), wordBox, add, status, reload, comparison, actions,
+    )
+    return form
+  }
+
+  function renderCard(item) {
+    const card = make("article", undefined, "card diary-card")
+    const copy = make("div")
+    const tag = make("span", authorLabels[item.author] || item.author, "tag")
+    const pinTag = make("span", item.pinned ? "已 pin" : "", "tag")
+    pinTag.hidden = !item.pinned
+    copy.append(tag, make("strong", item.original_title), pinTag)
+    copy.append(make("p", `写于 ${item.written_date || fmtLocalDay(item.created_at) || "日期待核实"}${item.updated_at && item.updated_at !== item.created_at ? " · 已编辑" : ""}`, "muted"), make("p", item.excerpt || ""))
+    const detailBox = make("div", undefined, "detail-box")
+    detailBox.hidden = true
+    const status = make("p", "", "warn")
+    status.setAttribute("role", "status")
+    const actions = make("div", undefined, "actions")
+    let editing = false
+    let busy = false
+    const pinAttempt = {}
+    const read = makeButton("阅读全文", async () => {
+      if (busy) return
+      if (!detailBox.hidden) { detailBox.hidden = true; read.textContent = "阅读全文"; return }
+      busy = true; read.disabled = true; edit.disabled = true
+      detailBox.hidden = false; read.textContent = "收起"; detailBox.textContent = "正在读取…"
+      try {
+        const full = await request("diary/" + encodeURIComponent(item.memory_id))
+        detailBox.replaceChildren(make("div", full.text || "", "body-text"))
+        if (full.our_words?.length) {
+          detailBox.append(make("h4", "我们的话"))
+          for (const word of full.our_words) detailBox.append(make("p", `${authorLabels[word.speaker] || word.speaker}：${word.text}`, "body-text"))
+        }
+      } catch (error) { detailBox.textContent = errorText(error) }
+      finally { busy = false; read.disabled = false; edit.disabled = editing }
+    })
+    const edit = makeButton("编辑日记", async () => {
+      if (busy || editing || unconfirmedEditor) return
+      busy = true; edit.disabled = true; status.textContent = "正在读取当前版本…"
+      try {
+        const full = await request("diary/" + encodeURIComponent(item.memory_id))
+        editing = true; detailBox.hidden = false; read.hidden = true; pin.hidden = true
+        detailBox.replaceChildren(editor(full, () => { void load() }, () => {
+          editing = false; detailBox.hidden = true; read.hidden = false; pin.hidden = false; edit.disabled = false
+          read.textContent = "阅读全文"
+        }))
+        status.textContent = ""
+      } catch (error) { status.textContent = errorText(error) }
+      finally { busy = false; edit.disabled = editing }
+    })
+    const pin = makeButton(item.pinned ? "取消 pin" : "pin 到开窗包", async () => {
+      if (busy || unconfirmedEditor) return
+      busy = true; pin.disabled = true; status.textContent = ""
+      try {
+        const result = await write("diary/" + encodeURIComponent(item.memory_id) + "/pin", "POST", { pinned: !item.pinned }, pinAttempt)
+        item.pinned = result.pinned; showSummary(result.pin_summary)
+        pin.textContent = item.pinned ? "取消 pin" : "pin 到开窗包"
+        pin.setAttribute("aria-pressed", String(item.pinned))
+        pinTag.textContent = item.pinned ? "已 pin" : ""; pinTag.hidden = !item.pinned
+        if (pinnedOnly && !item.pinned) void load()
+      } catch (error) { status.textContent = errorText(error) }
+      finally { busy = false; pin.disabled = false }
+    })
+    pin.setAttribute("aria-pressed", String(!!item.pinned))
+    actions.append(read, edit, pin)
+    card.append(copy, actions, status, detailBox)
+    return card
+  }
+
+  async function load(nextAuthor = author, append = false) {
+    if (unconfirmedEditor) {
+      element("diary-feedback").textContent = "请先确认待保存日记的结果，草稿已保留在当前页面。"
+      return
+    }
+    if (append && loadingMore) return
+    const epoch = append ? loadEpoch : ++loadEpoch
+    if (!append) {
+      author = nextAuthor; cursor = null; loadingMore = false
+      for (const button of document.querySelectorAll("[data-diary-author]")) button.setAttribute("aria-pressed", String(button.dataset.diaryAuthor === author))
+      element("diary-feedback").textContent = "正在读取日记…"
+      element("diary-items").replaceChildren()
+    } else loadingMore = true
+    try {
+      const params = new URLSearchParams({ limit: "50" })
+      if (nextAuthor) params.set("author", nextAuthor)
+      if (pinnedOnly) params.set("pinned", "true")
+      if (append && cursor) {
+        if (cursor.memory_date) params.set("cursor_date", cursor.memory_date)
+        if (cursor.memory_id) params.set("cursor_id", cursor.memory_id)
+      }
+      const result = await request("diary?" + params)
+      if (epoch !== loadEpoch || nextAuthor !== author) return
+      const box = element("diary-items")
+      box.querySelector("button.diary-load-more")?.remove()
+      for (const item of result.items || []) box.append(renderCard(item))
+      cursor = result.next_cursor || null; showSummary(result.pin_summary)
+      if (cursor) {
+        const more = makeButton("加载更多日记", () => {
+          more.disabled = true; more.textContent = "加载中…"
+          return load(author, true)
+        })
+        more.className = "diary-load-more load-more"; box.append(more)
+      }
+      element("diary-feedback").textContent = box.children.length ? "" : "暂无日记。"
+    } catch (error) {
+      if (epoch !== loadEpoch || nextAuthor !== author) return
+      const more = element("diary-items").querySelector("button.diary-load-more")
+      if (append && more) { more.disabled = false; more.textContent = "加载失败，点击重试" }
+      element("diary-feedback").textContent = errorText(error)
+    } finally { if (epoch === loadEpoch) loadingMore = false }
+  }
+
+  function bind() {
+    for (const button of document.querySelectorAll("[data-diary-author]")) button.onclick = () => load(button.dataset.diaryAuthor, false)
+    const create = element("diary-create")
+    if (create) create.onclick = () => {
+      if (unconfirmedEditor) return
+      create.disabled = true
+      const box = element("diary-editor")
+      const close = () => { box.replaceChildren(); create.disabled = false }
+      box.replaceChildren(editor(null, () => { close(); void load() }, close))
+    }
+    const filter = element("diary-pinned")
+    if (filter) filter.onclick = () => {
+      if (unconfirmedEditor) return
+      pinnedOnly = !pinnedOnly; filter.setAttribute("aria-pressed", String(pinnedOnly)); return load()
+    }
+    const refresh = element("diary-refresh")
+    if (refresh) refresh.onclick = () => load()
+  }
+  return { bind, load }
+}

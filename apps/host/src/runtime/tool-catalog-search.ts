@@ -5,6 +5,9 @@ import { definitionId } from '../capabilities/definition.ts';
 type ToolIntent = { label: string; ability?: string; phrases: readonly string[] };
 
 const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
+  ['diary_read', { ability: '我可以翻阅自己和宿主用户的日记', label: '读日记', phrases: ['日记', '看日记', '翻日记本', '她的日记', '我的日记', '已pin日记', '携带的日记'] }],
+  ['diary_write', { ability: '我可以写日记，也可以修订已有日记', label: '写日记', phrases: ['写日记', '日记本', '改日记', '编辑日记', '修订日记'] }],
+  ['diary_pin', { ability: '我可以选择两人的日记带入开窗，或取消携带', label: '选择携带日记', phrases: ['pin日记', '固定日记', '取消pin', '取消携带', '开窗日记', '日记上限', '带入日记', '置顶日记'] }],
   ['reading_list_books', { label: '看共读书架', phrases: ['共读', 'Antinomy', '共读书架', '一起读书', '书架上有什么书'] }],
   ['reading_get_toc', { label: '翻共读目录', phrases: ['图书目录', '共读目录', '查看章节', '这本书的目录'] }],
   ['reading_get_page', { label: '按页读共读原文', phrases: ['读书页', '读这一页', '读下一页', '共读原文'] }],

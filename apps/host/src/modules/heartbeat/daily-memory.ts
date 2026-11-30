@@ -25,8 +25,9 @@ type Candidate = { source: HeartbeatSource; text: string };
 type Cursor = { memory_id: string; memory_date: string | null };
 
 function memoryRef(raw: unknown, room: string): Candidate | null {
-  const row = raw as { visibility?: unknown; representation?: unknown; content_gap?: unknown; memory_id?: unknown; version?: unknown; text?: unknown } | null;
+  const row = raw as { visibility?: unknown; representation?: unknown; content_gap?: unknown; categories?: unknown; memory_id?: unknown; version?: unknown; text?: unknown } | null;
   if (!row || row.visibility !== 'active' || row.representation === 'forgotten_summary' || row.content_gap
+    || Array.isArray(row.categories) && row.categories.includes('diary')
     || typeof row.memory_id !== 'string' || !row.memory_id || row.memory_id.length > 256
     || typeof row.version !== 'number' || !Number.isSafeInteger(row.version) || row.version < 1
     || typeof row.text !== 'string' || !row.text.trim()) return null;

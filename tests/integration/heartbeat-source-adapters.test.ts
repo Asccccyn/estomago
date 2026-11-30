@@ -42,10 +42,13 @@ test('real Host registration shares one deck/ledger with enabled seventh source,
       return { status: 'available', text: `合成第七源 ${source.id}`, assetIds: [], imageIds: [] };
     },
   };
-  const memory = (id: string) => ({ memory_id: id, version: 1, text: `合成记忆 ${id}`, visibility: 'active' });
+  const memory = (id: string) => ({ memory_id: id, version: 1, text: `合成记忆 ${id}`, visibility: 'active',
+    categories: [id.startsWith('diary-') ? 'diary' : 'daily'], pinned: id === 'diary-pinned' });
   t.mock.method(MariposaClient.prototype, 'memoryListForHeartbeat', async () => {
     memoryLists++;
-    return { ok: true, result: { items: ['memory-a', 'memory-b'].map(memory), next_cursor: null } };
+    // Both diary states are readable in M's direct list, but neither belongs
+    // in the automatic midnight choice sent to Sol.
+    return { ok: true, result: { items: ['memory-a', 'memory-b', 'diary-pinned', 'diary-unpinned'].map(memory), next_cursor: null } };
   });
   t.mock.method(MariposaClient.prototype, 'memoryGet', async (id: string) => ({ ok: true, result: memory(id) }));
   const livingItems = new Map(['living-post-a','living-post-b'].map(id => [id,{ id, revision: 'a'.repeat(64), author_id: 'fixture-author', author_name: '合成作者', author_kind: 'human', scope: 'everyone', source_kind: 'manual_post', created_at: new Date().toISOString(), text: `合成客厅原帖 ${id}` }]));

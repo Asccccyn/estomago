@@ -39,7 +39,7 @@ test('新窗冻结十六份简明用法与一条工具地图提醒，旧窗和�
   assert.deepEqual(Object.keys(frozen.groups).filter(name => frozen.groups[name] === 'T'), expectedTask);
   assert.equal(frozen.groups.heartbeat_draw, 'C');
   assert.equal(frozen.groups.wishstar_reply_star, 'D');
-  assert.equal(Object.values(frozen.groups).filter(group => group === 'D').length, 41);
+  assert.equal(Object.values(frozen.groups).filter(group => group === 'D').length, 44);
   assert.ok(initial.startsWith('你想记下一件事'));
   assert.equal([...initial.matchAll(/用 tool_catalog 的 query/g)].length, 1);
   assert.match(initial, /发现记错了也可以改/);
@@ -87,6 +87,9 @@ test('自然意图匹配真实工具并一次返回该窗口的完整定义', ()
     ['回应抽到的星', 'wishstar_reply_star'],
     ['拒绝抽卡', 'background_complete'],
     ['memory_recall', 'memory_recall'],
+    ['写日记', 'diary_write'],
+    ['看日记', 'diary_read'],
+    ['取消pin', 'diary_pin'],
   ]) {
     const result = searchToolCatalog(catalog, query, groups);
     assert.equal(result.state, 'match', query);
