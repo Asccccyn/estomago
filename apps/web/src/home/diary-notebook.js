@@ -5,7 +5,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
   let loadEpoch = 0
   let loadingMore = false
   let unconfirmedEditor = null
-  const definiteRejection = (error) => /^(SCHEMA_VIOLATION|INVALID_.*|VERSION_CONFLICT|ORIGINAL_TITLE_.*|DIARY_(TEXT_REQUIRED|DATE_IMMUTABLE|CATEGORY_IMMUTABLE|FIELD_NOT_ALLOWED|OWNER_HOST_REQUIRED|NOT_ACTIVE)|FORBIDDEN|UNAUTHORIZED|UNAUTHENTICATED|NOT_FOUND|OWNER_MISMATCH|LEGACY_CONTENT_GAP|IDEMPOTENCY_(KEY_REQUIRED|CONFLICT)|RATE_LIMITED|QUOTA_EXCEEDED|MARIPOSA_NOT_CONFIGURED|bad_request)$/.test(error.code || "")
+  const definiteRejection = (error) => /^(SCHEMA_VIOLATION|INVALID_.*|VERSION_CONFLICT|ORIGINAL_TITLE_.*|DIARY_(TEXT_REQUIRED|DATE_IMMUTABLE|CATEGORY_IMMUTABLE|FIELD_NOT_ALLOWED|OWNER_HOST_REQUIRED|NOT_ACTIVE)|FORBIDDEN|UNAUTHORIZED|UNAUTHENTICATED|NOT_FOUND|OWNER_MISMATCH|LEGACY_CONTENT_GAP|IDEMPOTENCY_(KEY_REQUIRED|CONFLICT)|RATE_LIMITED|QUOTA_EXCEEDED|MARIPOSA_NOT_CONFIGURED|BODY_TOO_LARGE|payload_too_large|invalid_json|bad_request)$/.test(error.code || "")
 
   const make = (tag, text, className) => {
     const node = document.createElement(tag)
@@ -138,13 +138,17 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
           savedId = typeof error.detail?.memory_id === "string" ? error.detail.memory_id : record?.memory_id
           setRecovery("stale")
           status.textContent = "这次保存已经完成，日记随后又有修改。请读取现有日记核对；你的草稿仍保留。"
-        } else if (definiteRejection(error)) {
+        } else if (error.detail?.diary_operation_status === "not_committed"
+          || !recovery && definiteRejection(error)) {
           setRecovery(null); attempt.payload = null; attempt.key = null
-          status.textContent = errorText(error)
+          status.textContent = ["BODY_TOO_LARGE", "payload_too_large"].includes(error.code)
+            ? "日记内容超过请求大小上限，请缩短后再保存。" : errorText(error)
           conflict = error.code === "VERSION_CONFLICT"
         } else {
           setRecovery("unknown")
-          status.textContent = "暂时无法确认是否保存成功，内容已保留。请点击「重试确认」，确认这次保存后再编辑。"
+          status.textContent = error.code === "RATE_LIMITED"
+            ? "确认请求受到限流，草稿已保留。请稍后点击「重试确认」。"
+            : "暂时无法确认是否保存成功，内容已保留。请点击「重试确认」，确认这次保存后再编辑。"
         }
       } finally {
         busy = false; syncControls()

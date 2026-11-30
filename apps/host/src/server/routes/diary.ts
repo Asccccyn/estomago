@@ -1,6 +1,6 @@
 // Owner-authenticated diary mapping. M owns authorship, dates, revisions and pin limits.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { json, readJson } from '../http-leaf.ts';
+import { ClientBodyError, json, readJson } from '../http-leaf.ts';
 import type { RequestDeps } from '../http.ts';
 
 export async function handleDiaryRoutes(req: IncomingMessage, res: ServerResponse, d: RequestDeps, route: string, url: URL): Promise<void> {
@@ -70,7 +70,8 @@ export async function handleDiaryRoutes(req: IncomingMessage, res: ServerRespons
       });
     }
     return json(res, 200, result.result);
-  } catch {
+  } catch (error) {
+    if (error instanceof ClientBodyError) throw error; // The HTTP boundary preserves local 400/413 errors.
     return json(res, 503, { error: { code: req.method === 'GET' ? 'MARIPOSA_UNREACHABLE' : 'DIARY_OUTCOME_UNKNOWN',
       message: req.method === 'GET' ? '无法连接 Mariposa' : '日记操作结果暂时未知，请保留内容并沿用同一操作键重试。' } });
   }

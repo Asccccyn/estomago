@@ -621,7 +621,7 @@ test('日记真实前端：今日写入、话语、幂等重试、双方编辑�
   assert.ok(!list.findAll(el => el.tagName === 'BUTTON').some(el => /删除/.test(el.textContent)));
 });
 
-test('日记丢响应：明确拒绝可编辑，未知结果冻结原请求，STALE读取现有篇后继续PATCH', async () => {
+test('日记保存生命周期：413 可缩短草稿，丢响应后限流保留原键，STALE 读取同篇再编辑', async () => {
   const writes: Array<{ path: string; method: string; args: Record<string, unknown>; key: string }> = [];
   const summary = { total: 0, qiaosheng: 0, limit: 10, qiaosheng_limit: 5 };
   let saved: Record<string, unknown> | null = null;
@@ -632,7 +632,7 @@ test('日记丢响应：明确拒绝可编辑，未知结果冻结原请求，ST
       const args = JSON.parse(String(init.body));
       const key = (init.headers as Record<string, string>)['Idempotency-Key'];
       writes.push({ path: route, method: init.method, args, key });
-      if (writes.length === 1) return response({ error: { code: 'INVALID_ARGUMENT', message: '明确校验失败' } }, 400);
+      if (writes.length === 1) return response({ error: { code: 'BODY_TOO_LARGE', message: '内容超过上限' } }, 413);
       if (!saved) {
         saved = { ...args, memory_id: 'already_saved', author: 'qiaosheng', version: 1, pinned: false, written_date: '2026-11-30', created_at: '2026-11-30T00:00:00Z' };
         // The first POST committed; its HTTP response was lost, then another
@@ -640,6 +640,7 @@ test('日记丢响应：明确拒绝可编辑，未知结果冻结原请求，ST
         saved.version = 2; saved.text = '另一端已更新的正文';
         throw new TypeError('network response lost');
       }
+      if (writes.length === 3) return response({ error: { code: 'RATE_LIMITED', message: '确认请求限流' } }, 429);
       if (init.method === 'POST') return response({ error: { code: 'OPERATION_REPLAY_STALE', message: '原操作已完成', detail: { memory_id: 'already_saved' } } }, 409);
       assert.equal(route, 'diary/already_saved');
       assert.equal(args.expected_version, 2);
@@ -657,7 +658,8 @@ test('日记丢响应：明确拒绝可编辑，未知结果冻结原请求，ST
   const button = (text: string) => composer.findAll(el => el.tagName === 'BUTTON' && el.textContent === text)[0]!;
   input('日记标题').value = '最初草稿标题'; input('日记正文').value = '需要保留的草稿';
   await button('保存日记').onclick!();
-  assert.equal(input('日记正文').disabled, false, '明确校验失败不能锁死草稿');
+  assert.equal(input('日记正文').disabled, false, '首次保存的 413 允许缩短草稿');
+  assert.ok(composer.textContent.includes('缩短'));
   input('日记标题').value = '修正后的标题';
   await button('保存日记').onclick!();
   assert.equal(input('日记正文').disabled, true);
@@ -665,6 +667,11 @@ test('日记丢响应：明确拒绝可编辑，未知结果冻结原请求，ST
   await button('重试确认').onclick!();
   assert.equal(writes[1]!.key, writes[2]!.key);
   assert.deepEqual(writes[1]!.args, writes[2]!.args);
+  assert.equal(input('日记正文').disabled, true, '重试被限流不能解除首笔未知保存');
+  assert.equal(button('取消').disabled, true);
+  await button('重试确认').onclick!();
+  assert.equal(writes[3]!.key, writes[1]!.key);
+  assert.deepEqual(writes[3]!.args, writes[1]!.args);
   assert.equal(input('日记正文').disabled, true, 'STALE先核对已保存的篇，不能重新创建');
   await button('读取已保存日记，保留草稿').onclick!();
   assert.equal(input('日记正文').value, '需要保留的草稿');
@@ -672,8 +679,8 @@ test('日记丢响应：明确拒绝可编辑，未知结果冻结原请求，ST
   assert.ok(composer.textContent.includes('另一端已更新的正文'));
   input('日记正文').value = '对照后修订同一篇';
   await button('保存日记').onclick!(); await flush();
-  assert.deepEqual(writes.map(w => w.method), ['POST', 'POST', 'POST', 'PATCH']);
-  assert.equal(writes[3]!.path, 'diary/already_saved');
+  assert.deepEqual(writes.map(w => w.method), ['POST', 'POST', 'POST', 'POST', 'PATCH']);
+  assert.equal(writes[4]!.path, 'diary/already_saved');
   assert.equal(composer.children.length, 0);
   assert.equal(byId.get('diary-items')!.findAll(el => el.tagName === 'ARTICLE').length, 1);
 });

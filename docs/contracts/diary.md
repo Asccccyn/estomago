@@ -23,7 +23,7 @@ Mariposa 保存日记正本。estómago 的网页、模型工具和开窗资料�
 | `diary_write` | `memory.diary.create/update` | `action=create/update`；新日记作者为char |
 | `diary_pin` | `memory.diary.pin` | 选择或取消下一窗携带 |
 
-网页写入必须带 `Idempotency-Key`；模型写入必须带 `idempotency_key`。网络中断、服务端错误或尚未确认的执行结果需要沿用同一键和同一份内容重试。明确的版本冲突或参数拒绝按错误修正。重放返回已存在日记的标识时，继续编辑该正本，不再发起第二次创建。
+网页写入必须带 `Idempotency-Key`；模型写入必须带 `idempotency_key`。网络中断、服务端错误或尚未确认的执行结果需要沿用同一键和同一份内容重试。首次提交遭遇请求体超限（413）可直接缩短草稿。确认时若遇限流，仍保留首次操作键及内容；Mari 对该操作键返回事务回滚证明后，页面才重新开放编辑。版本冲突可读回最新版本，保留草稿对照修订。重放返回已存在日记的标识时，继续编辑该正本，不再发起第二次创建。
 
 网页 payload 和模型 schema 都不接受作者、写入日期或 actor。owner 专属能力只在 Mariposa 明确授权的 `estomago_builtin` 宿主 HTTP 绑定中可用，既不向 MCP 暴露，也不接受 MCP 调用。estómago 模型目录只注册上表三个普通日记工具。默认常驻工具数量不变，新工具沿现有目录发现流程按需加载；旧窗口仍使用其冻结目录。
 

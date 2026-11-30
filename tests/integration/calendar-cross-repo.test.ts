@@ -431,7 +431,7 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   await owner('PATCH', `/${j.output.memory_id}`, { expected_version: j.output.version, original_title: '她改过标题的日记' }, 'cross-diary-owner-edit');
   await owner('PATCH', `/${j.output.memory_id}`, { expected_version: 2, text: '不应写入' }, 'cross-diary-bad-origin', 403, 'https://untrusted.invalid');
   const stale = await owner('PATCH', `/${q.memory_id}`, { expected_version: q.version, text: '不能覆盖新版本' }, 'cross-diary-stale', 409);
-  assert.ok(stale.error);
+  assert.equal(stale.error.detail.diary_operation_status, 'not_committed');
   const charPin = await call('diary_pin', { memory_id: q.memory_id, pinned: true, idempotency_key: 'cross-diary-char-pin' });
   assert.ok(charPin.ok, JSON.stringify(charPin.output));
   const ownerPin = await owner('POST', `/${j.output.memory_id}/pin`, { pinned: true }, 'cross-diary-owner-pin');
@@ -453,14 +453,49 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   assert.ok(opening?.includes('写入日期'));
   for (const word of words) assert.ok(opening?.includes(word.text), '长句续段与同说话人多句必须逐字无损');
   assert.ok(!opening?.includes('日记未全载'));
+  const revised = await owner('PATCH', `/${q.memory_id}`, {
+    expected_version: edited.output.version, text: '下一窗可见的修订', our_words: [],
+  }, 'cross-diary-edit-after-freeze');
+  assert.equal(revised.author, q.author);
+  assert.equal(revised.written_date, q.written_date);
+  assert.equal(revised.pinned, true);
+  await owner('DELETE', `/${j.output.memory_id}`, {}, 'cross-diary-no-delete', 404);
   await owner('POST', `/${j.output.memory_id}/pin`, { pinned: false }, 'cross-diary-unpin');
   assert.equal(await machine.windowBootstrap('actual-diary-opening'), opening, '当前开窗内容冻结');
   const next = await machine.windowBootstrap('next-diary-opening');
   assert.ok(!next?.includes('__LONG_DIARY_END__'));
-  assert.ok(next?.includes('char修订了这篇'));
+  assert.ok(next?.includes('下一窗可见的修订'));
+  assert.ok(!next?.includes('char修订了这篇') && !next?.includes('没有绑定聊天原文的摘录'));
   const still = await m.diaryGet(String(j.output.memory_id));
   assert.ok(still.ok);
   assert.equal(still.result.text, text, '取消pin不删除日记');
+  assert.equal(still.result.author, 'jiaming');
+  assert.equal(still.result.pinned, false);
+  assert.deepEqual((still.result.our_words as { text: string }[]).map(word => word.text), words.map(word => word.text));
+  const lastPin = await call('diary_pin', { memory_id: q.memory_id, pinned: false, idempotency_key: 'model-clears-final-pin' });
+  assert.ok(lastPin.ok);
+  assert.equal((lastPin.output.pin_summary as { total: number }).total, 0);
+  assert.equal(await machine.windowBootstrap('next-diary-opening'), next);
+  assert.doesNotMatch((await machine.windowBootstrap('third-diary-opening'))!, /下一窗可见的修订|__LONG_DIARY_END__/);
+  const unpinned = await call('diary_read', { action: 'get', memory_id: q.memory_id });
+  assert.ok(unpinned.ok);
+  assert.equal(unpinned.output.text, revised.text);
+});
+
+test('日记首次保存的两级大小限制都返回 413，并保留同一操作键供缩短后保存', { skip: !CAN_RUN_CROSS_REPO }, async () => {
+  const headers = { Cookie: cookie, Origin: eBase, 'Content-Type': 'application/json', 'Idempotency-Key': 'diary-size-check' };
+  const url = eBase + '/api/v1/calendar/diary';
+  const post = (text: string) => fetch(url, { method: 'POST', headers, body: JSON.stringify({ original_title: '大小校验', text }) });
+  for (const [size, code] of [[2.1, 'BODY_TOO_LARGE'], [5.1, 'payload_too_large']] as const) {
+    const response = await post('x'.repeat(Math.ceil(size * 1024 * 1024)));
+    assert.equal(response.status, 413);
+    assert.equal((await response.json() as { error: { code: string } }).error.code, code);
+  }
+  const saved = await post('缩短后的正文');
+  assert.equal(saved.status, 200);
+  const item = await saved.json() as { memory_id: string; text: string };
+  assert.ok(item.memory_id);
+  assert.equal(item.text, '缩短后的正文');
 });
 
 test('历史 hold 归因贯通真实工具分发、M 领域回执及关联纠错', { skip: !CAN_RUN_CROSS_REPO }, async (t) => {
