@@ -46,6 +46,7 @@ test('登录后四季主页直接加载全屏画布，聊天与许愿星页面�
   assert.match(html, /\/home\/home-navigation\.js/);
   assert.doesNotMatch(html, /<iframe\b/);
   assert.match(html, /<nav id="cat-nav"/);
+  assert.doesNotMatch(html, /position-editor/);
   assert.match(html, /href="\/home\/heartbeat"/);
   const chat = await fetch(base + '/chat', { headers: { Cookie: cookie } });
   assert.equal(chat.status, 200, '/chat');
@@ -68,7 +69,7 @@ test('所有主页白名单资源可取，未知文件及目录逃逸被拒绝',
     assert.equal(response.headers.get('content-type'), asset.type);
     assert.ok((await response.arrayBuffer()).byteLength > 0, route);
   }
-  for (const route of ['/home/README.md', '/home/config/auth.token', '/home/%2e%2e%2fconfig/auth.token']) {
+  for (const route of ['/home/position-editor.js', '/home/position-editor.css', '/home/app.js', '/home/app.css', '/home/README.md', '/home/config/auth.token', '/home/%2e%2e%2fconfig/auth.token']) {
     const response = await fetch(base + route, { headers: { Cookie: cookie } });
     assert.equal(response.status, 404, route);
   }

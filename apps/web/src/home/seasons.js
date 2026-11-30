@@ -11,10 +11,7 @@
   const desktopQuery = matchMedia('(min-width: 900px) and (min-height: 520px) and (min-aspect-ratio: 6/5)');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const pageParams = new URLSearchParams(location.search);
-  if (pageParams.get('preview') === 'phone') viewport.classList.add('editor-phone');
-  const editCats = pageParams.get('adjust') === 'cats';
-  const adjusting = editCats || pageParams.get('adjust') === '1';
-  const isDesktop = () => desktopQuery.matches && !viewport.classList.contains('editor-phone');
+  const isDesktop = () => desktopQuery.matches;
   const seasonNames = ['spring', 'summer', 'autumn', 'winter'];
   const seasonLabels = ['春天', '夏天', '秋天', '冬天'];
   const PAIR_WIDTH = .82;
@@ -97,10 +94,26 @@
   const pairs = [];
   const catNav = document.getElementById('cat-nav');
   const catEntries = [
-    [['chat', 'chat', '聊天'], ['calendar', 'calendar', '日历'], ['operation', 'heartbeat', '心跳保温']],
-    [['universe', 'moments', '朋友圈'], ['constellation', 'album', '相册'], ['antinomy', 'reading', '共读']],
-    [['wishing', 'wishes', '许愿星'], ['daily', 'diary', '日记'], ['oido', 'radio', '电台']],
-    [['cinema', 'cinema', '观影'], ['else', 'else', '其他'], ['engine', 'admin', '后台']],
+    [
+      { name: 'chat', action: 'chat', label: '聊天', x: 0.8512771047404137, y: 0.08173232444294061 },
+      { name: 'calendar', action: 'calendar', label: '日历', x: 0.8053944090484358, y: 0.17815543004145581 },
+      { name: 'operation', action: 'heartbeat', label: '心跳保温', x: 0.533776692970956, y: 0.10902101909275806 },
+    ],
+    [
+      { name: 'universe', action: 'moments', label: '朋友圈', x: 0.6154581020290965, y: 0.5421978811276711, scale: 0.87 },
+      { name: 'constellation', action: 'album', label: '相册', x: 0.9522777457757297, y: 0.6236833402066246 },
+      { name: 'antinomy', action: 'reading', label: '共读', x: 0.04337672281776417, y: 0.6412325281711801 },
+    ],
+    [
+      { name: 'wishing', action: 'wishes', label: '许愿星', x: 0.9238052573676491, y: 0.42651711513380713 },
+      { name: 'daily', action: 'diary', label: '日记', x: 0.31588441966564573, y: 0.5058573876219549 },
+      { name: 'oido', action: 'radio', label: '电台', x: 0.20810321901079407, y: 0.35973133479258335 },
+    ],
+    [
+      { name: 'cinema', action: 'cinema', label: '观影', x: 0.19422208335660338, y: 0.5565650651655212 },
+      { name: 'else', action: 'else', label: '其他', x: 0.9909107404925983, y: 0.9855708560284112 },
+      { name: 'engine', action: 'admin', label: '后台', x: 0.1089211651352731, y: 0.47064011342551026 },
+    ],
   ];
 
   function bindAction(button, season, detail) {
@@ -108,7 +121,6 @@
     button.dataset.target = detail.target;
     button.setAttribute('aria-label', detail.label);
     button.addEventListener('click', () => {
-      if (adjusting) return;
       const payload = { action: detail.action, season: seasonNames[season], target: detail.target };
       if (detail.subject) payload.subject = detail.subject;
       document.dispatchEvent(new CustomEvent('home:action', { detail: payload, bubbles: true, cancelable: true }));
@@ -121,10 +133,14 @@
     group.dataset.season = seasonNames[season];
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', seasonLabels[season]);
-    for (const [name, action, label] of catEntries[season]) {
+    for (const { name, action, label, x, y, scale = 0.85 } of catEntries[season]) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'cat-nav-button';
+      button.style.left = `${x * 100}%`;
+      button.style.top = `${y * 100}%`;
+      button.style.translate = `${-x * 100}% ${-y * 100}%`;
+      button.style.setProperty('--cat-scale', String(scale));
       bindAction(button, season, { action, target: name, label });
       const picture = document.createElement('picture');
       const still = document.createElement('source');
@@ -176,7 +192,7 @@
   for (let season = 0; season < 4; season++) {
     const scene = document.createElement('section');
     scene.className = 'season-scene';
-    scene.hidden = !adjusting && !isDesktop() && season !== current;
+    scene.hidden = !isDesktop() && season !== current;
     scene.dataset.season = seasonNames[season];
     scene.setAttribute('aria-label', seasonLabels[season]);
     scene.style.left = `${season * 25}%`;
@@ -220,7 +236,7 @@
   }
 
   function prepareCycle(from) {
-    if (from === 3 || reducedMotion.matches || adjusting) return null;
+    if (from === 3 || reducedMotion.matches) return null;
     const url = from === 0 ? rollSheet : POSE_SHEETS.walk.image;
     if (!cycleSheets.has(url)) {
       cycleSheets.set(url, decodeSheet(url, 'high').catch(() => {
@@ -254,12 +270,12 @@
     for (let i = 0; i < scenes.length; i++) {
       const hidden = !isDesktop() && i !== current;
       scenes[i].inert = busy || hidden;
-      scenes[i].hidden = hidden && !adjusting && i !== destination;
+      scenes[i].hidden = hidden && i !== destination;
       catNav.children[i].hidden = hidden;
     }
     const travelling = busy && current !== destination;
     catNav.toggleAttribute('data-away', travelling || preparingIcons !== null);
-    catNav.inert = busy || preparingIcons !== null || (adjusting && !editCats);
+    catNav.inert = busy || preparingIcons !== null;
     viewport.dataset.season = seasonNames[current];
     viewport.dataset.busy = String(busy);
   }
@@ -389,7 +405,7 @@
   }
 
   async function advance(from) {
-    if (busy || adjusting) return;
+    if (busy) return;
     const to = (from + 1) % 4;
     current = from;
     destination = to;
@@ -619,32 +635,6 @@
     busy = false;
     destination = null;
     updateAccessibleScenes();
-  }
-
-  if (adjusting) {
-    viewport.dataset.adjusting = 'true';
-    window.estomagoPositionEditor = {
-      cats: editCats,
-      read: () => resting.map(({ x, groundY, groundOffsets, xOffsets, bodySizes, rotations, frontAnimal }) => ({
-        x, groundY, groundOffsets: [...groundOffsets], xOffsets: [...xOffsets], bodySizes: [...bodySizes],
-        rotations: [...rotations], frontAnimal,
-      })),
-      update(configs) {
-        configs.forEach((config, index) => Object.assign(resting[index], config));
-        layout();
-      },
-      select(season) {
-        current = season;
-        pairs.forEach(pair => { pair.hidden = false; });
-        world.style.transform = cameraTransform(current);
-        updateAccessibleScenes();
-      },
-      preview(mode) {
-        viewport.classList.toggle('editor-phone', mode === 'phone');
-        layout();
-      },
-      dimensions: () => ({ panelWidth, height }),
-    };
   }
 
   const petals = Array.from({ length: 23 }, (_, i) => ({ x: (i * .381966) % 1, y: (i * .618034) % 1, speed: .012 + (i % 5) * .002, phase: i * 1.7 }));
