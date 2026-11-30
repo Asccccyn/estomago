@@ -84,7 +84,12 @@
   let width = 0;
   let height = 0;
   let panelWidth = 0;
-  let cameraY = 0;
+  const sceneOrigins = [];
+  const catAnchors = [[], [], [], []];
+  // The approved recording is 390 × 844. Its cover-fitted season is 390 × 845,
+  // cropped by half a pixel at the top. The drag editor used the space left
+  // after subtracting the cat and its 4/5/4/4 px safe insets.
+  const reference = { width: 390, artHeight: 845, catWidth: 94, navWidth: 382, navHeight: 835 };
   let activeAnimations = [];
   let windowTransition = null;
   let ambientFrame = 0;
@@ -137,10 +142,14 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'cat-nav-button';
-      button.style.left = `${x * 100}%`;
-      button.style.top = `${y * 100}%`;
-      button.style.translate = `${-x * 100}% ${-y * 100}%`;
-      button.style.setProperty('--cat-scale', String(scale));
+      const w = reference.catWidth * scale;
+      const h = w * 158 / 200;
+      catAnchors[season].push({
+        button,
+        x: (4 + x * (reference.navWidth - w) + w / 2) / reference.width,
+        y: (5.5 + y * (reference.navHeight - h) + h / 2) / reference.artHeight,
+        width: w / reference.width,
+      });
       bindAction(button, season, { action, target: name, label });
       const picture = document.createElement('picture');
       const still = document.createElement('source');
@@ -221,11 +230,69 @@
     pairs.push(pair);
   }
 
-  function cameraX(season) {
-    return isDesktop() ? (viewport.clientWidth - width) / 2 : (viewport.clientWidth - panelWidth) / 2 - panelWidth * season;
-  }
   function cameraTransform(season) {
-    return `translate3d(${cameraX(season)}px, ${cameraY}px, 0)`;
+    const { x, y } = sceneOrigins[season];
+    return `translate3d(${x}px, ${y}px, 0)`;
+  }
+
+  function clamp(value, low, high) {
+    return Math.max(low, Math.min(high, value));
+  }
+
+  // Shift as little as possible to keep a group of hit targets inside one axis.
+  function fitOffset(preferred, centers, halfSizes, start, end) {
+    const low = start - Math.min(...centers.map((v, i) => v - halfSizes[i]));
+    const high = end - Math.max(...centers.map((v, i) => v + halfSizes[i]));
+    return low <= high ? clamp(preferred, low, high) : preferred;
+  }
+
+  // When browser bars crop the painting, keep the composed group near the
+  // same part of the screen, with the camera still covering the whole viewport.
+  function frameAxis(view, painting, centers, halfSizes, start, end, focus = .5) {
+    const offset = fitOffset((view - painting) * focus, centers, halfSizes, start, end);
+    return clamp(offset, Math.min(0, view - painting), 0);
+  }
+
+  function layoutCats() {
+    const vw = viewport.clientWidth, vh = viewport.clientHeight;
+    const pad = getComputedStyle(catNav);
+    const left = parseFloat(pad.paddingLeft), right = vw - parseFloat(pad.paddingRight);
+    const top = parseFloat(pad.paddingTop), bottom = vh - parseFloat(pad.paddingBottom);
+    const desktop = isDesktop();
+    catAnchors.forEach((cats, i) => {
+      const widths = cats.map(cat => cat.width * panelWidth);
+      const halfW = widths.map(w => Math.max(44, w) / 2);
+      const halfH = widths.map(w => Math.max(44, w * 158 / 200) / 2);
+      const xs = cats.map(cat => cat.x * panelWidth);
+      const ys = cats.map(cat => cat.y * height);
+      const x = desktop ? (vw - width) / 2
+        : frameAxis(vw, panelWidth, xs, halfW, left, right) - i * panelWidth;
+      const y = desktop ? (vh - height) / 2 : frameAxis(vh, height, ys, halfH, top, bottom, i === 0 ? 0 : .5);
+      sceneOrigins[i] = { x, y };
+      const cx = xs.map(v => x + i * panelWidth + v);
+      const cy = ys.map(v => y + v);
+      // In a heavily cropped panorama, preserve the spacing of a cluster
+      // if pinning its individual cats to an edge would stack the buttons.
+      const boundedX = cx.map((v, j) => clamp(v, left + halfW[j], right - halfW[j]));
+      const boundedY = cy.map((v, j) => clamp(v, top + halfH[j], bottom - halfH[j]));
+      const crowded = cats.map((_, j) => j).filter(j => cats.some((_, n) => {
+        return n !== j && Math.abs(boundedX[j] - boundedX[n]) < Math.max(halfW[j], halfW[n])
+          && Math.abs(boundedY[j] - boundedY[n]) < Math.max(halfH[j], halfH[n]);
+      }));
+      if (crowded.length) {
+        const dx = fitOffset(0, crowded.map(j => cx[j]), crowded.map(j => halfW[j]), left, right);
+        const dy = fitOffset(0, crowded.map(j => cy[j]), crowded.map(j => halfH[j]), top, bottom);
+        crowded.forEach(j => {
+          boundedX[j] = clamp(cx[j] + dx, left + halfW[j], right - halfW[j]);
+          boundedY[j] = clamp(cy[j] + dy, top + halfH[j], bottom - halfH[j]);
+        });
+      }
+      cats.forEach(({ button }, j) => {
+        button.style.left = boundedX[j] + 'px';
+        button.style.top = boundedY[j] + 'px';
+        button.style.setProperty('--placed-size', widths[j] + 'px');
+      });
+    });
   }
   async function decodeSheet(url, priority) {
     const image = new Image();
@@ -286,12 +353,12 @@
     height = Math.max(viewport.clientHeight, viewport.clientWidth / visibleRatio);
     width = height * ratio;
     panelWidth = width / 4;
-    cameraY = (viewport.clientHeight - height) / 2;
-    const visibleBottom = (viewport.clientHeight - cameraY - 44) / height;
+    layoutCats();
+    const visibleBottom = i => (viewport.clientHeight - sceneOrigins[i].y - 44) / height;
     for (let i = 0; i < resting.length; i++) {
       const spriteSize = panelWidth * SPRITE_WIDTH;
       const centerY = resting[i].groundY - (FOOT_ANCHOR - .5) * spriteSize / height;
-      resting[i].y = Math.min(centerY, visibleBottom - spriteSize / 2 / height);
+      resting[i].y = Math.min(centerY, visibleBottom(i) - spriteSize / 2 / height);
       pairs[i].style.top = `${resting[i].y * 100}%`;
       pairs[i].style.left = `${resting[i].x * 100}%`;
       for (let animalIndex = 0; animalIndex < 2; animalIndex++) {
@@ -306,7 +373,7 @@
       }
     }
     const flowers = actions[1].find(({ target }) => target === 'flowers');
-    scenes[1].querySelector('[data-target="flowers"]').style.top = `${Math.min(flowers.y, visibleBottom - flowers.h / 2) * 100}%`;
+    scenes[1].querySelector('[data-target="flowers"]').style.top = `${Math.min(flowers.y, visibleBottom(1) - flowers.h / 2) * 100}%`;
     world.style.width = `${width}px`;
     world.style.height = `${height}px`;
     world.style.transform = cameraTransform(current);
@@ -319,13 +386,6 @@
       pairs[current].hidden = false;
       world.style.transform = cameraTransform(current);
     }
-    // Match the three buttons to each visible slice of the cover-cropped panorama.
-    const worldLeft = cameraX(current);
-    Array.from(catNav.children).forEach((group, i) => {
-      const left = worldLeft + i * panelWidth;
-      const visibleWidth = Math.min(viewport.clientWidth, left + panelWidth) - Math.max(0, left);
-      group.style.flexGrow = isDesktop() ? String(Math.max(0, visibleWidth)) : '1';
-    });
     const density = Math.min(devicePixelRatio || 1, 1.5);
     canvas.width = Math.round(width * density);
     canvas.height = Math.round(height * density);
@@ -474,7 +534,7 @@
       const focus = { x: width * 1380 / 1706, y: height * 267 / 922 };
       const through = Math.max(viewport.clientWidth / (width * 48 / 1706), viewport.clientHeight / (height * 58 / 922)) * 1.18;
       const cameras = [
-        { offset: 0, scale: 1, x: cameraX(from), y: cameraY, easing: 'ease-in-out' },
+        { offset: 0, scale: 1, x: sceneOrigins[from].x, y: sceneOrigins[from].y, easing: 'ease-in-out' },
         ...Array.from({ length: 11 }, (_, index) => {
           const progress = index / 10;
           const scale = 2.15 * (through / 2.15) ** progress;

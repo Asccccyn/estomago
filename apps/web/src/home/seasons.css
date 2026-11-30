@@ -19,7 +19,6 @@ button { font: inherit; -webkit-tap-highlight-color: transparent; }
 #home-heartbeat:hover, #home-heartbeat:focus-visible { background: #f9e9cf; }
 
 #cat-nav {
-  --cat-size: clamp(64px, 6.6vw, 90px);
   position: absolute;
   inset: 0;
   /* The portal and veil reveal the cats with the painting beneath them. */
@@ -27,12 +26,10 @@ button { font: inherit; -webkit-tap-highlight-color: transparent; }
   opacity: 1;
   visibility: visible;
   transition: opacity var(--cat-arrival-duration, 260ms) cubic-bezier(.35, 0, .25, 1), visibility 0s;
-  display: flex;
-  align-items: stretch;
   pointer-events: none;
   padding: max(5px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
 }
-.cat-nav-season { position: relative; container-type: inline-size; flex: 1 1 0; min-width: 132px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
+.cat-nav-season { position: static; }
 #cat-nav[data-away] {
   opacity: 0;
   visibility: hidden;
@@ -43,13 +40,11 @@ button { font: inherit; -webkit-tap-highlight-color: transparent; }
 }
 .cat-nav-season[hidden] { display: none; }
 .cat-nav-button {
-  --placed-size: calc(min(var(--cat-size), 33.33333cqw) * var(--cat-scale));
+  translate: -50% -50%;
   position: absolute;
   display: grid;
   place-items: center;
-  align-self: start;
-  justify-self: start;
-  width: clamp(44px, var(--placed-size), 100%);
+  width: max(44px, var(--placed-size));
   min-height: 44px;
   padding: 0;
   border: 0;
@@ -63,9 +58,6 @@ button { font: inherit; -webkit-tap-highlight-color: transparent; }
 .cat-nav-button img { display: block; width: 100%; height: auto; }
 .cat-nav-button:focus-visible { outline: 2px solid #55493d; outline-offset: -2px; }
 .cat-nav-button:active img { transform: translateY(1px); }
-@media (max-width: 899px), (max-height: 519px), (max-aspect-ratio: 6/5) {
-  #cat-nav { --cat-size: clamp(72px, 13dvh, 94px); }
-}
 
 
 #season-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
