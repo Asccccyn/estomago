@@ -156,3 +156,21 @@ test('HTTP：字节删不掉时放弃仍返回成功并登记待清理；过期�
   assert.deepEqual(queue(), []);
   assert.equal(fs.existsSync(file), false, '重启后的第一跳删掉了字节');
 });
+
+test('HTTP：到期回收同样取消正在转写的草稿，并移除结果的写入资格', async () => {
+  const asset = await stagedVoice('voice-expiry-1', Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0xfa]));
+  host.db.prepare('UPDATE media_assets SET created_at = ? WHERE id = ?')
+    .run(new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(), asset);
+  const started = nextStarted();
+  const transcription = call('POST', `/api/v1/assets/${asset}/transcribe`,
+    JSON.stringify({ conversation_id: 'primary' }), json('asr-expiry-1'));
+  await started;
+  assert.equal(asrSignal?.aborted, false);
+
+  await (host as any).mediaMSyncTick();
+
+  assert.equal(asrSignal?.aborted, true);
+  assert.equal((await transcription).status, 502);
+  assert.equal((await call('GET', `/api/v1/assets/${asset}`)).status, 404);
+  assert.equal(host.db.prepare('SELECT 1 FROM voice_transcripts WHERE asset_id = ?').get(asset), undefined);
+});

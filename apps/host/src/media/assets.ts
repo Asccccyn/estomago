@@ -99,6 +99,7 @@ export class MediaService {
   private mStore: MariposaMediaStore | null;
   private readonly stagedSyncs = new Map<string, Promise<boolean>>();
   private lastDiscardSuccessAt: string | null = null;
+  private onStagedDiscard?: (assetId: string) => void;
   constructor(db: Db, mediaDir: string, config: Config, mStore: MariposaMediaStore | null = null) {
     this.db = db;
     this.mediaDir = mediaDir;
@@ -333,13 +334,17 @@ export class MediaService {
     }
   }
 
+  setStagedDiscardHandler(handler: (assetId: string) => void): void {
+    this.onStagedDiscard = handler;
+  }
+
   /** 放弃从未落正的暂存上传：删行与转写（静态 SVG 连同它的 PNG 视图）。已被引用则拒绝；
    *  同一字节仍被其它资产需要时只删行、留文件。本地字节交 media_discard_queue 随后删除——
    *  删不掉只登记重试，不回滚已经成立的放弃。返回删掉的暂存上传数。 */
   discardStagedAssets(assetIds: readonly string[]): number {
     const nowIso = new Date().toISOString();
     const discarded = tx(this.db, () => {
-      let discarded = 0;
+      const discarded: string[] = [];
       for (const assetId of assetIds) {
         const view = this.staticSvgView(assetId);
         for (const id of view ? [assetId, view.id] : [assetId]) {
@@ -355,13 +360,14 @@ export class MediaService {
           this.db.prepare('DELETE FROM voice_transcripts WHERE asset_id = ?').run(id);
           this.db.prepare("DELETE FROM media_assets WHERE id = ? AND m_sync_state = 'staged'").run(id);
           this.db.prepare('INSERT OR IGNORE INTO media_discard_queue(content_sha256, storage_key, created_at) VALUES (?, ?, ?)').run(row.content_sha256, row.storage_key, nowIso);
-          if (id === assetId) discarded++;
+          if (id === assetId) discarded.push(id);
         }
       }
       return discarded;
     });
+    for (const assetId of discarded) this.onStagedDiscard?.(assetId);
     this.drainDiscardQueue();
-    return discarded;
+    return discarded.length;
   }
 
   /** media_discard_queue 一跳（有界、最旧优先）：逐项删已放弃上传的本地字节，互不阻塞。

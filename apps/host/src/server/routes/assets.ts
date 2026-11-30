@@ -192,7 +192,6 @@ if (assetDelete) {
     if (asset.m_sync_state === 'staged') {
      // A staged upload never reached the master store, so abandoning it removes row and bytes.
      d.media.discardStagedAssets([id]);
-     d.voice?.cancelTranscription(id); // its ASR request, if still waiting, no longer has a draft to answer
      return json(res, 200, { asset_id: id, state: 'discarded', note: '这份上传从未被发送或保存，暂存已删除' });
     }
     const refs = d.media.isAssetReferenced(id);

@@ -3,7 +3,7 @@ import type { SystemAlert } from './SystemAlerts'
 export type Step = { kind: 'think' | 'tool'; text: string; id?: string; sequence?: number; at?: string; label?: string; state?: 'running' | 'completed' | 'failed' }
 export type Media = { kind: 'voice' | 'image' | 'work'; src: string; text?: string; assetId?: string }
 export type ChatMessage = { id: string; role: 'user' | 'ai'; text: string; time: string; dateKey?: string; dateLabel?: string; tokens?: number; publicationBreaks?: { before_message_id: string; end_char: number }[]; thinkSecs?: number; thinking?: boolean; steps?: Step[]; pending?: boolean; streaming?: boolean; system?: boolean; heartbeat?: boolean; silent?: boolean; kind?: 'voice' | 'image' | 'work'; src?: string; media?: Media[]; turnId?: string; replyState?: string; canRetry?: boolean; retryReason?: string; canEdit?: boolean; editPending?: boolean; editUnconfirmed?: boolean; lateMedia?: boolean }
-export type Attachment = { id: string; file: Blob; name: string; kind: 'image' | 'voice'; assetId?: string; status: 'uploading' | 'transcribing' | 'ready' | 'failed' | 'uncertain'; error?: string; operationId: string; transcriptionId?: string; busy?: boolean; removal?: 'pending' | 'unconfirmed' }
+export type Attachment = { id: string; file: Blob; name: string; kind: 'image' | 'voice'; assetId?: string; status: 'uploading' | 'transcribing' | 'ready' | 'failed' | 'uncertain'; error?: string; operationId: string; transcriptionId?: string; busy?: boolean; uploadRejected?: boolean; removal?: 'pending' | 'unconfirmed' }
 export type WorkItem = { id: string; t: string; d: string; at: string; icon?: string; href?: string }
 export type ActivityItem = { id: string; at: string; t: string; d: string }
 type Json = Record<string, any>
@@ -670,6 +670,7 @@ export class EstomagoClient {
     if(this.isAttachmentLocked(id))return
     const a=this.snapshot.attachments.find(a=>a.id===id)
     if(!a||a.removal==='pending')return
+    if(a.uploadRejected){this.forgetAttachment(a);return}
     // The staged upload belongs to the server: the chip only goes away once it acknowledged the discard.
     a.removal='pending';this.patch({attachments:[...this.snapshot.attachments]});this.scheduleEstimate()
     // Without an upload receipt there is no asset to discard yet: upload() discards once the receipt
@@ -689,12 +690,15 @@ export class EstomagoClient {
         return
       }
     }
+    this.forgetAttachment(a)
+  }
+  private forgetAttachment(a:Attachment) {
     this.patch({attachments:this.snapshot.attachments.filter(x=>x.id!==a.id)});this.scheduleEstimate()
   }
   retryAttachment = async (id:string) => {const a=this.snapshot.attachments.find(a=>a.id===id);if(a&&!this.isAttachmentLocked(id))await this.upload(a)}
   private async upload(a:Attachment) {
     if(a.busy)return
-    a.busy=true;a.status='uploading';this.patch({attachments:[...this.snapshot.attachments]})
+    a.busy=true;a.uploadRejected=false;a.status='uploading';this.patch({attachments:[...this.snapshot.attachments]})
     try{
       // Staged: the file stays on estómago and reaches Mariposa only when the message is actually sent.
       if(!a.assetId){const asset=await this.request('/assets?purpose='+(a.kind==='voice'?'chat_voice':'chat_image')+'&staged=1',{method:'POST',headers:{'Content-Type':'application/octet-stream','Idempotency-Key':a.operationId},body:a.file});a.assetId=asset.asset_id}
@@ -708,10 +712,16 @@ export class EstomagoClient {
       a.status='ready'
     }catch(error){
       if(error instanceof LifecycleEnded)return
-      const e=error as Error&{code?:string};a.error=e.message
+      const e=error as Error&{code?:string;status?:number};a.error=e.message
       a.status=['voice_transcription_unconfirmed','siren_outcome_unknown'].includes(e.code??'')?'uncertain':'failed'
-      // A removal waiting on this upload can only continue through the chip's own ×.
-      if(a.removal==='pending'&&!a.assetId)a.removal='unconfirmed'
+      if(!a.assetId){
+        // These upload rejections occur before an asset is created. Transport failures can lose a receipt.
+        a.uploadRejected=[400,413,415,422].includes(e.status??0)
+        if(a.removal==='pending'){
+          if(a.uploadRejected)this.forgetAttachment(a)
+          else a.removal='unconfirmed'
+        }
+      }
       if(e.code&&a.status==='failed')a.transcriptionId=undefined
     }finally{a.busy=false;this.patch({attachments:[...this.snapshot.attachments]});this.scheduleEstimate()}
   }

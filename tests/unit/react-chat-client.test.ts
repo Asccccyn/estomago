@@ -213,6 +213,19 @@ test(`服务器答复附件已不在或已离开暂存（${status}）时视为�
   }finally{h.client.stop()}
 })
 }
+test('明确拒绝且没有创建资产的上传可以移除，无需再上传',async()=>{
+  const h=await setup(url=>url.startsWith('/api/v1/assets?')
+    ?Response.json({error:{code:'asset_type_unsupported',message:'无法识别图片'}},{status:422})
+    :undefined)
+  try{
+    await h.client.queue(new Blob(['broken']),'broken.png')
+    assert.equal(h.client.snapshot.attachments[0]?.status,'failed')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id)
+    assert.equal(h.client.snapshot.attachments.length,0)
+    assert.equal(h.calls.filter(c=>c.url.startsWith('/api/v1/assets?')).length,1)
+    assert.equal(h.calls.some(c=>c.init?.method==='DELETE'),false)
+  }finally{h.client.stop()}
+})
 test('上传还在进行时点移除：回执到达后立刻放弃这份上传，不开始转写',async()=>{
   let finishUpload!:(r:Response)=>void
   const h=await setup((url,init)=>{
