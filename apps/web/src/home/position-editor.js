@@ -5,8 +5,23 @@
   const nav = document.getElementById('cat-nav');
   const groups = [...nav.children];
   const cats = [...nav.querySelectorAll('.cat-nav-button')];
-  const key = 'estomago-cat-layout-v1';
-  const positions = {};
+  const key = 'estomago-cat-layout-v2';
+  const placement = (x, y) => ({ x, y, scale: 0.85 });
+  const defaults = {
+    chat: placement(0.8512771047404137, 0.08173232444294061),
+    calendar: placement(0.8053944090484358, 0.17815543004145581),
+    operation: placement(0.533776692970956, 0.10902101909275806),
+    universe: placement(0.44528541436605973, 0.5234529997526286),
+    constellation: placement(0.9522777457757297, 0.6236833402066246),
+    antinomy: placement(0.04337672281776417, 0.6412325281711801),
+    wishing: placement(0.9238052573676491, 0.42651711513380713),
+    daily: placement(0.31588441966564573, 0.5058573876219549),
+    oido: placement(0.20810321901079407, 0.35973133479258335),
+    cinema: placement(0.19422208335660338, 0.5565650651655212),
+    else: placement(0.9909107404925983, 0.9855708560284112),
+    engine: placement(0.1089211651352731, 0.47064011342551026),
+  };
+  const positions = { ...defaults };
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   function paint(cat) {
     const saved = positions[cat.dataset.target];
@@ -27,10 +42,10 @@
       if (p && [p.x, p.y, p.scale].every(Number.isFinite) &&
           p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1 && p.scale >= .5 && p.scale <= 2) {
         positions[cat.dataset.target] = p;
-        paint(cat);
       }
     }
-  } catch { /* Use the default row if this browser has no readable layout. */ }
+  } catch { /* Keep the approved positions if this browser has no readable draft. */ }
+  cats.forEach(paint);
   const api = window.estomagoPositionEditor;
   if (!api?.cats) return;
   document.documentElement.dataset.positionEditor = 'cats';
@@ -123,7 +138,7 @@
     panel.querySelector('#cat-percent').value = slider.value + '%';
   };
   panel.querySelector('#cat-reset').onclick = () => {
-    delete positions[pick.value];
+    positions[pick.value] = defaults[pick.value];
     paint(selected);
     select(selected);
     status.textContent = '这只猫已回到默认位置和大小，点保存生效。';
