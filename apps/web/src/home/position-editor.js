@@ -5,13 +5,13 @@
   const nav = document.getElementById('cat-nav');
   const groups = [...nav.children];
   const cats = [...nav.querySelectorAll('.cat-nav-button')];
-  const key = 'estomago-cat-layout-v2';
-  const placement = (x, y) => ({ x, y, scale: 0.85 });
+  const key = 'estomago-cat-layout-v3';
+  const placement = (x, y, scale = 0.85) => ({ x, y, scale });
   const defaults = {
     chat: placement(0.8512771047404137, 0.08173232444294061),
     calendar: placement(0.8053944090484358, 0.17815543004145581),
     operation: placement(0.533776692970956, 0.10902101909275806),
-    universe: placement(0.44528541436605973, 0.5234529997526286),
+    universe: placement(0.6154581020290965, 0.5421978811276711, 0.87),
     constellation: placement(0.9522777457757297, 0.6236833402066246),
     antinomy: placement(0.04337672281776417, 0.6412325281711801),
     wishing: placement(0.9238052573676491, 0.42651711513380713),

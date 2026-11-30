@@ -257,8 +257,9 @@
       scenes[i].hidden = hidden && !adjusting && i !== destination;
       catNav.children[i].hidden = hidden;
     }
-    catNav.hidden = busy || preparingIcons !== null;
-    catNav.inert = catNav.hidden || (adjusting && !editCats);
+    const travelling = busy && current !== destination;
+    catNav.toggleAttribute('data-away', travelling || preparingIcons !== null);
+    catNav.inert = busy || preparingIcons !== null || (adjusting && !editCats);
     viewport.dataset.season = seasonNames[current];
     viewport.dataset.busy = String(busy);
   }
@@ -598,16 +599,20 @@
     activeAnimations = [];
     travelLayer.replaceChildren();
     delete travelLayer.dataset.journey;
+    // The camera is parked. Start one group fade on the same beat as the landing.
+    const settleDuration = from === 3 ? 350 : from === 2 ? 650 : 260;
+    catNav.style.setProperty('--cat-arrival-duration', settleDuration + 'ms');
+    updateAccessibleScenes();
     if (windowTransition) {
-      await animate(windowTransition, [{ opacity: 1 }, { opacity: 0 }], { duration: 350, easing: 'ease-out' });
+      await animate(windowTransition, [{ opacity: 1 }, { opacity: 0 }], { duration: settleDuration, easing: 'ease-out' });
       windowTransition?.remove();
       windowTransition = null;
     } else if (revealVeil) {
-      await animate(veil, [{ opacity: 1 }, { opacity: 0 }], { duration: 650, easing: 'ease-out' });
+      await animate(veil, [{ opacity: 1 }, { opacity: 0 }], { duration: settleDuration, easing: 'ease-out' });
     } else if (from === 2) {
-      await animate(pairs[to], [{ opacity: 0 }, { opacity: 1 }], { duration: 650, easing: 'ease-out' });
+      await animate(pairs[to], [{ opacity: 0 }, { opacity: 1 }], { duration: settleDuration, easing: 'ease-out' });
     } else if (from !== 3) {
-      await animate(pairs[to], [{ transform: 'translate(-50%, -50%) scale(1, .985)' }, { transform: 'translate(-50%, -50%) scale(1, 1)' }], { duration: 260, easing: 'ease-out' });
+      await animate(pairs[to], [{ transform: 'translate(-50%, -50%) scale(1, .985)' }, { transform: 'translate(-50%, -50%) scale(1, 1)' }], { duration: settleDuration, easing: 'ease-out' });
     }
     activeAnimations.forEach(animation => animation.cancel());
     activeAnimations = [];

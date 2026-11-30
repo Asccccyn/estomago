@@ -23,14 +23,26 @@ html[data-position-editor="true"] #home-heartbeat { display: none; }
   --cat-size: clamp(64px, 6.6vw, 90px);
   position: absolute;
   inset: 0;
-  z-index: 7;
+  /* The portal and veil reveal the cats with the painting beneath them. */
+  z-index: 4;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--cat-arrival-duration, 260ms) cubic-bezier(.35, 0, .25, 1), visibility 0s;
   display: flex;
   align-items: stretch;
   pointer-events: none;
   padding: max(5px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
 }
 .cat-nav-season { position: relative; container-type: inline-size; flex: 1 1 0; min-width: 132px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
-#cat-nav[hidden], .cat-nav-season[hidden], html[data-position-editor="true"] #cat-nav { display: none; }
+#cat-nav[data-away] {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 200ms ease-in-out, visibility 0s linear 200ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  #cat-nav, #cat-nav[data-away] { transition: none; }
+}
+.cat-nav-season[hidden], html[data-position-editor="true"] #cat-nav { display: none; }
 .cat-nav-button {
   display: grid;
   place-items: center;
