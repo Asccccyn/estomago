@@ -38,6 +38,8 @@ export type MessageDto = {
   created_at: string;
   revision: MessageRevisionDto; // 当前有效修订
   publication_breaks?: Array<{ before_message_id: string; end_char: number }>;
+  /** 已核对同回合语音的历史显示文本；revision.content 保留存档原文。 */
+  display_content?: string;
   heartbeat_card?: { run_id: string; origin?: 'chat' };
   heartbeat?: 'invite' | 'progress' | 'assistant';
   reply_status?: MessageReplyStatusDto;

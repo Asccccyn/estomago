@@ -7,6 +7,7 @@
 // 视觉能力门：所选型号未核实支持图片 → MODEL_VISION_UNAVAILABLE（消息保存、回复明确阻断，
 // 不静默丢图、不切模型）。语音：无转写不空输入唤起模型（MEDIA_TRANSCRIPTION_FAILED）。
 import type { ToolExecResult } from '../capabilities/contracts.ts';
+import { VOICE_WITHOUT_TRANSCRIPT } from './voice-publication.ts';
 import type { MediaService } from './assets.ts';
 import { modelImageView } from './model-view.ts';
 
@@ -73,7 +74,7 @@ function describeDegradedAsr(derivedSource: string | null): string {
 
 // R3″b（2026-10-24）：续读可用性默认 false——能力未经窗口核实时不宣传（诚实默认）；
 // 生产装配（supervisor）一律显式传入 windowHasTool 实值，默认只影响无窗口上下文的直接调用。
-export function projectRevisionBlocks(content: string, attachments: RevisionAttachment[], opts: { isCurrentInput?: boolean; hearing?: { available: boolean }; voiceDurations?: Map<string, number | null>; voiceObservations?: ReadonlyMap<string, string>; transcriptContinuationAvailable?: boolean; voiceRefUnique?: boolean; compactCallVoice?: boolean } = {}): { blocks: ProjectedBlock[]; hasImage: boolean; hasVoiceWithoutTranscript: boolean } {
+export function projectRevisionBlocks(content: string, attachments: RevisionAttachment[], opts: { authoredVoice?: boolean; isCurrentInput?: boolean; hearing?: { available: boolean }; voiceDurations?: Map<string, number | null>; voiceObservations?: ReadonlyMap<string, string>; transcriptContinuationAvailable?: boolean; voiceRefUnique?: boolean; compactCallVoice?: boolean } = {}): { blocks: ProjectedBlock[]; hasImage: boolean; hasVoiceWithoutTranscript: boolean } {
   const withDefaults = { transcriptContinuationAvailable: false, ...opts };
   const isCurrentInput = opts.isCurrentInput === true;
   const hearing = opts.hearing?.available === true;
@@ -84,6 +85,7 @@ export function projectRevisionBlocks(content: string, attachments: RevisionAtta
   let hasVoiceWithoutTranscript = false;
   for (const a of attachments) {
     if (a.presentation === 'voice') {
+      if (opts.authoredVoice && content.trim()) continue;
       const durMs = opts.voiceDurations?.get(a.asset_id);
       const durText = typeof durMs === 'number' ? `${Math.round(durMs)}ms` : '时长未知';
       // §3.3/§8.1：转写是派生文字——带来源标记进入模型；原音频不再另计模型音频 token。
@@ -129,7 +131,7 @@ export function projectRevisionBlocks(content: string, attachments: RevisionAtta
         hasVoiceWithoutTranscript = true; // 当前输入无转写且无听觉能力→不空输入唤起模型（门阻断）
       } else {
         // 历史语音无转写：如实占位（模型知道存在语音消息），不静默消失也不空输入阻断
-        blocks.push({ type: 'text', text: '[语音消息：本条无转写，原音频已保留]' });
+        blocks.push({ type: 'text', text: VOICE_WITHOUT_TRANSCRIPT });
       }
       const observation = opts.voiceObservations?.get(a.asset_id);
       if (observation) blocks.push({ type: 'text', text: observation });

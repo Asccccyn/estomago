@@ -98,6 +98,7 @@ export class VoiceService {
       const code = known ? error.code : 'SIREN_OUTCOME_UNKNOWN';
       this.db.prepare('UPDATE voice_transcripts SET state=?,error_code=?,updated_at=? WHERE asset_id=?')
         .run(!known || error.uncertain ? 'unknown' : 'failed', code, new Date().toISOString(), assetId);
+      if (code === 'SIREN_ASR_UNAVAILABLE') throw new MediaError(code, 503, '语音识别已暂停，原音频已保留。');
       throw new MediaError(code, 502, '语音转写未完成，原音频已保留');
     }
   }

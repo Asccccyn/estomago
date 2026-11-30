@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "7f63b04d361b3fc76c829fa17631600d6f0bb4db",
+  "baselineCommit": "ed98915b385b5b7984e2f13d8a9d5dcf1d1cb2e1",
   "order": [
     "memory_hold",
     "memory_recall",
@@ -67,7 +67,7 @@
   ],
   "definitionIds": {
     "memory_hold": "td_52b972d898b03c460e77c348",
-    "memory_recall": "td_ea6f9c6f554625fd46dcd5fc",
+    "memory_recall": "td_f04b9ec291761a699096791f",
     "memory_recall_next": "td_c159234fa8bf8cd32fcd9ad7",
     "memory_read_full": "td_5aa135ad50bcff5c497c94bf",
     "memory_update": "td_e92ca6604bc9de2bf308352a",
@@ -92,7 +92,7 @@
     "chat_send_attachment": "td_432364a99c960b7059b72954",
     "call_control": "td_610eb42436fd9ae3782336c6",
     "oido_analyze": "td_4f78b807e9e3265e964724b1",
-    "chat_send_voice": "td_b03dcf320d8b03d809d5d4d3",
+    "chat_send_voice": "td_adeb06e142a05435853a84ad",
     "media_search": "td_e1a4402b8aee85a0aff719a0",
     "oido_get": "td_23e1d4816888a554a3745bf5",
     "transcript_read": "td_f732c725968a0a8aa604f9a8",
@@ -123,9 +123,9 @@
     "archives_search": "td_249b4a683b8cc293ef4a3163",
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
     "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78",
-    "voice_design": "td_adee46153a6f60d6bd997de3"
+    "voice_design": "td_db3f3d958947fb4fe33c9e6f"
   },
-  "toolsSha256": "b5230189393a5c1c9ceee09115e791e5607f5dc030920a34c451d84dd895c6dd",
+  "toolsSha256": "1767c48ae30fd70d4eaec580549d540e084fae06ef382806e8be27fda7792a53",
   "tools": [
     {
       "type": "function",
@@ -306,7 +306,7 @@
                 "type": "string",
                 "minLength": 1
               },
-              "description": "补充词法关键词；省略按既有查询计划检索，不等于只走语义。无词项、无明确条件时仍会以原始请求作词面匹配。仅首轮 start 消费；refine/原文第二轮不使用此字段。"
+              "description": "首轮若提到具体人名、作品、地点或物件，将原问中这些短词分别传入；省略时词面匹配尝试整句。关键词不限制并行语义检索。refine 和原文第二轮不消费此字段。"
             },
             "refine_session_id": {
               "type": "string",
@@ -1683,7 +1683,7 @@
             "tts_script": {
               "type": "string",
               "maxLength": 8000,
-              "description": "可选：交给 TTS 的表达文本（可含情绪标记），缺省用 text"
+              "description": "可选：交给 TTS 的表达文本，缺省用 text；笑声可在发生处写 (chuckles) 或 (laughs)，正文仍保留原话"
             },
             "emotion": {
               "type": "string",
@@ -1705,6 +1705,12 @@
               "minimum": 0.5,
               "maximum": 2,
               "description": "可选：语速（0.5-2，缺省 1）"
+            },
+            "direction": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "本条的语气与节奏，例如句间稍停、最后轻轻笑出来。"
             }
           },
           "required": [
@@ -2889,14 +2895,15 @@
                 "list",
                 "design",
                 "preview",
-                "rebuild"
+                "rebuild",
+                "set_default"
               ],
-              "description": "list=查看现有音色档案与当前 TTS 能力；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存"
+              "description": "list=查看档案与当前默认声音；set_default=宿主用户已选定后，将指定的已保存声线设为新电话和普通语音条的默认声音。设计及试听单独进行；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存"
             },
             "profile_id": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,64}$",
-              "description": "音色档案 ID（design/preview/rebuild 必填，如 zjm_v1）"
+              "description": "音色档案 ID（design/preview/rebuild/set_default 必填，使用 list 返回的真实 ID）"
             },
             "display_name": {
               "type": "string",
@@ -2959,7 +2966,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200,
-              "description": "preview 可选：本次试音的临时语气方向（如“轻声耳语，放慢一点”或“含笑轻松”）"
+              "description": "preview 可选：本次试音的临时语气（如句间停一拍、最后一句轻笑）。需要听见笑声时在台词对应处用 (chuckles) 或 (laughs)"
             },
             "emotion": {
               "type": "string",

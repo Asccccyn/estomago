@@ -8,7 +8,7 @@ import type { SirenAdapter } from '../../integrations/siren/adapter.ts';
 import type { CapabilityOutcome, ToolExecContext } from '../../capabilities/contracts.ts';
 import { sha256Hex } from '../../util/id.ts';
 
-export type VoiceDesignAction = 'list' | 'design' | 'preview' | 'rebuild';
+export type VoiceDesignAction = 'list' | 'design' | 'preview' | 'rebuild' | 'set_default';
 
 export type VoiceDesignInput = {
   action: VoiceDesignAction;
@@ -69,6 +69,14 @@ export class VoiceDesignToolService {
       switch (input.action) {
         case 'list':
           return await this.list(ctx);
+        case 'set_default': {
+          if (ctx.purpose !== 'chat' || !ctx.sourceMessageId) return { ok: false, error: { error_code: 'TOOL_PURPOSE_INVALID', detail: '在她发起的聊天回合里按她的选择设置默认声音' } };
+          const id = (input.profile_id ?? '').trim();
+          if (!PROFILE_ID_RE.test(id)) return { ok: false, error: { error_code: 'TOOL_ARG_INVALID', detail: 'set_default 需要有效的 profile_id' } };
+          const selected = await this.deps.sirenCall.setDefaultVoiceProfile(id, { signal: ctx.signal });
+          if (!selected) return { ok: false, error: { error_code: 'SIREN_NOT_CONFIGURED' } };
+          return { ok: true, value: { state: 'default_selected', ...selected } };
+        }
         case 'design':
           return await this.design(input, ctx);
         case 'preview':
@@ -81,6 +89,9 @@ export class VoiceDesignToolService {
     } catch (err) {
       if (ctx.signal?.aborted) return { ok: false, error: { error_code: 'CANCELLED', detail: '本轮已停止' } };
       const code = String((err as Error).message ?? err);
+      if (code === 'SIREN_VOICE_PROFILE_NOT_READY' || code === 'SIREN_VOICE_PROFILE_NOT_FOUND') {
+        return { ok:false, error:{ error_code:code, detail:'请用 list 核对已保存且有参考音频的 Breeze 档案。' } };
+      }
       if (code === 'SIREN_VOICE_BUSY') {
         return { ok: false, error: { error_code: 'SIREN_VOICE_BUSY', detail: '本地语音推理槽正忙（如正在通话或已有设计任务），稍后再试' } };
       }
@@ -98,6 +109,7 @@ export class VoiceDesignToolService {
       ok: true,
       value: {
         active_tts: res.activeTts,
+        default_profile_id: res.defaultProfileId,
         capabilities: res.capabilities,
         profiles: res.profiles,
       },

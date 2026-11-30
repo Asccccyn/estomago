@@ -5,6 +5,7 @@
 // awaiting(items=NULL，未提交≠空选) 与 confirmed+explicit_empty(items='[]')
 // 严格区分（H01）；同一源窗至多一条活跃方案（部分唯一索引兜底）。
 import type { Db } from '../db/connection.ts';
+import { isSynthesizedVoice } from '../media/voice-publication.ts';
 import { tx } from '../db/connection.ts';
 import { genId, sha256Hex } from '../util/id.ts';
 import { validateAbsoluteIso } from '../util/time.ts';
@@ -213,7 +214,7 @@ export class ManualSelectionService {
     let chars = est.systemChars + est.tailInputChars;
     let imageBlocks = 0;
     for (const m of loaded) {
-      const proj = projectRevisionBlocks(m.content, m.attachments.map((a) => ({ ...a, presentation: a.presentation as 'image' | 'sticker' | 'voice' })), {});
+      const proj = projectRevisionBlocks(m.content, m.attachments.map((a) => ({ ...a, presentation: a.presentation as 'image' | 'sticker' | 'voice' })), { authoredVoice: m.authoredVoice });
       for (const b of proj.blocks) {
         if (b.type === 'text') chars += b.text.length;
         else imageBlocks += 1;
@@ -343,13 +344,13 @@ export class ManualSelectionService {
   }
 
   /** 按选中修订读取原文；缺失、hash 或来源不符立即拒绝，不交付部分选集。 */
-  loadContents(items: SelectionItem[]): { loaded: Array<{ message_id: string; revision: number; sequence: number; role: 'user' | 'assistant'; content: string; occurred_at: string | null; reference_at?: string; attachments: Array<{ asset_id: string; presentation: string; caption: string | null; derived_text: string | null; derived_source: string | null }> }> } {
-    const loaded: Array<{ message_id: string; revision: number; sequence: number; role: 'user' | 'assistant'; content: string; occurred_at: string | null; reference_at?: string; attachments: Array<{ asset_id: string; presentation: string; caption: string | null; derived_text: string | null; derived_source: string | null }> }> = [];
+  loadContents(items: SelectionItem[]): { loaded: Array<{ authoredVoice?: boolean; message_id: string; revision: number; sequence: number; role: 'user' | 'assistant'; content: string; occurred_at: string | null; reference_at?: string; attachments: Array<{ asset_id: string; presentation: string; caption: string | null; derived_text: string | null; derived_source: string | null }> }> } {
+    const loaded: Array<{ authoredVoice?: boolean; message_id: string; revision: number; sequence: number; role: 'user' | 'assistant'; content: string; occurred_at: string | null; reference_at?: string; attachments: Array<{ asset_id: string; presentation: string; caption: string | null; derived_text: string | null; derived_source: string | null }> }> = [];
     for (const it of items) {
-      const row = this.db.prepare(`SELECT r.content, r.content_hash, m.speaker, m.sequence, m.published_at,
+      const row = this.db.prepare(`SELECT r.content, r.content_hash, m.speaker, m.client_message_id, m.sequence, m.published_at,
         r.occurred_at, r.occurred_at_repair, r.supersedes_revision
         FROM message_revisions r JOIN messages m ON m.id=r.message_id WHERE r.message_id=? AND r.revision=?`)
-        .get(it.message_id, it.revision) as { content: string; content_hash: string; speaker: string; sequence: number; published_at: string | null; occurred_at: string; occurred_at_repair: string | null; supersedes_revision: number | null } | undefined;
+        .get(it.message_id, it.revision) as { content: string; content_hash: string; speaker: string; client_message_id: string | null; sequence: number; published_at: string | null; occurred_at: string; occurred_at_repair: string | null; supersedes_revision: number | null } | undefined;
       if (!row) throw new Error('CONTEXT_SELECTION_REVISION_MISSING');
       if (row.content_hash !== it.content_hash || sha256Hex(row.content) !== it.content_hash || row.sequence !== it.sequence || row.speaker !== it.speaker || (row.speaker === 'assistant' && !row.published_at)) {
         throw new Error('CONTEXT_SELECTION_SOURCE_MISMATCH');
@@ -370,7 +371,7 @@ export class ManualSelectionService {
       const occurredAt = rawTime && validateAbsoluteIso(rawTime).ok ? rawTime : null;
       // EXEC_V1 §03.6.1：附件按该修订的绑定装载（不以当前附件冒充旧版本）；容量估算含媒体成本
       const attachments = this.db.prepare('SELECT asset_id, presentation, caption, derived_text, derived_source FROM message_attachments WHERE message_id = ? AND revision = ? ORDER BY position').all(it.message_id, it.revision) as Array<{ asset_id: string; presentation: string; caption: string | null; derived_text: string | null; derived_source: string | null }>;
-      loaded.push({ message_id: it.message_id, revision: it.revision, sequence: it.sequence, role: it.speaker === 'owner' ? 'user' : 'assistant', content: row.content, occurred_at: occurredAt, attachments });
+      loaded.push({ ...(isSynthesizedVoice(row.speaker, row.client_message_id) ? { authoredVoice: true } : {}), message_id: it.message_id, revision: it.revision, sequence: it.sequence, role: it.speaker === 'owner' ? 'user' : 'assistant', content: row.content, occurred_at: occurredAt, attachments });
     }
     loaded.sort((a, b) => a.sequence - b.sequence);
     return { loaded };

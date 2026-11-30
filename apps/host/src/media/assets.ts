@@ -4,6 +4,7 @@
 // URL 导入的连接目标受控（https-only、拒内网/环回/链路本地/云元数据、逐跳重查、字节/时长上限、
 // 魔数校验）——不让"导一张图"变成任意内网请求（§7）。
 import fs from 'node:fs';
+import { isSynthesizedVoice } from './voice-publication.ts';
 import path from 'node:path';
 import net from 'node:net';
 import dns from 'node:dns';
@@ -673,10 +674,12 @@ export class MediaService {
   }
 
   /** §03.6：按真实修订投影（content+attachments）——supervisor 全部装配入口共用。 */
-  projectForRevision(messageId: string, revision: number): { content: string; attachments: Array<{ asset_id: string; presentation: string; caption: string | null; derived_text: string | null; derived_source: string | null }> } {
-    const rev = this.db.prepare('SELECT content FROM message_revisions WHERE message_id = ? AND revision = ?').get(messageId, revision) as { content: string } | undefined;
+  projectForRevision(messageId: string, revision: number): { content: string; authoredVoice: boolean; attachments: Array<{ asset_id: string; presentation: string; caption: string | null; derived_text: string | null; derived_source: string | null }> } {
+    const rev = this.db.prepare(`SELECT r.content, m.speaker, m.client_message_id FROM message_revisions r
+      JOIN messages m ON m.id=r.message_id WHERE r.message_id=? AND r.revision=?`)
+      .get(messageId, revision) as { content: string; speaker: string; client_message_id: string | null } | undefined;
     if (!rev) throw new MediaError('ASSET_NOT_FOUND', 404, `修订不存在 ${messageId}@${revision}`);
-    return { content: rev.content, attachments: this.listMessageAttachments(messageId, revision) };
+    return { content: rev.content, authoredVoice: isSynthesizedVoice(rev.speaker, rev.client_message_id), attachments: this.listMessageAttachments(messageId, revision) };
   }
 
   /** 落正前全量本地预检：确保全部被引用资产存在、available 且暂存字节可读，避免后面的项本地失败时前面的暂存项已先上传 M。 */

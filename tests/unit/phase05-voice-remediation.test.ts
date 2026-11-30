@@ -51,6 +51,9 @@ function startSirenStub(): { url: string; stop(): void; calls: string[] } {
   const inviteState = new Map<string, string>();
   const server = http.createServer((req, res) => {
     const send = (status: number, body: unknown): void => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.method === 'POST' && req.url === '/v1/voice-profiles/sample-2/default') {
+      send(200, {default_profile_id:'sample-2',version:1}); return;
+    }
     if (req.method === 'POST' && req.url === '/v1/invites') {
       inviteSeq += 1;
       const id = `inv_${inviteSeq}`;
@@ -131,6 +134,16 @@ function compose(root: string, transport: OrTransport, sirenUrl: string) {
 const ctx = (over: Partial<ToolExecContext> = {}): ToolExecContext => ({ roomId: 'primary', windowId: 'w', turnId: 't1', purpose: 'chat', activeReviewId: null, seenSequence: 1, seenMessages: [], requestId: 'phase05', ...over });
 
 const quietTransport: OrTransport = async () => ({ status: 200, headers: new Map(), body: frameStream(sse({ id: 'g', choices: [{ delta: { content: '好' } }] }) + sse({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 1 } }) + DONE) });
+
+test('网页更换声音经登录宿主的正式入口取得 Siren 默认档案回执', async () => {
+  const stub = await startSirenStub();
+  const c = compose(tempRoot('voice-default-route-'), quietTransport, stub.url);
+  try {
+    const response = await c.call('/api/v1/voice/profiles/sample-2/default','POST',{});
+    assert.equal(response.status,200);
+    assert.deepEqual(response.body,{default_profile_id:'sample-2',version:1});
+  } finally { await c.supervisor.stopAll(); c.close(); stub.stop(); }
+});
 
 test('F-02 接听交接：邀请 accept→宿主建呼→连接信息随响应交付 + voice_calls 立册', async () => {
   const stub = await startSirenStub();

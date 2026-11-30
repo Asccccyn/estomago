@@ -174,6 +174,7 @@ export class VoiceCallService {
         const created = await this.sirenCall.createCall(ctx.roomId, { hotwords: this.hotwords() });
         if (!created.ok) {
           if (created.code === 'SIREN_UNREACHABLE') return { ok: false, error: { error_code: 'SIREN_UNREACHABLE', detail: '通话服务不可达，稍后可再试 accept_call' } };
+          if (created.code === 'SIREN_ASR_UNAVAILABLE') return { ok:false, error:{ error_code:created.code, detail:'语音识别已暂停，暂时无法接通电话。' } };
           if (created.code === 'SIREN_CALL_FAILED') return { ok: false, error: { error_code: 'SIREN_CALL_FAILED', detail: `建呼失败（${created.httpStatus ?? ''}）` } };
           return { ok: false, error: { error_code: 'SIREN_CONTRACT_INVALID' } };
         }

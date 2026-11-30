@@ -145,6 +145,14 @@ export class EstomagoClient {
   private json(method: string, body: unknown, headers: Record<string,string> = {}): RequestInit {
     return {method,headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)}
   }
+  voiceProfiles = async (): Promise<{ defaultProfileId: string | null; choices: {id: string; name: string}[] }> => {
+    const data = await this.request('/voice/profiles')
+    const choices = (Array.isArray(data.profiles) ? data.profiles : [])
+      .filter(p => p?.provider === 'local' && p.has_recipe === true && typeof p.id === 'string')
+      .map(p => ({id:p.id, name:typeof p.display_name === 'string' ? p.display_name : p.id}))
+    return {defaultProfileId:typeof data.defaultProfileId === 'string' ? data.defaultProfileId : null, choices}
+  }
+  setDefaultVoice = (id: string): Promise<Json> => this.request('/voice/profiles/' + encodeURIComponent(id) + '/default', this.json('POST', {}))
   // —— SOL_RECALL_REFACTOR（2026-10-30）：自动浮现设置面（SurfacingSettings 用；凭据只显示状态）——
   surfacingSettings = (): Promise<Json> => this.request('/memory-surfacing/settings')
   surfacingPutSettings = (patch: Json): Promise<Json> =>
@@ -324,8 +332,10 @@ export class EstomagoClient {
         src:'/api/v1/assets/'+encodeURIComponent(a.asset_id)+(a.presentation==='work'?'/preview':'/content'),
         text:a.derived_text??'',assetId:String(a.asset_id),
       }))
-      messages.push({id:m.id,role:m.speaker==='owner'?'user':'ai',text:m.revision.content||media.find(a=>a.kind==='voice')?.text||'',
-        time:time(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateKey:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateLabel:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),tokens:m.speaker==='assistant'&&m.revision.content?Math.ceil([...m.revision.content].length/2.5):undefined,
+      const displayText = m.display_content ?? m.revision.content
+      if (m.display_content === '' && media.length === 0) continue
+      messages.push({id:m.id,role:m.speaker==='owner'?'user':'ai',text:displayText||media.find(a=>a.kind==='voice')?.text||'',
+        time:time(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateKey:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateLabel:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),tokens:m.speaker==='assistant'&&displayText?Math.ceil([...displayText].length/2.5):undefined,
         publicationBreaks:m.publication_breaks,...this.turnDetails(m.turn_id),...(heartbeat?{heartbeat}:{}),turnId:m.turn_id,system:m.speaker==='system',kind:media[0]?.kind,src:media[0]?.src,media,lateMedia:m.late_media===true,
         replyState:m.reply_status?.state,
         canEdit:m.speaker==='owner'&&m.mutation_status?.can_edit===true,

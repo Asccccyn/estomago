@@ -153,6 +153,7 @@ if (route === 'POST /api/v1/calls') {
   const created = await d.sirenCall.createCall(rawBody.conversation_id, { hotwords: callHotwords(d.config) });
   if (!created.ok) {
     if (created.code === 'SIREN_UNREACHABLE') return json(res, 502, { error: { code: 'siren_unreachable', message: 'Siren 通话服务不可达（文字聊天不受影响）' } });
+    if (created.code === 'SIREN_ASR_UNAVAILABLE') return json(res, 503, { error: { code:'siren_asr_unavailable', message:'语音识别已暂停，暂时无法接通电话。' } });
     if (created.code === 'SIREN_CALL_FAILED') return json(res, 502, { error: { code: 'siren_call_failed', message: `Siren 建呼失败（${created.httpStatus ?? ''}）` } });
     return json(res, 502, { error: { code: 'siren_contract_invalid', message: 'Siren 建呼回执合同不符' } });
   }
@@ -301,7 +302,7 @@ if (route === 'POST /api/v1/voice/profiles/design') {
     return json(res, code === 'SIREN_VOICE_BUSY' ? 409 : 502, { error: { code: code.toLowerCase(), message: code.slice(0, 120) } });
   }
 }
-const voiceProfileAction = /^POST \/api\/v1\/voice\/profiles\/([^/]+)\/(rebuild|preview)$/.exec(route);
+const voiceProfileAction = /^POST \/api\/v1\/voice\/profiles\/([^/]+)\/(rebuild|preview|default)$/.exec(route);
 if (voiceProfileAction) {
   if (!d.sirenCall || d.sirenCall.status !== 'available') {
     return json(res, 503, { error: { code: 'siren_not_configured', message: '语音服务未配置' } });
@@ -309,6 +310,10 @@ if (voiceProfileAction) {
   const profileId = decodeURIComponent(voiceProfileAction[1]!);
   const action = voiceProfileAction[2]!;
   try {
+    if (action === 'default') {
+      const selected = await d.sirenCall.setDefaultVoiceProfile(profileId);
+      return selected ? json(res, 200, selected) : json(res, 503, { error: { code: 'siren_not_configured' } });
+    }
     if (action === 'rebuild') {
       const rebuilt = await d.sirenCall.rebuildVoiceProfile(profileId);
       return json(res, 200, rebuilt ?? {});

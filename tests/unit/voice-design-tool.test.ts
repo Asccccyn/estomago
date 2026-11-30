@@ -28,10 +28,13 @@ test('裁定 2：char通过 voice_design 设计音色并把试听发到聊天，
       calls.push({ method, url, body });
       if (url.endsWith('/v1/voice-profiles') && method === 'GET') {
         return new Response(JSON.stringify({
-          active_tts: 'local',
+          active_tts: 'local', default_profile_id: 'zjm_v1',
           capabilities: { voiceDesign: true, direction: true },
           profiles: [{ id: 'zjm_v1', display_name: 'charv1', provider: 'local', version: 1 }]
         }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.endsWith('/v1/voice-profiles/zjm_v2/default') && method === 'POST') {
+        return Response.json({ default_profile_id:'zjm_v2', version:1 });
       }
       if (url.endsWith('/v1/voice-profiles/design') && method === 'POST') {
         return new Response(JSON.stringify({
@@ -80,7 +83,7 @@ test('裁定 2：char通过 voice_design 设计音色并把试听发到聊天，
     },
   });
 
-  const ctx = { roomId: 'primary', turnId: 'turn_1', requestId: 'req_1', toolCallId: 'tc_1' } as never;
+  const ctx = { roomId: 'primary', turnId: 'turn_1', requestId: 'req_1', toolCallId: 'tc_1', purpose:'chat', sourceMessageId:'msg_owner_1' } as never;
 
   // 1) list
   const listed = await svc.run({ action: 'list' }, ctx);
@@ -110,6 +113,12 @@ test('裁定 2：char通过 voice_design 设计音色并把试听发到聊天，
   assert.equal((preview2 as { ok: true; value: Record<string, unknown> }).value.replayed, true);
   assert.equal(publishedMessages.length, 2); // 幂等：没有重复发两条
 
+  const selected = await svc.run({action:'set_default',profile_id:'zjm_v2'},ctx);
+  assert.deepEqual(selected,{ok:true,value:{state:'default_selected',default_profile_id:'zjm_v2',version:1}});
+  assert.equal(publishedMessages.length,2);
+  const background = await svc.run({action:'set_default',profile_id:'zjm_v2'}, {purpose:'cache_keepalive'} as never);
+  assert.equal(background.ok,false);
+  assert.equal(calls.filter(c=>c.url.endsWith('/zjm_v2/default')).length,1);
   // 4) rebuild
   const rebuilt = await svc.run({ action: 'rebuild', profile_id: 'zjm_v1' }, ctx);
   assert.equal(rebuilt.ok, true);

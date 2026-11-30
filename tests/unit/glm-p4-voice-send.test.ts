@@ -37,8 +37,9 @@ assert.equal(process.env.ESTOMAGO_TEST_MODE, '1');
 /** Siren stub：/v1/voice/synthesize 返回真实 MP3 头字节；计数与失败开关。
  *  A01 恢复场景：drop-persisted=已生成并登记操作资产但响应丢失（socket 摧毁）；
  *  conflict=同键异参 409。资产按 operation_id 可查/可取回字节。 */
-function startSirenStub(): { url: string; stop(): void; synthCalls: number; failSynthesis: boolean; mode: 'normal' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict'; clientClosed: Promise<void>; entered: Promise<void> } {
+function startSirenStub(): { url: string; stop(): void; synthCalls: number; directions: (string | undefined)[]; failSynthesis: boolean; mode: 'normal' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict'; clientClosed: Promise<void>; entered: Promise<void> } {
   let synthCalls = 0;
+  const directions: (string | undefined)[] = [];
   let failSynthesis = false;
   let mode: 'normal' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict' = 'normal';
   let markClosed!: () => void;
@@ -55,7 +56,8 @@ function startSirenStub(): { url: string; stop(): void; synthCalls: number; fail
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { operation_id?: string };
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as { operation_id?: string; expression?: string };
+        directions.push(body.expression);
         const opId = typeof body.operation_id === 'string' ? body.operation_id : null;
         if (mode === 'conflict') { res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'operation_conflict', differs: ['text'] })); return; }
         if (mode === 'drop-persisted' && opId) { opAssets.set(opId, { id: 'asset-x' }); req.socket.destroy(); return; } // 已生成已持久，响应丢失
@@ -90,7 +92,7 @@ function startSirenStub(): { url: string; stop(): void; synthCalls: number; fail
     res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'not_found' }));
   });
   server.listen(0, '127.0.0.1');
-  return new Promise((resolve) => { server.on('listening', () => resolve({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, stop: () => { (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.(); server.close(); }, get synthCalls() { return synthCalls; }, set failSynthesis(v: boolean) { failSynthesis = v; }, set mode(v: 'normal' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict') { mode = v; }, clientClosed, entered })); }) as never;
+  return new Promise((resolve) => { server.on('listening', () => resolve({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, stop: () => { (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.(); server.close(); }, directions, get synthCalls() { return synthCalls; }, set failSynthesis(v: boolean) { failSynthesis = v; }, set mode(v: 'normal' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict') { mode = v; }, clientClosed, entered })); }) as never;
 }
 
 function compose(root: string, transport: OrTransport, sirenUrl: string) {
@@ -121,7 +123,8 @@ test('A05 模型主动语音：chat_send_voice→真实资产→唯一 assistant
     c.supervisor.enqueue(first.turnId);
     await c.supervisor.waitIdle();
 
-    const out = await c.tools.execute('chat_send_voice', { text: '这条我想用语音说。' }, ctx());
+    const out = await c.tools.execute('chat_send_voice', { text: '这条我想用语音说。', direction:'句间稍停，最后轻轻笑出来' }, ctx());
+    assert.deepEqual(stub.directions,['句间稍停，最后轻轻笑出来']);
     assert.equal(out.ok, true, JSON.stringify(out.output));
     const v = out.output as Record<string, unknown>;
     assert.equal(v['state'], 'published');
@@ -139,7 +142,7 @@ test('A05 模型主动语音：chat_send_voice→真实资产→唯一 assistant
     const att = c.db.prepare('SELECT asset_id FROM message_attachments WHERE message_id=? AND presentation=\'voice\'').get(v['message_id']) as { asset_id: string };
     assert.equal(att.asset_id, assetId);
     // RR-05（复审）：幂等在**费用边界之前**——已完成操作重放不再二次合成
-    const again = await c.tools.execute('chat_send_voice', { text: '这条我想用语音说。' }, ctx());
+    const again = await c.tools.execute('chat_send_voice', { text: '这条我想用语音说。', direction:'句间稍停，最后轻轻笑出来' }, ctx());
     assert.equal(again.ok, true);
     assert.equal((again.output as Record<string, unknown>)['message_id'], v['message_id'], '同幂等键取回同一消息');
     assert.equal((again.output as Record<string, unknown>)['replayed'], true);

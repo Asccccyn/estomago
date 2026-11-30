@@ -69,9 +69,10 @@ export const CHAT_SEND_VOICE_DEFINITION: HostToolSpec = {
       type: 'object',
       properties: {
         text: { type: 'string', minLength: 1, maxLength: 4000, description: '语音消息的正文（她会看到这段字，也是合成的源文本）' },
-        tts_script: { type: 'string', maxLength: 8000, description: '可选：交给 TTS 的表达文本（可含情绪标记），缺省用 text' },
+        tts_script: { type: 'string', maxLength: 8000, description: '可选：交给 TTS 的表达文本，缺省用 text；笑声可在发生处写 (chuckles) 或 (laughs)，正文仍保留原话' },
         emotion: { type: 'string', enum: ['neutral', 'warm', 'happy', 'sad', 'angry', 'teasing', 'sleepy', 'excited', 'surprised'], description: '可选：情绪风格，闭集枚举（合成服务合同）：neutral 平常 / warm 温柔温暖 / happy 开心 / sad 低落 / angry 生气 / teasing 调侃 / sleepy 困倦 / excited 兴奋 / surprised 惊讶。缺省用音色档案默认（warm）。枚举外值会被拒绝' },
         speed: { type: 'number', minimum: 0.5, maximum: 2, description: '可选：语速（0.5-2，缺省 1）' },
+        direction: { type: 'string', minLength:1, maxLength:200, description:'本条的语气与节奏，例如句间稍停、最后轻轻笑出来。' },
       },
       required: ['text'], additionalProperties: false,
     },
@@ -88,8 +89,8 @@ export const VOICE_DESIGN_DEFINITION: HostToolSpec = {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'design', 'preview', 'rebuild'], description: 'list=查看现有音色档案与当前 TTS 能力；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存' },
-        profile_id: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$', description: '音色档案 ID（design/preview/rebuild 必填，如 zjm_v1）' },
+        action: { type: 'string', enum: ['list', 'design', 'preview', 'rebuild', 'set_default'], description: 'list=查看档案与当前默认声音；set_default=宿主用户已选定后，将指定的已保存声线设为新电话和普通语音条的默认声音。设计及试听单独进行；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存' },
+        profile_id: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$', description: '音色档案 ID（design/preview/rebuild/set_default 必填，使用 list 返回的真实 ID）' },
         display_name: { type: 'string', minLength: 1, maxLength: 64, description: 'design 必填：档案显示名' },
         description: { type: 'string', minLength: 2, maxLength: 500, description: 'design 必填：给声音设计模型的自然语言音色描述（声线、年龄感、音色质感、语速节奏等）' },
         sample_text: { type: 'string', minLength: 2, maxLength: 200, description: 'design 必填：生成参考音色用的台词（建议自然口语 15-40 字）' },
@@ -98,7 +99,7 @@ export const VOICE_DESIGN_DEFINITION: HostToolSpec = {
         default_emotion: { type: 'string', enum: ['neutral', 'warm', 'happy', 'sad', 'angry', 'teasing', 'sleepy', 'excited', 'surprised'], description: 'design 可选：默认情绪' },
         language: { type: 'string', minLength: 2, maxLength: 16, description: 'design 可选：语言标签（默认 zh-CN）' },
         text: { type: 'string', minLength: 1, maxLength: 300, description: 'preview 必填：试音台词（1-300 字）' },
-        direction: { type: 'string', minLength: 1, maxLength: 200, description: 'preview 可选：本次试音的临时语气方向（如“轻声耳语，放慢一点”或“含笑轻松”）' },
+        direction: { type: 'string', minLength: 1, maxLength: 200, description: 'preview 可选：本次试音的临时语气（如句间停一拍、最后一句轻笑）。需要听见笑声时在台词对应处用 (chuckles) 或 (laughs)' },
         emotion: { type: 'string', enum: ['neutral', 'warm', 'happy', 'sad', 'angry', 'teasing', 'sleepy', 'excited', 'surprised'], description: 'preview 可选：本次试音情绪' },
         deliver_to_chat: { type: 'boolean', description: '可选：生成试音后是否发一条语音消息到聊天给宿主用户听（默认 true）' },
       },

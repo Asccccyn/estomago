@@ -539,6 +539,32 @@ test('one reply keeps live reasoning, media and text when an earlier detail read
   } finally { h.client.stop() }
 })
 
+test('历史加载使用已核对的显示正文', async () => {
+  const raw = dto('reply','实发文字。\n\n重复台词[语音消息：本条无转写，原音频已保留]');
+  const h = await setup((url,init) => {
+    if(url.includes('/messages') && init?.method !== 'POST') return Response.json({
+      messages:[{...raw,speaker:'assistant',display_content:'实发文字。'}],has_more:false});
+  });
+  try { assert.equal(h.client.snapshot.messages.find(m=>m.id==='reply')?.text,'实发文字。'); }
+  finally { h.client.stop(); }
+});
+
+test('默认声音设置只显示可用本地配方，选定后读取真实回执', async () => {
+  let selected = 'sample-1';
+  const h = await setup((url,init) => {
+    if (url.endsWith('/voice/profiles')) return Response.json({defaultProfileId:selected, profiles:[
+      {id:'legacy',provider:'volc',has_recipe:false}, {id:'sample-2',display_name:'第二版',provider:'local',has_recipe:true}]});
+    if (url.endsWith('/voice/profiles/sample-2/default') && init?.method==='POST') {
+      selected='sample-2';return Response.json({default_profile_id:selected,version:1});
+    }
+  });
+  try {
+    assert.deepEqual(await h.client.voiceProfiles(),{defaultProfileId:'sample-1',choices:[{id:'sample-2',name:'第二版'}]});
+    assert.equal((await h.client.setDefaultVoice('sample-2')).default_profile_id,'sample-2');
+    assert.equal((await h.client.voiceProfiles()).defaultProfileId,'sample-2');
+  } finally { h.client.stop(); }
+});
+
 test('text, voice and a later text revision retain publication order and original selection anchors', async () => {
   const {replyContent} = await import('../../apps/web/react/src/chat-rows.ts')
   const first={id:'t',role:'ai' as const,time:'',text:'先说🌙\n\n后续文字',publicationBreaks:[{before_message_id:'v',end_char:3}]}

@@ -12,7 +12,7 @@ import type { SirenAdapter } from '../../integrations/siren/adapter.ts';
 import type { CapabilityOutcome, ToolExecContext } from '../../capabilities/contracts.ts';
 import { sha256Hex } from '../../util/id.ts';
 
-export type ChatSendVoiceInput = { text: string; tts_script?: string; emotion?: string; speed?: number };
+export type ChatSendVoiceInput = { text: string; tts_script?: string; emotion?: string; direction?: string; speed?: number };
 
 type SendDeps = {
   db: Db; sirenCall: SirenAdapter | null;
@@ -54,6 +54,7 @@ export class VoiceSendService {
         text,
         ttsScript: input.tts_script,
         emotion: input.emotion,
+        expression: input.direction,
         speed: input.speed,
         operationId: opKey,
         signal: ctx.signal,

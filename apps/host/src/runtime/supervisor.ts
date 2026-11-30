@@ -78,6 +78,7 @@ import { HEARTBEAT_BLOCKED_BEFORE_SEND, settleBackgroundDispatch, settleBackgrou
 import { estimateModelRequestCostMicroUsd } from './model-request-cost.ts';
 import { ContractError, ToolNotDispatched } from './or-contract.ts';
 import { projectRevisionBlocks, materializeEnvelope, toolResultContent, redactImageBlocksForStorage, visionSupportCached, refreshVisionSupport } from '../media/model-input.ts';
+import { withoutPublishedVoiceEcho } from '../media/voice-publication.ts';
 import { planCarryImages, buildCarryFragment, countCarryImageBlocks } from '../context/carry-images.ts';
 import { CARRY_IMAGE_LIMIT, type CarrySetItem } from '../../../../packages/contracts/src/content.ts';
 import { contentForward } from '../integrations/content/client.ts';
@@ -760,7 +761,7 @@ export class TurnSupervisor {
             }
           : opts;
         const snapshots = this.d.voiceObservations?.snapshotsForRevision(messageId, revision, opts.isCurrentInput === true) ?? [];
-        const r = projectRevisionBlocks(text, proj.attachments, { ...extra, voiceObservations: new Map(snapshots.map(snapshot => [snapshot.assetId, snapshot.text])) });
+        const r = projectRevisionBlocks(text, proj.attachments, { ...extra, authoredVoice: proj.authoredVoice, voiceObservations: new Map(snapshots.map(snapshot => [snapshot.assetId, snapshot.text])) });
         const observations = snapshots.filter(snapshot => r.blocks.some(block => block.type === 'text' && block.text === snapshot.text));
         return { blocks: r.blocks as unknown as Array<Record<string, unknown>>, hasImage: r.hasImage, hasVoiceWithoutTranscript: r.hasVoiceWithoutTranscript, observations };
       } catch { /* 修订缺失→退纯文本（装载面已有披露机制），不中断回合 */ }
@@ -3331,7 +3332,9 @@ export class TurnSupervisor {
     const publishSegments = (segs: string[]): void => {
       for (const part of segs) {
         if (runToken.token.cancelled) return;
-        const seg = legacySequenceMarkers ? stripLegacySequenceMarker(part) : part;
+        const authored = legacySequenceMarkers ? stripLegacySequenceMarker(part) : part;
+        const seg = withoutPublishedVoiceEcho(d.db, turn.conversation_id, turnId, authored);
+        if (!seg) continue;
         let msg: ReturnType<import('../messages/service.ts').MessageService['getMessage']> | null;
         if (turnAssistantMessageId === null) {
           msg = d.messages.publishAssistantMessage({ conversationId: turn.conversation_id, turnId, content: seg });

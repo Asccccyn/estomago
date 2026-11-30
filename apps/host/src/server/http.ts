@@ -370,7 +370,7 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
       || route === 'GET /api/v1/calls/records'
       || route === 'GET /api/v1/voice/profiles'
       || route === 'POST /api/v1/voice/profiles/design'
-      || /^POST \/api\/v1\/voice\/profiles\/([^/]+)\/(rebuild|preview)$/.test(route)
+      || /^POST \/api\/v1\/voice\/profiles\/([^/]+)\/(rebuild|preview|default)$/.test(route)
       || /^GET \/api\/v1\/calls\/([^/]+)\/turns\/([^/]+)\/audio\/(user|reply)$/.test(route)
       || /^DELETE \/api\/v1\/calls\/dial\/([^/]+)$/.test(route)
       || /^DELETE \/api\/v1\/calls\/([^/]+)$/.test(route)

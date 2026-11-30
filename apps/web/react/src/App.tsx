@@ -7,6 +7,7 @@ import { IntegrationControls } from './IntegrationControls'
 import { BackgroundControls } from './BackgroundControls'
 import { AccessControls } from './AccessControls'
 import { AccountSettings } from './AccountSettings'
+import { VoiceSettings } from './VoiceSettings'
 import { SelectionCheck, SelectionMediaText, SelectionBar } from './SelectionControls'
 import AlbumPanel from './AlbumPanel'
 import { SystemAlertsButton, SystemAlertsPanel } from './SystemAlerts'
@@ -481,7 +482,7 @@ export default function App() {
   }, [callOpen])
   const [callMode, setCallMode] = useState<'ordinary' | 'deep_listen'>('ordinary') // P6/V02：专属深听电话入口
   const [incomingCall, setIncomingCall] = useState<{ ws_url: string; token: string; call_id: string } | null>(null)
-  const [sheet, setSheet] = useState<null | 'bench' | 'log' | 'wake' | 'memory'>(null)
+  const [sheet, setSheet] = useState<null | 'bench' | 'log' | 'wake' | 'memory' | 'voice'>(null)
   const [alertsOpen, setAlertsOpen] = useState(false)
   const [editing, setEditing] = useState<{ id: string; text: string; revision?: number; resend: boolean } | null>(null)
   const [historyAction, setHistoryAction] = useState<'earlier' | 'later' | 'date' | 'latest' | null>(null)
@@ -590,7 +591,7 @@ export default function App() {
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setMore(false)} />
                   <div className="pop-in absolute right-0 top-9 z-40 w-52 rounded-2xl border border-black/10 bg-white p-1 shadow-xl">
-                    {([['bench', LayoutGrid, '工作台', 'char给我做的小东西'], ['log', Footprints, '活动日志', '自动唤醒后的足迹'], ['wake', AlarmClock, '自主预约与保温', '他的自设唤醒和心跳保温'], ['memory', Sparkle, '自动记忆浮现', '回忆判断模型与模板设置'], ['access', Wrench, 'SDK / API key', '自主切换模型入口'], ['account', Wrench, '账号与密码', '自己设置网页登录凭据']] as const).map(([k, I, t, d]) => (
+                    {([['bench', LayoutGrid, '工作台', 'char给我做的小东西'], ['log', Footprints, '活动日志', '自动唤醒后的足迹'], ['wake', AlarmClock, '自主预约与保温', '他的自设唤醒和心跳保温'], ['memory', Sparkle, '自动记忆浮现', '回忆判断模型与模板设置'], ['voice', AudioLines, '默认声音', '电话和语音条用哪一版声音'], ['access', Wrench, 'SDK / API key', '自主切换模型入口'], ['account', Wrench, '账号与密码', '自己设置网页登录凭据']] as const).map(([k, I, t, d]) => (
                       <button key={k} onClick={() => { if (k === 'access') window.location.assign('/settings/model-access'); else if (k === 'account') window.location.assign('/settings/account'); else setSheet(k); setMore(false) }} className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left hover:bg-[#f3f1ea]">
                         <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#f3e6df] text-[#c96442]"><I size={16} /></span>
                         <span><span className="block text-[14px]">{t}</span><span className="block text-[11.5px] text-[#8a8780]">{d}</span></span>
@@ -813,6 +814,7 @@ export default function App() {
       {sheet === 'wake' && <BackgroundControls client={client} onClose={() => setSheet(null)} />}
       <CallInvites onAccept={(conn) => { pauseAllVoice(); setIncomingCall(conn); setCallOpen(true); }} />
       {callOpen && <CallPanel conversationId="primary" incoming={incomingCall ?? undefined} mode={callMode} onExit={() => { setCallOpen(false); setIncomingCall(null); }} />}
+      {sheet === 'voice' && <VoiceSettings client={client} onClose={() => setSheet(null)} />}
       {sheet === 'memory' && <SurfacingSettings client={client} onClose={() => setSheet(null)} />}
       {alertsOpen && <SystemAlertsPanel alerts={state.alerts} unread={state.unreadAlerts} open={state.openAlerts}
         error={state.alertsError} hasMore={state.alertsHasMore} onClose={()=>setAlertsOpen(false)}

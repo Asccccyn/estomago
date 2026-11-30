@@ -119,7 +119,12 @@ export class SirenAdapter {
       redirect: 'error', // 禁止向重定向目标转发凭据和音频。
       signal: AbortSignal.timeout(30000),
     }); } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
-    if (!res.ok) throw new SirenTranscriptionError(res.status === 401 || res.status === 403 ? 'SIREN_AUTH_REJECTED' : 'SIREN_TRANSCRIBE_FAILED');
+    if (!res.ok) {
+      if (res.status === 503 && (await res.json().catch(() => null))?.error === 'asr_unavailable') {
+        throw new SirenTranscriptionError('SIREN_ASR_UNAVAILABLE');
+      }
+      throw new SirenTranscriptionError(res.status === 401 || res.status === 403 ? 'SIREN_AUTH_REJECTED' : 'SIREN_TRANSCRIBE_FAILED');
+    }
     let data: { text?: unknown; language?: unknown; duration_ms?: unknown; voice_message_id?: unknown };
     try { data = await res.json(); } catch { throw new SirenTranscriptionError('SIREN_RESPONSE_INVALID', true); }
     if (typeof data.text !== 'string' || data.text.length > 100000) throw new SirenTranscriptionError('SIREN_RESPONSE_INVALID', true);
@@ -203,7 +208,7 @@ export class SirenAdapter {
    *  契约与 createCallFromInternalEnv 一致：call_id/ws_url/token 必备，缺=合同无效；
    *  expires_at 可选透传（R-03：接听重放时判断短 token 是否仍可连）。
    *  hotwords：识别提示（本会话身份里的姓名等专名），Siren 在建呼时冻结进通话 token；只是提示，不是强制替换。 */
-  async createCall(conversationId: string, opts: { signal?: AbortSignal; hotwords?: string[] } = {}): Promise<{ ok: true; callId: string; wsUrl: string; token: string; expiresAt?: string } | { ok: false; code: 'SIREN_UNREACHABLE' | 'SIREN_CALL_FAILED' | 'SIREN_CONTRACT_INVALID'; httpStatus?: number }> {
+  async createCall(conversationId: string, opts: { signal?: AbortSignal; hotwords?: string[] } = {}): Promise<{ ok: true; callId: string; wsUrl: string; token: string; expiresAt?: string } | { ok: false; code: 'SIREN_UNREACHABLE' | 'SIREN_CALL_FAILED' | 'SIREN_ASR_UNAVAILABLE' | 'SIREN_CONTRACT_INVALID'; httpStatus?: number }> {
     if (this.status === 'not_configured') return { ok: false, code: 'SIREN_CALL_FAILED' };
     let res: Response;
     try {
@@ -213,7 +218,12 @@ export class SirenAdapter {
         signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
       });
     } catch { return { ok: false, code: 'SIREN_UNREACHABLE' }; }
-    if (!res.ok) return { ok: false, code: 'SIREN_CALL_FAILED', httpStatus: res.status };
+    if (!res.ok) {
+      if (res.status === 503 && (await res.json().catch(() => null))?.error === 'asr_unavailable') {
+        return { ok:false, code:'SIREN_ASR_UNAVAILABLE', httpStatus:503 };
+      }
+      return { ok: false, code: 'SIREN_CALL_FAILED', httpStatus: res.status };
+    }
     const created = await res.json().catch(() => null) as { call_id?: unknown; ws_url?: unknown; token?: unknown; expires_at?: unknown } | null;
     if (!created || typeof created.call_id !== 'string' || typeof created.ws_url !== 'string' || typeof created.token !== 'string') {
       return { ok: false, code: 'SIREN_CONTRACT_INVALID' };
@@ -388,7 +398,7 @@ export class SirenAdapter {
   // —— 声音档案与本地声音设计映射（执行稿 §15：正本在 Siren，宿主只做透传映射）——
 
   /** GET /v1/voice-profiles——查看声音档案列表、当前 TTS 能力与推理队列 */
-  async listVoiceProfiles(opts: { signal?: AbortSignal } = {}): Promise<{ activeTts: string; capabilities: Record<string, boolean>; profiles: Array<Record<string, unknown>> } | null> {
+  async listVoiceProfiles(opts: { signal?: AbortSignal } = {}): Promise<{ activeTts: string; defaultProfileId: string | null; capabilities: Record<string, boolean>; profiles: Array<Record<string, unknown>> } | null> {
     if (this.status === 'not_configured') return null;
     let res: Response;
     try {
@@ -398,12 +408,33 @@ export class SirenAdapter {
       });
     } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
     if (!res.ok) throw new SirenTranscriptionError('SIREN_VOICE_PROFILE_FAILED');
-    const data = await res.json() as { active_tts?: unknown; capabilities?: Record<string, boolean>; profiles?: Array<Record<string, unknown>> };
+    const data = await res.json() as { active_tts?: unknown; default_profile_id?: unknown; capabilities?: Record<string, boolean>; profiles?: Array<Record<string, unknown>> };
     return {
       activeTts: typeof data.active_tts === 'string' ? data.active_tts : '',
+      defaultProfileId: typeof data.default_profile_id === 'string' ? data.default_profile_id : null,
       capabilities: data.capabilities ?? {},
       profiles: Array.isArray(data.profiles) ? data.profiles : [],
     };
+  }
+
+  async setDefaultVoiceProfile(profileId: string, opts: { signal?: AbortSignal } = {}): Promise<{ default_profile_id: string; version: number } | null> {
+    if (this.status === 'not_configured') return null;
+    let response: Response;
+    try {
+      const timeout = AbortSignal.timeout(5000);
+      response = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/voice-profiles/${encodeURIComponent(profileId)}/default`, {
+        method: 'POST', headers: { Authorization: `Bearer ${this.token}` }, redirect: 'error',
+        signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+      });
+    } catch { throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true); }
+    if (response.status === 404) throw new SirenTranscriptionError('SIREN_VOICE_PROFILE_NOT_FOUND');
+    if (response.status === 503) throw new SirenTranscriptionError('SIREN_VOICE_PROFILE_NOT_READY');
+    if (!response.ok) throw new SirenTranscriptionError('SIREN_VOICE_DEFAULT_FAILED');
+    const receipt = await response.json().catch(() => null);
+    if (receipt?.default_profile_id !== profileId || !Number.isInteger(receipt.version)) {
+      throw new SirenTranscriptionError('SIREN_OUTCOME_UNKNOWN', true);
+    }
+    return { default_profile_id: profileId, version: receipt.version };
   }
 
   /** POST /v1/voice-profiles/design——按自然语言描述设计并持久化音色档案 */

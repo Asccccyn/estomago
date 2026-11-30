@@ -85,7 +85,7 @@ export const MEMORYRECALL_DEFINITION: HostToolSpec = {
         properties: {
           query: { ...RECALL_PLAN.properties.original_request,maxLength:2000,description:'所有分支必填的查询意图，如“中秋看月亮”。深查沿用原 query，不更换服务端计划。' },
           channel: { type:'string',enum:RECALL_PLAN.properties.channels.items.enum,description:RECALL_PLAN.properties.channels.description+'首轮省略默认 event，普通续查必填。' },
-          lexical_terms: {type:'array',items:{type:'string',minLength:1},description:RECALL_PLAN.properties.lexical_terms.description+'仅首轮 start 消费；refine/原文第二轮不使用此字段。'},
+          lexical_terms: {type:'array',items:{type:'string',minLength:1},description:'首轮若提到具体人名、作品、地点或物件，将原问中这些短词分别传入；省略时词面匹配尝试整句。关键词不限制并行语义检索。refine 和原文第二轮不消费此字段。'},
           refine_session_id: { type: 'string', minLength: 1, maxLength: 256, description: '普通续查/深查：上一轮 recall_session_id' },
           refine_continue_ref: { type: 'string', minLength: 1, maxLength: 256, description: '普通续查：上一轮 next.arguments 中的同名引用，与 refine_session_id 成对' },
           reject_candidate_ref: { type: 'string', minLength: 1, maxLength: 256, description: '原样传回已交付候选的 resource_ref；仅在 query 写否定不会排除。与普通续查参数合用，或配 deep_search=true、refine_session_id 进入第二轮；后一种 deep_reason 可省略，默认 EXPLICIT_REJECT_AFTER_DELIVERY' },
