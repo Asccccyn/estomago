@@ -1,6 +1,6 @@
 # 双作者日记与开窗携带
 
-Mariposa 保存日记正本，当前使用 schema v49 和 132 项能力合同。estómago 的网页、模型工具、独立日记心跳源、日历与开窗资料通过 Mari 读写。est 聊天库版本为 v96，窗口保留开窗时实际携带的日记。配套提交见 README。
+Mariposa 保存日记正本，当前使用 schema v49 和 132 项能力合同。estómago 的网页、模型工具、独立日记心跳源、日历与开窗资料通过 Mari 读写。双作者日记发布于 est 聊天库 v96。后续双向新动态开发基线使用 v97。窗口保留开窗时实际携带的日记。配套提交见 README。
 
 ## 内容与身份
 
@@ -37,7 +37,9 @@ Mariposa 保存日记正本，当前使用 schema v49 和 132 项能力合同。
 
 Mari v49 仅解除历史日记的原文及话语来源，保留话语、原始消息与普通桶绑定。自动来源绑定任务跳过日记，包括恢复中的旧任务。未知作者可翻阅、编辑，系统无法替未知作者批准删除。普通桶继续执行原有申请、审批和五域关联检查。
 
-网页 payload 和模型 schema 都不接受作者、写入日期或 actor。owner 专属能力及 `memory.diary.calendar` 只在 Mariposa 明确授权的 `estomago_builtin` 宿主 HTTP 绑定中可用，既不向 MCP 暴露，也不接受 MCP 调用。estómago 模型目录在按需 Group D 注册上述四个日记工具（Group D 共 45 项、目录总计 62 项），默认常驻工具数量不变；新工具沿现有目录发现流程按需加载，Host 冷启动时会更新 `ACTIVE direct` 窗口的工具目录。已关闭窗口与 `legacy`、`deferred` 协议窗口保留原目录。窗口已携带的日记仍按开窗快照冻结。`diary_write`（`original_title`/`text`/`mood`/`our_words[].text`）与 `diary_delete`（`reason`/`rejection_reason`）受 `PROSE_FIELDS` 字面汉字守卫保护，拦截 `\uXXXX` 避免写成形近字。
+网页 payload 和模型 schema 都不接受作者、写入日期或 actor。owner 专属能力及 `memory.diary.calendar` 只在 Mariposa 明确授权的 `estomago_builtin` 宿主 HTTP 绑定中可用，既不向 MCP 暴露，也不接受 MCP 调用。v96 发布基线的基础目录有 62 项，其中 D 组 45 项，四个日记工具都在 D 组。
+
+在待发布的双向新动态基线 `7406716c` 中，`diary_write` 默认常驻（C 组），`diary_read`、`diary_pin`、`diary_delete` 默认按需（D 组）。Host 冷启动同步活动的 `direct` 窗口时，将符合当前常驻配置的写日记工具提升为常驻，并去掉原按需激活项中的重复名称。已关闭窗口与 `legacy`、`deferred` 协议窗口保留原目录。窗口已携带的日记仍按开窗快照冻结。`diary_write`（`original_title`/`text`/`mood`/`our_words[].text`）与 `diary_delete`（`reason`/`rejection_reason`）受 `PROSE_FIELDS` 字面汉字守卫保护，拦截 `\uXXXX` 避免写成形近字。
 
 业务输入 schema 来自 `integrations/mariposa/contracts/capabilities.v1.json`。模型阅读回包坚持最小 JSON 投影：
 - `diary_read(action=list)` 仅返回 `items[{memory_id, original_title, written_date, author}]`、`has_more`、`next_cursor?`（不带 `excerpt`、`pin_summary` 等冗余字段）。
@@ -56,6 +58,8 @@ Mari v49 仅解除历史日记的原文及话语来源，保留话语、原始�
   - 成功开出的窗口冻结其开窗资料，之后改 pin 在下一窗生效。准备或提交失败尚未形成真实窗口；重试前清理该会话的 pending 缓存，重新读取当前 pin 集合，不能沿用失败前的选择。
 
 实现落点为 `modules/memory/diary.ts`、`capabilities/model-arguments.ts`、`server/routes/diary.ts`、`server/calendar-routes.ts`、`modules/heartbeat/{sources,actions}.ts`、`integrations/mariposa/{client,bootstrap-pages}.ts`、`runtime/window-bootstrap.ts` 和 `runtime/supervisor.ts`。网页模块由 `server/home-assets.ts` 注册 `/home/diary-notebook.js`，日历展示位于 `apps/web/src/home/{calendar.html,calendar.js}`。
+
+双向提醒通过已有日记列表的 `references_only=true` 模式取回对方实际创建或修订的日记引用。提示送达后，收件人仍可选择何时打开正文。[双向新动态与共读划线裁定](../../README.md#双向新动态与共读划线裁定)
 
 ## 验证入口
 
