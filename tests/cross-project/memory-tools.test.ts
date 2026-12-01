@@ -106,12 +106,23 @@ try {
   assert.equal(readBack.ok, true);
   assert.ok((readBack.output.revisions as any[]).every(r => !r.relations?.some((x: any) => x.relation_id === relation.relation_id))); 
 
-  for (const [categories, success] of [[['daily', 'sweet'], true], [['diary'], true], [['diary', 'daily'], false], [['reloplay', 'anniversary'], false]] as const) {
+  for (const [categories, expectedError] of [
+    [['daily', 'sweet'], null],
+    [['diary'], 'TOOL_ARG_ENUM'],
+    [['diary', 'daily'], 'TOOL_ARG_ENUM'],
+    [['reloplay', 'anniversary'], 'HOLD_EXCLUSIVE_CATEGORY'],
+  ] as const) {
     const r = await invoke('memory_hold', { original_title: '合成分类', text: '合成分类正文', creation_mode: 'contemporaneous', categories });
-    assert.equal(r.ok, success, JSON.stringify(r));
-    if (success) assert.equal(r.output.saved, true);
-    else assert.equal(r.output.error_code, 'HOLD_EXCLUSIVE_CATEGORY');
+    assert.equal(r.ok, expectedError === null, JSON.stringify(r));
+    if (expectedError === null) assert.equal(r.output.saved, true);
+    else assert.equal(r.output.error_code, expectedError);
   }
+  const diaryText = '这是今天单独写下的日记。';
+  const diary = await invoke('diary_write', { action: 'create', original_title: '合成日记', text: diaryText, idempotency_key: 'cross-diary-create' });
+  assert.equal(diary.ok, true, JSON.stringify(diary));
+  const entry = await invoke('diary_read', { action: 'get', memory_id: diary.output.memory_id });
+  assert.equal(entry.ok, true, JSON.stringify(entry));
+  assert.equal(entry.output.text, diaryText);
 
   const recalled = await invoke('memory_recall', { query:'合成事件', lexical_terms:['合成事件'] });
   assert.equal(recalled.ok, true, JSON.stringify(recalled));
@@ -260,15 +271,22 @@ try {
   for(let step=0;step<30;step++){
     assert.equal(longPage.ok,true,JSON.stringify(longPage));
     const wirePage=wire.at(-1)!.response.data;
-    const longWire=(wirePage.candidates??[]).filter((c:any)=>c.memory_id===longHold.output.memory_id&&c.fragment?.kind==='evidence_snippet'&&c.fragment.evidence_index===0);
-    const cards=(longPage.output.candidates as any[]).filter(c=>c.memory_id===longHold.output.memory_id&&c.fragment?.kind==='evidence_snippet'&&c.fragment.evidence_index===0);
-    const modelFragments = longWire.map((c: any) => {
-      const { coverage_ranges: _hostCoverage, ...fragment } = c.fragment;
-      return fragment;
-    });
-    assert.deepEqual(cards.map(c => c.fragment), modelFragments,
-      'authored fragments and continuation survive toModel; coverage metadata stays in the host');
-    for(const card of cards){assert.equal(card.fragment.start_char,offset);delivered+=card.fragment.text;offset=card.fragment.end_char;assert.equal(card.fragment.content_complete,false);}
+    const wireCards = wirePage.candidates ?? [];
+    const modelCards = longPage.output.candidates as any[];
+    assert.equal(modelCards.length, wireCards.length, 'each source candidate has a model projection');
+    for (const [index, source] of wireCards.entries()) {
+      const fragment = source.fragment;
+      if (source.memory_id !== longHold.output.memory_id || fragment?.kind !== 'evidence_snippet' || fragment.evidence_index !== 0) continue;
+      const card = modelCards[index];
+      assert.equal(card.memory_id, source.memory_id);
+      const { start_char, end_char, total_chars, text, content_complete } = fragment;
+      assert.deepEqual(card.fragment, { start_char, end_char, total_chars, text, content_complete },
+        'the model receives the original page text and offsets, without internal evidence or coverage coordinates');
+      assert.equal(start_char, offset);
+      assert.equal(content_complete, false);
+      delivered += card.fragment.text;
+      offset = end_char;
+    }
     const next=longPage.output.next as {tool:string;arguments:Record<string,unknown>}|undefined;
     if(!next||next.tool!=='memory_recall_next')break;
     longPage=await invoke(next.tool,next.arguments);

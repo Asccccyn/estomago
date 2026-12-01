@@ -27,7 +27,7 @@ import { registerImageGenCapabilities as registerImageGenCapabilitiesInstance } 
 import { registerIdentityCapabilities as registerIdentityCapabilitiesInstance } from '../apps/host/src/modules/identity/module.ts';
 import { registerContextReviewCapabilities as registerContextReviewCapabilitiesInstance } from '../apps/host/src/modules/context-review/module.ts';
 import { validateArgsAgainstSchema } from '../apps/host/src/capabilities/validation.ts';
-import { freezeWindowTools } from '../apps/host/src/runtime/tool-discovery.ts';
+import { freezeWindowTools, modelToolsAfterBindingRetirement } from '../apps/host/src/runtime/tool-discovery.ts';
 import type { HostToolSpec } from '../apps/host/src/capabilities/contracts.ts';
 import { defaultObservedSdkVersion, REQUIRED_PROBES } from '../apps/host/src/identity/service.ts';
 import { SolDecisionJudge, SOL_DECISION_SCHEMA_VERSION, type SolJudgeConfig, type SolTransport } from '../apps/host/src/memory-surfacing/sol-provider.ts';
@@ -254,6 +254,13 @@ export function assembleTestTools(deps: TestToolDeps): {
   (tools as { setCapabilityRegistry(r: CapabilityRegistry): void }).setCapabilityRegistry(registry);
   (tools as { setMemoryRecovery(s: unknown): void }).setMemoryRecovery(memoryService);
   return { tools, registry, memoryService };
+}
+
+/** Leave a known amount of room for the conversation after publishing the fixture's legacy wire tools. */
+export function legacyRotationLimit(registry: CapabilityRegistry, charsPerToken: number, dialogueTokens: number): number {
+  const tools = modelToolsAfterBindingRetirement(registry.currentCatalog());
+  const catalogTokens = Math.ceil(JSON.stringify({ messages: [], tools }).length / charsPerToken);
+  return catalogTokens + dialogueTokens;
 }
 
 /** S17b 批次3：测试装配的唯一目录来源（全部生产模块注册后的 currentCatalog）。

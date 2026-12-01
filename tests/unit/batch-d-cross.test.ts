@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { assembleTestTools, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
+import { assembleTestTools, legacyRotationLimit, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
 import { scriptedSdkInput } from '../helpers/sdk-query-input.ts';
 import { openDatabase } from '../../apps/host/src/db/connection.ts';
 import { migrate } from '../../apps/host/src/db/migrations.ts';
@@ -49,9 +49,6 @@ const textBody = (id: string, text: string) => sse({ id, choices: [{ delta: { co
 const frameStream = (body: string) => Readable.from(body.split('\n\n').filter((x) => x.length > 0).map((x) => enc.encode(`${x}\n\n`)));
 
 const mariposaOk: MariposaTransport = async () => ({ ok: false, code: 'CAPABILITY_NOT_FOUND', httpStatus: 404 });
-// Leave headroom for the expanded frozen tool definitions. The long second input
-// still crosses the soft gate, so this exercises the real selection and recovery paths.
-const SOFT = { windows: { soft_limit_tokens: 30_000 } };
 const dayAgo = (n: number): string => new Date(Date.now() - n * 86400_000).toISOString();
 
 function seedHist(db: ReturnType<typeof openDatabase>, id: string, content: string, seq: number, speaker: 'owner' | 'assistant', occurredAt: string): void {
@@ -66,6 +63,7 @@ async function driveSelectionWindow(ctx: {
   const s1 = ctx.messages.submitUserMessageWithTurn({ conversationId: 'c1', content: '今天聊点新的', clientMessageId: 'bd-m1', occurredAt: dayAgo(4) });
   ctx.supervisor.enqueue(s1.turnId);
   await ctx.supervisor.waitIdle();
+  assert.equal(ctx.db.prepare('SELECT state FROM turns WHERE id=?').get(s1.turnId)?.state, 'completed', '短输入先在旧窗完成');
   const win1 = ctx.windows.activeWindow('c1')!;
   seedHist(ctx.db, 'bd-h1', '十月早餐桌上的原话', 10, 'owner', dayAgo(3));
   seedHist(ctx.db, 'bd-h2', '第二天我们确认了菜单', 11, 'assistant', dayAgo(1));
@@ -106,7 +104,7 @@ function baseDeps(root: string, config: ReturnType<typeof buildConfig>) {
 test('BD-1 (SDK 投影): 首次开窗和旧轨迹重建时，引导语进入 systemPrompt，双方原话独立', async () => {
   const root = tempRoot('bd-sdk-');
   writeApprovedIdentity(root);
-  const config = buildConfig({ ...readyRuntimePatch(), runtime: { ...readyRuntimePatch().runtime, provider: 'openrouter', access_policy: 'subscription-first', model: 'claude-sonnet-4-6', subscription_proxy_url: 'http://127.0.0.1:1' }, openrouter: { model: 'anthropic/claude-sonnet-4.6' }, reminders: { enabled: false }, ...SOFT });
+  const config = buildConfig({ ...readyRuntimePatch(), runtime: { ...readyRuntimePatch().runtime, provider: 'openrouter', access_policy: 'subscription-first', model: 'claude-sonnet-4-6', subscription_proxy_url: 'http://127.0.0.1:1' }, openrouter: { model: 'anthropic/claude-sonnet-4.6' }, reminders: { enabled: false } });
   const d = baseDeps(root, config);
   const captures: Array<{ systemPrompt: string; frames: Array<{ type: string; message: { role: string; content: Array<{ type: string; text?: string }> } }> }> = [];
   const fakeQuery = ((input: { prompt: AsyncIterable<unknown>; options: { systemPrompt?: string | string[] } }) => {
@@ -190,8 +188,9 @@ test('BD-1 (SDK 投影): 首次开窗和旧轨迹重建时，引导语进入 sys
 test('BD-2 (API 投影): 同一选集场景 DS 信封——引导语 system 块原位出现，A 段正本不含引导语', async () => {
   const root = tempRoot('bd-api-');
   writeApprovedIdentity(root);
-  const config = buildConfig({ ...readyRuntimePatch(), runtime: { ...readyRuntimePatch().runtime, provider: 'deepseek' }, deepseek: { model: 'deepseek-chat' }, reminders: { enabled: false }, ...SOFT });
+  const config = buildConfig({ ...readyRuntimePatch(), runtime: { ...readyRuntimePatch().runtime, provider: 'deepseek' }, deepseek: { model: 'deepseek-chat' }, reminders: { enabled: false } });
   const d = baseDeps(root, config);
+  config.windows.soft_limit_tokens = legacyRotationLimit(d.registry, config.deepseek.estimate_chars_per_token, 760);
   const seen: Array<Record<string, unknown>> = [];
   const runner = new DeepSeekRunner({ retryMax: 0 }, (async (payload) => { seen.push(payload as Record<string, unknown>); return { status: 200, headers: new Map<string, string>(), body: frameStream(textBody('bd-api', '好的')) }; }) as OrTransport);
   const supervisor = new TurnSupervisor({ db: d.db, config, messages: d.messages, events: d.events, identity: d.identity, windows: d.windows, trajectory: d.trajectory, capabilities: new CapabilityMatrix(config), runnerSelection: { status: 'ok', runner }, reasoning: new ReasoningService(d.db, d.events), usage: new UsageCollector(d.db), routing: d.routing, logger: d.logger, tools: d.tools, reviews: d.reviews, checkpoint: d.checkpoint, selections: d.selections });

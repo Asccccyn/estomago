@@ -46,12 +46,12 @@ const T0 = '2026-10-19T09:00:00+08:00';
 const GOLDEN = path.join(import.meta.dirname, '..', 'golden', 'envelope-baseline.json');
 
 /** 挥发字段归一化：随机 id、时间戳、time_context 值——保留键与结构。 */
-export function canonicalize(payload: unknown): string {
-  payload = structuredClone(payload);
+export function canonicalize(payload: Record<string, unknown>): string {
+  const wire = structuredClone(payload);
   // 她 1021 P2：time_context 纯文本段体（分钟级时钟=挥发）在 stringify 前
   // 归一化（单层正则；旧 JSON 形态由下方七键规则处理）
   const NEW_TC = /\[time_context\](?:（[^）]*）)?\n(?:user_gap: PT(?:\d+H)?(?:\d+M)?\n)?\d{4}-\d{2}-\d{2} \d{2}:\d{2} (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) UTC(?:[+-]\d+(?::\d+)?)?/g;
-  const msgs = (payload as { messages?: Array<{ content?: unknown }> }).messages;
+  const msgs = wire.messages as Array<{ content?: unknown }>;
   if (Array.isArray(msgs)) {
     for (const m of msgs) {
       const c = m.content;
@@ -66,8 +66,10 @@ export function canonicalize(payload: unknown): string {
       }
     }
   }
-  let s = JSON.stringify(payload);
-  s = s.replace(/"(msg|turn|att|win|prq|gen|toolu|call|sfd|sfj|sub|evt|rev)_[A-Za-z0-9_-]+"/g, '"$1_<ID>"');
+  // Only message history contains volatile call IDs and times. Published tool schemas are compared verbatim.
+  let s = JSON.stringify(msgs);
+  s = s.replace(/"(msg|turn|att|win|prq|gen|toolu|sfd|sfj|sub|evt|rev)_[A-Za-z0-9_-]+"/g, '"$1_<ID>"');
+  s = s.replace(/"(id|tool_call_id)":"call_[A-Za-z0-9_-]+"/g, '"$1":"call_<ID>"');
   s = s.replace(/toolu_[A-Za-z0-9_]+/g, 'toolu_<ID>');
   s = s.replace(/es-(hold|recall|surface|read|open)-[0-9a-f]{8,}/g, 'es-$1-<ID>');
   // 她 1021 P2：time_context 纯文本段体（分钟级时钟=挥发）整体归一化；
@@ -80,7 +82,8 @@ export function canonicalize(payload: unknown): string {
   s = s.replace(/\\"daypart\\":\\"[^\\]*\\"/g, '\\"daypart\\":\\"<T>\\"');
   s = s.replace(/\\"elapsed_since_last_(user|assistant)_message\\":(null|\\"[^\\]*\\")/g, '\\"elapsed_since_last_$1_message\\":\\"<T>\\"');
   s = s.replace(/\\"crossed_business_date\\":(true|false)/g, '\\"crossed_business_date\\":<T>');
-  return s;
+  wire.messages = JSON.parse(s);
+  return JSON.stringify(wire);
 }
 
 function compose(root: string, transport: OrTransport, log: Array<Record<string, unknown>>) {

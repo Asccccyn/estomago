@@ -27,7 +27,7 @@ memories = [call('memory.hold', {'text': f'合成事件 {i}：AbC  原生空格�
     'original_title': f'合成{i}', 'categories': ['daily'], 'creation_mode': 'contemporaneous', **({'our_words':[{'speaker':'jiaming','text':'先前保存的合成原话 AbC'}]} if i==0 else {})})['memory_id'] for i in range(12)]
 for earlier, later in zip(memories, memories[1:]):
     call('memory.relations.link', {'from_memory': later, 'to_memory': earlier, 'relation_type': 'continuation_of'})
-plan = call('plan.create', {'title': '合成计划', 'link_memory_ids': [memories[0]]})
+plan = call('plan.create', {'title': '合成计划', 'due_at': '2099-12-31', 'link_memory_ids': [memories[0]]})
 item = call('i.item.create', {'content': '合成 I 条目', 'relations': [{'memory_id': memories[0], 'relation_type': 'related_to'}]})
 from mariposa.source import importer
 source_file = base/'sources.json'
