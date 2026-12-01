@@ -22,139 +22,6 @@
 			lastKnownFileType = text.xcconfig;
 			sourceTree = "<group>";
 		};
-		486E8D7E705CEA638CC9869A = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/antinomy.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		FE1D7C5E43D53D0D5662AC7A = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/calendar.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		63F5103CCA72ABD57687F161 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/chat.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		CA715E097C1546FA9F779820 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/cinema.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		86A64F76534B438C2868EDFA = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/constellation.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		FBCD9B5DA4AD3BF9B29423BD = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/daily.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		7C4FD749AB10131297E13578 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/else.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		73A72B4E3016C872490AA788 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/engine.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		A0F436191BA50BD99C432AB5 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/oido.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		F1DE03BA38C2D368A6CCCE0B = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/operation.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		98F33D068EAB25E4A0F3A1E1 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/universe.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		DAB2E0A34924D28069BBB4D4 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/cat-nav/v1/wishing.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		62F3F3C5EF9E67EE3B498F59 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/seasons/v1/autumn-peek.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		2EFB50ED02CBFDEAAD7AC916 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/seasons/v1/characters.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		2346A20BE6E6B239585F359C = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/seasons/v1/desktop-panorama-autumn-room.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		5A4E97A57FF39E2244B1DFD9 = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/seasons/v1/rolling.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		EBC963317245CB5B18C9A2BB = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/seasons/v1/season-poses.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		F5CFEA8C16B80CC82658F35A = {
-			isa = PBXFileReference;
-			path = ../web/src/home/assets/seasons/v1/walk-cycle.webp;
-			lastKnownFileType = image;
-			sourceTree = "<group>";
-		};
-		2C15AC378F23A278AA991716 = {
-			isa = PBXGroup;
-			name = "Homepage Artwork";
-			children = (
-				486E8D7E705CEA638CC9869A,
-				FE1D7C5E43D53D0D5662AC7A,
-				63F5103CCA72ABD57687F161,
-				CA715E097C1546FA9F779820,
-				86A64F76534B438C2868EDFA,
-				FBCD9B5DA4AD3BF9B29423BD,
-				7C4FD749AB10131297E13578,
-				73A72B4E3016C872490AA788,
-				A0F436191BA50BD99C432AB5,
-				F1DE03BA38C2D368A6CCCE0B,
-				98F33D068EAB25E4A0F3A1E1,
-				DAB2E0A34924D28069BBB4D4,
-				62F3F3C5EF9E67EE3B498F59,
-				2EFB50ED02CBFDEAAD7AC916,
-				2346A20BE6E6B239585F359C,
-				5A4E97A57FF39E2244B1DFD9,
-				EBC963317245CB5B18C9A2BB,
-				F5CFEA8C16B80CC82658F35A,
-			);
-			sourceTree = "<group>";
-		};
 		46B015A77DE7622436017964 = {
 			isa = PBXGroup;
 			name = Products;
@@ -168,7 +35,6 @@
 			children = (
 				E777BF7A6BE1E15B7D195E0F,
 				347F84AC4F386A6015AB3324,
-				2C15AC378F23A278AA991716,
 				46B015A77DE7622436017964,
 			);
 			sourceTree = "<group>";
@@ -187,100 +53,10 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		76F369F2D0A64D81DFB2A0D1 = {
-			isa = PBXBuildFile;
-			fileRef = 486E8D7E705CEA638CC9869A;
-		};
-		A99EFB01530B86368C7F348C = {
-			isa = PBXBuildFile;
-			fileRef = FE1D7C5E43D53D0D5662AC7A;
-		};
-		F2E177D895ADDBE255F6B608 = {
-			isa = PBXBuildFile;
-			fileRef = 63F5103CCA72ABD57687F161;
-		};
-		54DDE88FD8EF3E416F30FBD9 = {
-			isa = PBXBuildFile;
-			fileRef = CA715E097C1546FA9F779820;
-		};
-		9BAEC263B7309418DD0A93B8 = {
-			isa = PBXBuildFile;
-			fileRef = 86A64F76534B438C2868EDFA;
-		};
-		4E87487160E6945A59F5589C = {
-			isa = PBXBuildFile;
-			fileRef = FBCD9B5DA4AD3BF9B29423BD;
-		};
-		F15983E047C973862271BE83 = {
-			isa = PBXBuildFile;
-			fileRef = 7C4FD749AB10131297E13578;
-		};
-		472CFE29F6978BB69FC9A160 = {
-			isa = PBXBuildFile;
-			fileRef = 73A72B4E3016C872490AA788;
-		};
-		363940F1A97E19ADE2034B8F = {
-			isa = PBXBuildFile;
-			fileRef = A0F436191BA50BD99C432AB5;
-		};
-		134EB1C466C660878B66F45B = {
-			isa = PBXBuildFile;
-			fileRef = F1DE03BA38C2D368A6CCCE0B;
-		};
-		A8C3C8D459E9AF6124F63835 = {
-			isa = PBXBuildFile;
-			fileRef = 98F33D068EAB25E4A0F3A1E1;
-		};
-		59D73C9959FEC5CAE49A94D3 = {
-			isa = PBXBuildFile;
-			fileRef = DAB2E0A34924D28069BBB4D4;
-		};
-		873041A78C48A57D3ED83E96 = {
-			isa = PBXBuildFile;
-			fileRef = 62F3F3C5EF9E67EE3B498F59;
-		};
-		7F5B63BF1707135927536424 = {
-			isa = PBXBuildFile;
-			fileRef = 2EFB50ED02CBFDEAAD7AC916;
-		};
-		F1D6EE6FCBFABCC4AD634D1D = {
-			isa = PBXBuildFile;
-			fileRef = 2346A20BE6E6B239585F359C;
-		};
-		0ED547863B91915F5AC0CC0B = {
-			isa = PBXBuildFile;
-			fileRef = 5A4E97A57FF39E2244B1DFD9;
-		};
-		731953A5749930D8B2D7CA02 = {
-			isa = PBXBuildFile;
-			fileRef = EBC963317245CB5B18C9A2BB;
-		};
-		3F745D577CB3FD0A49DB27DC = {
-			isa = PBXBuildFile;
-			fileRef = F5CFEA8C16B80CC82658F35A;
-		};
 		F0A4517189AA3BACBB53AE27 = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				76F369F2D0A64D81DFB2A0D1,
-				A99EFB01530B86368C7F348C,
-				F2E177D895ADDBE255F6B608,
-				54DDE88FD8EF3E416F30FBD9,
-				9BAEC263B7309418DD0A93B8,
-				4E87487160E6945A59F5589C,
-				F15983E047C973862271BE83,
-				472CFE29F6978BB69FC9A160,
-				363940F1A97E19ADE2034B8F,
-				134EB1C466C660878B66F45B,
-				A8C3C8D459E9AF6124F63835,
-				59D73C9959FEC5CAE49A94D3,
-				873041A78C48A57D3ED83E96,
-				7F5B63BF1707135927536424,
-				F1D6EE6FCBFABCC4AD634D1D,
-				0ED547863B91915F5AC0CC0B,
-				731953A5749930D8B2D7CA02,
-				3F745D577CB3FD0A49DB27DC,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -291,8 +67,11 @@
 				PRODUCT_NAME = Estomago;
 				PRODUCT_BUNDLE_IDENTIFIER = net.owner.estomago;
 				MARKETING_VERSION = 1.0;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在聊天中录制语音或与char通话。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "拍摄要发到聊天或相册的照片。";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "保存你在 estómago 里选中的图片。";
 				INFOPLIST_KEY_CFBundleDisplayName = "estómago";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -309,8 +88,11 @@
 				PRODUCT_NAME = Estomago;
 				PRODUCT_BUNDLE_IDENTIFIER = net.owner.estomago;
 				MARKETING_VERSION = 1.0;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 4;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在聊天中录制语音或与char通话。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "拍摄要发到聊天或相册的照片。";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "保存你在 estómago 里选中的图片。";
 				INFOPLIST_KEY_CFBundleDisplayName = "estómago";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
