@@ -55,16 +55,13 @@ test('许愿星实际领域 DTO：六种读取、请求定位、所有写分支�
   wishstar_offer_star:{star_id:fixture.wishstar_offer_star.star_id},
   wishstar_accept_offer:{offer_id:fixture.wishstar_list_offers.incoming[0].id},
   wishstar_request_star:{},wishstar_respond_request:{request_id:requestId,decision:'give'},
-  wishstar_start_session:{special_date_id:fixture.wishstar_start_session.special_date_id},
-  wishstar_confirm_session:{session_id:fixture.wishstar_confirm_session.id},
-  wishstar_take_star:{session_id:fixture.wishstar_start_session.id},
-  wishstar_finish_session:{session_id:fixture.wishstar_finish_session.id},
+  wishstar_session:{action:'start',special_date_id:fixture.wishstar_start_session.special_date_id},
  };
  const writes=set.catalog.filter(s=>s.function.name.startsWith('wishstar_')&&!['wishstar_read','wishstar_reply_star'].includes(s.function.name));
  assert.deepEqual(Object.keys(args).sort(),writes.map(s=>s.function.name).sort(),'new actions require a real DTO case');
  for(const [name,input] of Object.entries(args)){
-  responseName=name;const result=await run(name,input);
-  if(name==='wishstar_take_star'||name==='wishstar_accept_offer'){
+  responseName=name==='wishstar_session'?'wishstar_start_session':name;const result=await run(name,input);
+  if(name==='wishstar_accept_offer'){
    assert.equal(result.content,fixture[name].content);assert.equal(result.state,'SHARED');
    assert.deepEqual(result.new_response_ids,[]);assert.ok(Array.isArray(result.responses));
   }
@@ -74,4 +71,11 @@ test('许愿星实际领域 DTO：六种读取、请求定位、所有写分支�
    assert.equal(result.status,fixture[name].status);
   }
  }
+ const session=fixture.wishstar_start_session.id;
+ for(const [action,legacy] of [['confirm','wishstar_confirm_session'],['take','wishstar_take_star'],['finish','wishstar_finish_session']]){
+  responseName=legacy;const value=await run('wishstar_session',{action,session_id:session});
+  if(action==='take')assert.equal(value.content,fixture[legacy].content);
+  else assert.equal(value.status,fixture[legacy].status);
+ }
+
 });

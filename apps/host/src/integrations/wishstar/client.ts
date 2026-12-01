@@ -172,6 +172,21 @@ export class WishstarClient {
     return this.getJson(path, token, signal);
   }
 
+  async partnerActivity(owner: boolean, before: number | null, signal: AbortSignal): Promise<WishstarResult> {
+    const path = '/api/activity?limit=200' + (before === null ? '' : '&before=' + before);
+    const token = owner ? this.ownerToken() : this.token(this.jiamingEnv);
+    if (!token) return {status: 503, body: {error_code: 'WISHSTAR_ACTIVITY_NOT_CONFIGURED'}};
+    if (owner) {
+      const failure = await this.ensureOwnerIdentity(token, signal);
+      if (failure) return failure;
+    }
+    const result = await this.getJson(path, token, signal);
+    if (result.status === 200 && result.body.viewer !== (owner ? 'qiaosheng' : 'jiaming')) {
+      return {status: 403, body: {error_code: 'WISHSTAR_ACTIVITY_IDENTITY_MISMATCH'}};
+    }
+    return result;
+  }
+
   /** 模型面：以 jiaming 身份转发（幂等键由调用方派生；可携带受信触发来源头；错误原样上抛状态码）。
    *  P7（四仓审计 20261106）：signal 贯穿 fetch 与响应体读取——取消只停止本地等待
    *  与读取，不撤回已发出的写；已发出但响应未读完=结果未知，由调用方沿幂等键接管。 */

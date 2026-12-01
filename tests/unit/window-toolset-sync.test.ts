@@ -94,3 +94,20 @@ test('已是最新的 ACTIVE 窗口：零写入', () => {
     assert.deepEqual(r.added, []);
   } finally { db.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('已启用的日记写入提升为常驻时只出现一次，读取仍可按需发现', t => {
+  const {db,root} = fixture();
+  t.after(() => {db.close(); fs.rmSync(root,{recursive:true,force:true});});
+  window(db,'diary-existing','ACTIVE');
+  db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('tools_initial_visible','[]','now')").run();
+  const catalog = fullToolCatalog();
+  freezeWindowTools(db,'diary-existing',catalog,'direct');
+  db.prepare("UPDATE window_toolsets SET activated_tools_json=? WHERE window_id=?").run('["diary_write"]','diary-existing');
+  db.prepare("DELETE FROM runtime_settings WHERE key='tools_initial_visible'").run();
+  syncWindowToolsetsToCurrent(db,catalog);
+  const active = storedToolset(db,'diary-existing')!;
+  assert.equal(active.groups.diary_write,'C');
+  assert.equal(active.tools.filter(tool => tool.function.name === 'diary_write').length,1);
+  assert.equal(active.groups.diary_read,'D');
+  assert.equal(syncWindowToolsetsToCurrent(db,catalog).refreshed,0);
+});

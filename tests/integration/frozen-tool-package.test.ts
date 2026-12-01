@@ -27,8 +27,7 @@ const examples: Record<string, Record<string, unknown>> = {
   chat_send_attachment:{asset_id:'synthetic',presentation:'image'},call_control:{action:'invite'},oido_analyze:{audio_ref:'est:synthetic'},
   chat_send_voice:{text:'合成语音'},media_search:{query:'合成图'},oido_get:{analysis_id:'synthetic'},transcript_read:{audio_ref:'est:synthetic'},
   identity_milestone_write:{operation:'read'},wishstar_write_star:{text:'合成星',visibility:'hidden',idempotency_key:'synthetic'},wishstar_read:{what:'dates'},
-  wishstar_start_session:{special_date_id:'synthetic'},wishstar_confirm_session:{session_id:'synthetic'},wishstar_take_star:{session_id:'synthetic'},
-  wishstar_finish_session:{session_id:'synthetic'},wishstar_request_star:{},wishstar_respond_request:{request_id:'synthetic',decision:'not_now'},
+  wishstar_session:{action:'start',special_date_id:'synthetic'},wishstar_request_star:{},wishstar_respond_request:{request_id:'synthetic',decision:'not_now'},
   wishstar_offer_star:{star_id:'synthetic'},wishstar_accept_offer:{offer_id:'synthetic'},
   memory_words_write:{action:'add',memory_id:'synthetic',refs:[{quote:'合成引语'}]},memory_relations:{action:'list',memory_id:'synthetic'},content_albums_read:{},media_view:{asset_ref:'est:synthetic'},content_creations_read:{},heartbeat_draw:{card_number:1},
 };
@@ -61,7 +60,7 @@ test('生产装配：独立 Profile 和锚点、十六项常驻、按需发现�
       if(n===1){
         const system=Array.isArray(input.options.systemPrompt)?input.options.systemPrompt.join('\n'):input.options.systemPrompt;
         assert.equal((system.match(/用 tool_catalog 的 query/g)??[]).length,1);
-        assert.equal((system.match(/^- [a-z_]+$/gm)??[]).length,16);
+        assert.equal((system.match(/^- [a-z_]+$/gm)??[]).length,17);
         assert.match(system,/^- chat_send_voice\n[^\n]*填 text/m);
         assert.match(system,/^- call_control\n[^\n]*action: invite/m);
         assert.doesNotMatch(system,/definition_id: td_|parameters: \{/);
@@ -129,10 +128,10 @@ test('生产装配：独立 Profile 和锚点、十六项常驻、按需发现�
     assert.deepEqual(frozen.catalog.map(tool => tool.function.name), order);
     assert.equal(frozen.groups.heartbeat_draw,'C');
     assert.equal(frozen.groups.background_complete,'D');
-    assert.equal(Object.values(frozen.groups).filter(g=>g==='C').length,16);
+    assert.equal(Object.values(frozen.groups).filter(g=>g==='C').length,17);
     assert.equal(frozen.groups.wishstar_reply_star,'D');
     assert.equal(frozen.groups.voice_design,'D');
-    assert.equal(Object.values(frozen.groups).filter(g=>g==='D').length,order.length-16-1);
+    assert.equal(Object.values(frozen.groups).filter(g=>g==='D').length,order.length-17-1);
     assert.deepEqual(Object.keys(frozen.groups).filter(name=>frozen.groups[name]==='T'),['context_review_complete']);
     assert.ok(frozen.initialText!.includes('memory_hold'));
     assert.ok(frozen.initialText!.includes('用 tool_catalog 的 query'));

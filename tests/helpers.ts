@@ -10,6 +10,7 @@ import { sha256Hex, genId } from '../apps/host/src/util/id.ts';
 import { buildPaths } from '../apps/host/src/config/paths.ts';
 import { CapabilityRegistry } from '../apps/host/src/capabilities/registry.ts';
 import { ModelToolBridge } from '../apps/host/src/capabilities/model-bridge.ts';
+import { registerActivity } from '../apps/host/src/modules/partner-activity/module.ts';
 import { registerOidoCapabilities } from '../apps/host/src/modules/oido/module.ts';
 import { OidoSourceRepository } from '../apps/host/src/modules/oido/source-repository.ts';
 import { registerMemoryCapabilities } from '../apps/host/src/modules/memory/module.ts';
@@ -229,6 +230,7 @@ export function assembleTestTools(deps: TestToolDeps): {
     archiveSync: (deps.archiveSync ?? null) as never,
     speakerLabels: deps.speakerLabels,
   });
+  registerActivity(registry, null);
   registerWishstarCapabilitiesInstance(registry, { wishstar: (deps.wishstar ?? null) as never });
   registerContentCapabilitiesInstance(registry, { contentClient: (deps.contentClient ?? null) as never, media: (deps.media ?? null) as never, contentOps: (deps.contentOps ?? null) as never });
   registerWakeCapabilitiesInstance(registry, { taskService: (deps.taskService ?? null) as never });

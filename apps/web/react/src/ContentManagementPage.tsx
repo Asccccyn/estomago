@@ -236,7 +236,17 @@ function HeartbeatStatus({ refreshVersion }: { refreshVersion: number }) {
 
 export default function ContentManagementPage({ mode }: { mode: Mode }) {
   const notes = mode === 'heartbeat'
-  const targetNote = notes ? new URLSearchParams(location.search).get('note') : null
+  const targetNote = new URLSearchParams(location.search).get(notes ? 'note' : 'post')
+  const targetComment = notes ? null : new URLSearchParams(location.search).get('comment')
+  const [linkedComment, setLinkedComment] = useState<string | null>(null)
+  useEffect(() => {
+    if (!targetNote || !targetComment) return
+    const controller = new AbortController()
+    void readContent<{body?:string}>('/api/v1/content/partner-comment/' + encodeURIComponent(targetNote) + '/' + encodeURIComponent(targetComment),
+      {signal:controller.signal}).then(comment => { if (!controller.signal.aborted) setLinkedComment(comment.body || '评论已撤回') })
+      .catch(() => { if (!controller.signal.aborted) setLinkedComment('这条评论目前无法打开') })
+    return () => controller.abort()
+  },[targetNote,targetComment])
   const noun = notes ? '留言' : '帖子'
   const path = notes ? '/api/v1/content/future-notes' : '/api/v1/content/posts'
   const [layer, setLayer] = useState<Layer>('daily')
@@ -500,7 +510,8 @@ export default function ContentManagementPage({ mode }: { mode: Mode }) {
         {loading && <p role="status" className={mutedClass}>读取中…</p>}
         {!loading && !listError && !items.length && <p className={mutedClass}>{notes ? noteView === 'used' ? '还没有已使用的留言。' : '还没有待用的留言。' : '这里还没有日常。'}</p>}
         {items.map(entry => <article key={entry.id} className={`${cardClass} space-y-3 ${targetNote === entry.id ? 'ring-2 ring-[#85462f]' : ''}`}>
-          {targetNote === entry.id && <p className={mutedClass}>从朋友圈定位的原留言</p>}
+          {targetNote === entry.id && linkedComment && <blockquote className="whitespace-pre-wrap border-l-2 pl-3">{linkedComment}</blockquote>}
+          {targetNote === entry.id && <p className={mutedClass}>{notes ? '从朋友圈定位的原留言' : '从新动态打开的原帖'}</p>}
           <header className="flex flex-wrap items-center justify-between gap-2">
             <span className={mutedClass}>{entry.kind === 'reference' ? entry.origin === 'chat' ? '聊天里抽的牌' : '心跳' : authorLabel(entry.author)} · {dateLabel(entry.published_at ?? entry.created_at)}</span>
             {entry.kind !== 'reference' && entry.revision > 1 && <span className={mutedClass}>已编辑</span>}

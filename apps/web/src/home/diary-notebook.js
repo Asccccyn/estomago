@@ -352,7 +352,9 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     }
   }
 
-  function renderCard(item) {
+  let linkedEntry = new URLSearchParams(location.search).get("entry")
+
+  function renderCard(item, expanded = false) {
     const card = make("article", undefined, "card diary-card")
     const copy = make("div")
     const tag = make("span", authorLabels[item.author] || item.author, "tag")
@@ -487,6 +489,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     delBtn.disabled = !knownAuthor
     actions.append(read, edit, pin, delBtn)
     card.append(copy, actions, status, detailBox)
+    if (expanded) read.click()
     return card
   }
 
@@ -518,7 +521,18 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       if (epoch !== loadEpoch || nextAuthor !== author) return
       const box = element("diary-items")
       box.querySelector("button.diary-load-more")?.remove()
-      for (const item of result.items || []) box.append(renderCard(item))
+      let items = result.items || []
+      const target = !append && linkedEntry
+      if (target && !items.some(item => item.memory_id === target)) {
+        const detail = await request("diary/" + encodeURIComponent(target) + "?mark_read=false")
+        if (epoch !== loadEpoch) return
+        items = [detail, ...items]
+      }
+      if (target) {
+        linkedEntry = null
+        items = [...items.filter(item => item.memory_id === target), ...items.filter(item => item.memory_id !== target)]
+      }
+      for (const item of items) box.append(renderCard(item, item.memory_id === target))
       cursor = result.next_cursor || null; showSummary(result.pin_summary)
       if (cursor) {
         const more = makeButton("加载更多日记", () => {

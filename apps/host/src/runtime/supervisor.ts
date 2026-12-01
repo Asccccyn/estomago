@@ -110,6 +110,7 @@ export type SupervisorDeps = {
   supervisor?: TurnSupervisor; // 启动恢复重派用（recoverSchedule 静态方法无 this；实例注入后才可 enqueue）
   selections?: import('../context/manual-selection.ts').ManualSelectionService; // WP3（2026-10-08）：人工历史选集——新窗历史携带的唯一来源
   contentClient?: import('../integrations/content/client.ts').ContentClient | null; // 相册重构 P5：携带集合读取/消费（未装配=无携带注入，如实降级不阻塞聊天）
+  partnerActivity?: import('../modules/partner-activity/service.ts').PartnerActivity;
   collectChatNotices?: (room: string, windowId: string, signal: AbortSignal) => Promise<void>;
   archives?: import('../modules/archives/service.ts').ArchiveService; // 相册重构 P4：存档一次性通知（装配期投递）
   // P04.5：开窗资料窄端口（BootstrapPort=三个 bootstrap 读原语的结构子集）——
@@ -558,6 +559,7 @@ export class TurnSupervisor {
 
     // —— 尾部 host 事件（05/04：宿主事件口径，不伪造用户消息；一次冻结，续轮不重生成）——
     let tailNote: string;
+    let activityReceipts: string[] | undefined;
     if (opts.kind === 'keepwarm') {
       if (!d.heartbeat) return { outcome: 'failed', result_code: 'HEARTBEAT_RUNTIME_UNAVAILABLE' };
       const offered = toolset.protocol === 'deferred' || toolset.onDemand ? toolset.catalog : toolset.tools;
@@ -580,7 +582,10 @@ export class TurnSupervisor {
           ? 'HEARTBEAT_DECK_UNPREPARED' : 'HEARTBEAT_SOURCE_UNAVAILABLE',
           ...(prepared.unavailable?.length ? { detail: '读取不可用的来源：' + prepared.unavailable.join(',') } : {}) };
       }
-      heartbeatHostText = tailNote = prepared.hostText;
+      const activity = opts.conversationId === 'primary' ? await d.partnerActivity?.forModel() : null;
+      if (yieldRequested() || controller.signal.aborted || opts.isCancelRequested()) return {outcome:'noop',result_code:'KEEPWARM_YIELDED'};
+      heartbeatHostText = tailNote = prepared.hostText + (activity?.text ? '\n' + activity.text : '');
+      activityReceipts = activity?.receipts;
     } else {
       const mergedPayload = { ...JSON.parse(taskRow.payload_json) as Record<string, unknown>, ...opts.payload };
       const note = typeof mergedPayload.note === 'string' ? mergedPayload.note : '';
@@ -647,7 +652,7 @@ export class TurnSupervisor {
     let toolCallsObserved = 0;
     let sawReasoningBlock = false;
     const loop = await this.runOrToolLoop({
-      envelope, purpose: opts.kind === 'keepwarm' ? 'cache_keepalive' : 'proactive_turn', activeReviewId: null,
+      envelope, purpose: opts.kind === 'keepwarm' ? 'cache_keepalive' : 'proactive_turn', activeReviewId: null, activityReceipts,
       conversationId: opts.conversationId, windowId: window.id, turnId, attemptId, controller,
       onEvent: (ev: import('../../../../packages/contracts/src/sdk-events.ts').SdkNormalizedEvent, reqCtx?: ModelRequestContext) => {
         // 后台回合不发聊天气泡/思考流；用量照常入账（§05.6：后台无 handleEvent，此处最小挂钩）
@@ -771,14 +776,17 @@ export class TurnSupervisor {
   }
 
   private confirmModelRequest(o: Pick<Parameters<TurnSupervisor['runOrToolLoop']>[0],
-    'conversationId' | 'windowId' | 'turnId' | 'attemptId' | 'purpose' | 'background' | 'heartbeatMode' | 'heartbeatHostText' | 'morningWake' | 'flushChatTail'>, input: {
+    'conversationId' | 'windowId' | 'turnId' | 'attemptId' | 'purpose' | 'background' | 'heartbeatMode' | 'heartbeatHostText' | 'morningWake' | 'flushChatTail' | 'activityReceipts'>, input: {
     requestId: string; round: number; attemptIndex: number; generationId: string | null;
     messages: OrMessage[]; confirmedSeen: ManifestEntry[];
   }): void {
     const { db, trajectory, heartbeat } = this.d;
     const { requestId, round, attemptIndex, generationId, messages, confirmedSeen } = input;
-    const markSent = () => db.prepare('UPDATE provider_requests SET sent_at = COALESCE(sent_at, ?), attempt_no = COALESCE(attempt_no, ?), generation_id = COALESCE(?, generation_id) WHERE id = ?')
+    const markSent = () => {
+      db.prepare('UPDATE provider_requests SET sent_at = COALESCE(sent_at, ?), attempt_no = COALESCE(attempt_no, ?), generation_id = COALESCE(?, generation_id) WHERE id = ?')
       .run(new Date().toISOString(), attemptIndex, generationId ?? null, requestId);
+      if (round === 0 && o.activityReceipts?.length) this.d.partnerActivity?.confirmInTx('jiaming', o.activityReceipts);
+    };
     const { turnId } = o;
     if (round === 0 && (o.heartbeatMode === 'draw' || o.heartbeatMode === 'exhausted_keepwarm' || o.morningWake) && turnId && trajectory) {
       // Confirm the first invitation and its recoverable prefix together, before publication.
@@ -789,6 +797,8 @@ export class TurnSupervisor {
           batch: { tail: [], sentMessages: messages }, confirmedSeen, heartbeatHostText: o.heartbeatHostText,
         });
       });
+    } else if (round === 0 && o.activityReceipts?.length) {
+      tx(db, markSent);
     } else {
       markSent();
     }
@@ -856,6 +866,7 @@ export class TurnSupervisor {
     previousEnvelope?: OrRequestEnvelope | null; // 跨轮 previousPayload（轨迹正本；首轮后由循环内部接管）
     scopedTaskTools?: boolean; // 任务专属工具与主会话使用不同工具前缀。
     completionManifest?: readonly ManifestEntry[];
+    activityReceipts?: string[];
     heartbeatMode?: HeartbeatMode;
     heartbeatHostText?: string;
     morningWake?: boolean;
@@ -3167,7 +3178,9 @@ export class TurnSupervisor {
     // ALB-11（审计 2026-11-08，03 §4.2）：宿主一次性通知在下一次正常请求尾部追加为
     // 独立 system 数据块（与浮现注入同一追加位；不进冻结轨迹前缀、不改历史）。取出
     // 不立即标记——按本轮实际投递证据在终态收口（confirmNoticesDelivered）。
-    if (inputMessage && this.d.collectChatNotices) {
+    const activity = inputMessage?.speaker === 'owner' && turn.conversation_id === 'primary' && !this.isCallTurnMessage(inputMessage.id)
+      ? await d.partnerActivity?.forModel() : null;
+    if (inputMessage && this.d.collectChatNotices && (!d.partnerActivity || activity?.legacyReading)) {
       try {
         await this.d.collectChatNotices(turn.conversation_id, window.id, runToken.controller.signal);
       } catch {
@@ -3176,6 +3189,7 @@ export class TurnSupervisor {
     }
     const pendingNoticeBatch = this.d.archives ? this.d.archives.takePendingNotices(turn.conversation_id, true) : [];
     const hostNoticeMessages: OrMessage[] = pendingNoticeBatch.map((n) => ({ role: 'system', content: [{ type: 'text', text: n.text }] }) as OrMessage);
+    if (activity?.text) hostNoticeMessages.push({role:'user',content:[{type:'text',text:activity.text}]});
     const orMessages: OrMessage[] = [...orBaseMessages, ...hostMemory, ...hostNoticeMessages,
       { role: 'user', content: tailProjection.blocks } as OrMessage];
     // R2：四类驱动均为信封驱动；RUNTIME_NOT_READY/IDENTITY 门已在此前返回，dv 必非空
@@ -3595,7 +3609,7 @@ export class TurnSupervisor {
       }
       // OR：工具循环（§8.2）——含 grace fence、跨轮 append-only 断言；错误已由循环收口为终态
       const loop = await this.runOrToolLoop({
-        envelope: orEnvelope, purpose: 'chat', activeReviewId: null,
+        envelope: orEnvelope, purpose: 'chat', activeReviewId: null, activityReceipts: activity?.receipts,
         ...(inputMessage ? { inputBinding: { messageId: inputMessage.id, revision: effective.revision } } : {}),
         voiceObservations: tailProjection.observations,
         conversationId: turn.conversation_id, windowId: window.id,

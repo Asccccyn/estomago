@@ -48,6 +48,10 @@ export class AntinomyClient {
       const { tools } = await client.listTools(undefined, { signal: lifetime });
       const identity = tools.find(tool => tool.name === 'get_active_participant');
       const remote = tools.find(tool => tool.name === name);
+      if (!remote && name === 'shared_reading_activity' && client.getServerVersion()?.name === 'reading-nook-study'
+          && identity?.annotations?.readOnlyHint === true) {
+        return fail('READING_ACTIVITY_NOT_INSTALLED', '书房尚未升级统一动态接口。');
+      }
       if (client.getServerVersion()?.name !== 'reading-nook-study' || identity?.annotations?.readOnlyHint !== true ||
           !remote || remote.annotations?.readOnlyHint !== !write ||
           !validateArgsAgainstSchema(args, remote.inputSchema).ok) {

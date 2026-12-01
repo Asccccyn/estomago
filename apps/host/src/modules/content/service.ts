@@ -58,12 +58,19 @@ export class ContentToolsService {
   }
 
 
-  async contentPostsList(args: { cursor?: string; limit?: number; presentation?: string }, ctx: ToolExecContext): Promise<ToolExecResult> {
+  async contentPostsList(args: { cursor?: string; limit?: number; presentation?: string; post_id?: string; comment_id?: string }, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.contentClient) return { ok: false, output: { error_code: 'INTEGRATION_UNCONFIGURED' } };
     const budget = Math.min(ctx.remainingResultBytes?.() ?? POST_PAGE_BYTES, POST_PAGE_BYTES);
     try {
-      if (args.cursor?.startsWith(POST_BODY_CURSOR_PREFIX)) {
-        const cursor = decodePostBodyCursor(args.cursor);
+      if (args.comment_id) {
+        if (!args.post_id) return postsReadFailed('打开评论需要所属 post_id。');
+        const result = await contentForward(this.contentClient,{method:'GET',actor:'jiaming',signal:ctx.signal,
+          path:'/api/v1/content/partner-comment/'+encodeURIComponent(args.post_id)+'/'+encodeURIComponent(args.comment_id)});
+        if (result.bodyFailed || result.status !== 200) return postsReadFailed('这条评论目前无法读取。');
+        return {ok:true,output:result.body as Record<string,unknown>};
+      }
+      if (args.post_id || args.cursor?.startsWith(POST_BODY_CURSOR_PREFIX)) {
+        const cursor = args.post_id ? {id:args.post_id,revision:null,offset:0} : decodePostBodyCursor(args.cursor!);
         if (!cursor) return postsReadFailed('帖子正文游标无效；请从帖子列表重新取得正文游标。');
         const r = await contentForward(this.contentClient, {
           method: 'GET', path: `/api/v1/content/posts/${encodeURIComponent(cursor.id)}`, actor: 'jiaming', signal: ctx.signal,
@@ -71,7 +78,7 @@ export class ContentToolsService {
         if (r.bodyFailed) return postsReadFailed('内容服务响应不完整（正文传输失败）。');
         if (r.status !== 200) return postsReadFailed(`读取帖子失败（HTTP ${r.status}）。`);
         const post = r.body as Partial<PostListItem> | null;
-        if (post?.id !== cursor.id || post.revision !== cursor.revision || typeof post.body !== 'string') {
+        if (post?.id !== cursor.id || typeof post.revision !== 'number' || cursor.revision !== null && post.revision !== cursor.revision || typeof post.body !== 'string' || post.deleted === true) {
           return postsReadFailed('帖子已修改、删除或正文不可用；请重新读取帖子列表。');
         }
         const { pageText, nextOffset, done } = sliceByByteBudget(post.body, cursor.offset, Math.floor(budget / 2), 512);
@@ -136,21 +143,21 @@ export class ContentToolsService {
   /** M06（包1 2026-11-15）：作品集读取入口——content creations 全量分页。图片作品给
    *  asset_ref（media_view 看图/发送用）；SVG/HTML 给 preview_ref 沙箱入口（模型不直接
    *  看图）。复用 content 正本 API，不另建检索；截断两 flavor 同 RR4-A 口径如实报失败。 */
-  async contentCreationsRead(args: { cursor?: string; limit?: number }, _ctx: ToolExecContext): Promise<ToolExecResult> {
+  async contentCreationsRead(args: { cursor?: string; limit?: number; creation_id?: string }, ctx: ToolExecContext): Promise<ToolExecResult> {
     if (!this.contentClient) return { ok: false, output: { error_code: 'INTEGRATION_UNCONFIGURED', detail: '内容服务未启用' } };
     const params = new URLSearchParams();
     if (args.limit && args.limit > 0 && args.limit <= 100) params.set('limit', String(Math.floor(args.limit)));
     if (args.cursor) params.set('cursor', args.cursor);
     let r: Awaited<ReturnType<typeof contentForward>>;
     try {
-      r = await contentForward(this.contentClient, { method: 'GET', actor: 'jiaming', path: `/api/v1/content/creations?${params}` });
+      r = await contentForward(this.contentClient, { method: 'GET', actor: 'jiaming', signal: ctx.signal, path: args.creation_id ? '/api/v1/content/creations/' + encodeURIComponent(args.creation_id) : `/api/v1/content/creations?${params}` });
     } catch {
       return { ok: false, output: { error_code: 'CREATIONS_READ_FAILED', detail: '内容服务暂不可达（正文传输失败）' } };
     }
     if (r.bodyFailed) return { ok: false, output: { error_code: 'CREATIONS_READ_FAILED', detail: '内容服务响应不完整（正文传输失败）' } };
     if (r.status !== 200) return { ok: false, output: { error_code: 'CREATIONS_READ_FAILED', detail: `content ${r.status}` } };
     const b = r.body as { items?: Array<Record<string, unknown>>; next_cursor?: string | null; has_more?: boolean };
-    const items = (b.items ?? []).map((it) => {
+    const items = (args.creation_id ? [r.body as Record<string,unknown>] : b.items ?? []).map((it) => {
       const workKind = typeof it.work_kind === 'string' ? it.work_kind : null;
       const workAssetId = typeof it.work_asset_id === 'string' ? it.work_asset_id : null;
       return {

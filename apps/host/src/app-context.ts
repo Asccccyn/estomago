@@ -426,17 +426,24 @@ export class Host {
     // 未迁工具继续走 HostToolExecutor 旧路径（集合不相交），旧路径不作为新路径回退。
     const capabilityRegistry = new (await import('./capabilities/registry.ts')).CapabilityRegistry();
     const antinomy = opts.config.integrations.antinomy;
+    let readingClient: import('./integrations/antinomy/client.ts').AntinomyClient | null = null;
     let collectChatNotices: ((room: string, windowId: string, signal: AbortSignal) => Promise<void>) | undefined;
     if (antinomy.base_url) {
       const { AntinomyClient } = await import('./integrations/antinomy/client.ts');
       const { registerAntinomyCapabilities } = await import('./modules/antinomy/module.ts');
       const client = new AntinomyClient(antinomy.base_url, antinomy.credential_ref);
+      readingClient = client;
       registerAntinomyCapabilities(capabilityRegistry, client);
       const notices = await import('./integrations/antinomy/notices.ts');
       collectChatNotices = (room, windowId, signal) => notices.collectReadingNotices(db, client, room, windowId, signal);
     }
     // 包4 §6.2（03_PROJECTION_MIGRATION）：模型可见说话人标签统一取身份配置
     // 的双方真实姓名（宿主用户/char）——memory/conversation 域投影共用同一份。
+    const { PartnerActivity } = await import('./modules/partner-activity/service.ts');
+    const { activitySources } = await import('./modules/partner-activity/sources.ts');
+    const partnerActivity = new PartnerActivity(db, activitySources(db, {diary: modelMariposaClient, stars: wishstar,
+      content: contentClient, reading: readingClient, readingUrl: antinomy.base_url}));
+    (await import('./modules/partner-activity/module.ts')).registerActivity(capabilityRegistry, partnerActivity);
     const speakerLabels = (await import('./identity/speaker-labels.ts')).speakerLabelsFromConfig(opts.config);
     // P04.2-4：memory 域（14 工具；同一服务实例供换窗评审恢复窄委托）
     const memoryService = (await import('./modules/memory/module.ts')).registerMemoryCapabilities(capabilityRegistry, {
@@ -491,7 +498,7 @@ export class Host {
     if (process.env.ESTOMAGO_TEST_MODE !== '1' || dailyFixture) dailyMemory.install();
     const heartbeat = new HeartbeatRuntime(db, contentClient, media, archives, messages, events, {
       wishstar, memory: modelMariposaClient,
-      extensions: [livingRoom, ...(opts.heartbeatSources ?? [])],
+      extensions: [livingRoom, ...(readingClient ? [(await import('./modules/heartbeat/reading-source.ts')).readingHighlightSource(readingClient)] : []), ...(opts.heartbeatSources ?? [])],
       dailyMemorySelection: dailyMemory.read,
     });
     contentOps?.setSourceMutationGuard((path, operation) => heartbeat.guardSourceMutation(path, operation));
@@ -501,7 +508,7 @@ export class Host {
       wishstar, replyTarget: (ref, ctx) => heartbeat.replyTarget(ref, ctx),
     });
     const supervisor = new TurnSupervisor({
-      collectChatNotices,
+      collectChatNotices, partnerActivity,
       mediaTools,
       wishstar,
       voiceObservations: voiceObsService,
@@ -608,6 +615,7 @@ export class Host {
       selections,
       settings,
       sourceBinding,
+      partnerActivity,
       calendarMariposa: modelMariposaClient,
       calendarWishstar: wishstar,
       alerts,

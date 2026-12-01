@@ -15,6 +15,8 @@ function star(v: Obj): Obj {
 export function projectWishstarToolResult(name: string, v: Obj): Obj {
   switch (name) {
     case 'wishstar_hidden_stars': return {items:rows(v.items).map(star)};
+    case 'wishstar_bottle': return {bottle: Number(v.partner_private_count) > 0 ? '对方的私人瓶子里有星星。' : '对方的私人瓶子现在是空的。'};
+    case 'wishstar_shared_detail': return star(v);
     case 'wishstar_shared_stars': return {items:rows(v.items).map(star)};
     case 'wishstar_special_dates': return {items:rows(v.items).map(d=>pick(d,['id','name','month','day','year','type','active']))};
     case 'wishstar_list_offers': return {incoming:rows(v.incoming).map(offer),outgoing:rows(v.outgoing).map(offer)};

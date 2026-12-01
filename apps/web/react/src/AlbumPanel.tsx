@@ -51,7 +51,8 @@ function opId(prefix: string): string {
 }
 
 export default function AlbumPanel({ onClose, initialTab = 'creations' }: { onClose: () => void; initialTab?: TabKey }) {
-  const [tab, setTab] = useState<TabKey>(initialTab)
+  const linkedCreation = new URLSearchParams(location.search).get('creation')
+  const [tab, setTab] = useState<TabKey>(linkedCreation ? 'creations' : initialTab)
   const [viewing, setViewing] = useState<{ src: string; alt: string; fromAssistant: boolean } | null>(null)
   const [mutating, setMutating] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -89,6 +90,13 @@ export default function AlbumPanel({ onClose, initialTab = 'creations' }: { onCl
         `${path}?limit=50${suffix}`, { signal: controller.signal })
       if (requests.current.get(scope) !== controller) return
       if (status !== 200) throw new Error(`${COLLECTION_LABELS[scope]}读取失败 ${status}`)
+      if (!cursor && scope === 'creations' && linkedCreation) {
+        const target = await jfetch<Creation>(path + '/' + encodeURIComponent(linkedCreation), {signal:controller.signal})
+        if (target.status !== 200) throw Error('这件作品目前无法打开')
+        if (requests.current.get(scope) !== controller) return
+        const match = target.body as CollectionRows[C]
+        body.items = [match, ...(body.items || []).filter(row => row.id !== linkedCreation)]
+      }
       setCollections(prev => ({ ...prev, [scope]: { loading: false, page: {
         items: [...(cursor ? prev[scope]?.page?.items ?? [] : []), ...(body.items ?? [])],
         cursor: body.next_cursor ?? null, hasMore: body.has_more === true,
@@ -100,7 +108,7 @@ export default function AlbumPanel({ onClose, initialTab = 'creations' }: { onCl
     } finally {
       if (requests.current.get(scope) === controller) requests.current.delete(scope)
     }
-  }, [])
+  }, [linkedCreation])
   useEffect(() => {
     setErr(null)
     void load(collection)

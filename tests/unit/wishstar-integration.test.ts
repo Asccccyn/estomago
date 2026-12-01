@@ -138,11 +138,11 @@ test('F08 写星新窗只认 text；已冻结旧窗仍按 content 原样写同�
   } finally { db.close(); }
 });
 
-test('wishstar_start_session：路径绑定 special_date_id', async () => {
+test('wishstar_session.start：路径绑定 special_date_id', async () => {
   const calls: ForwardCall[] = [];
   const { tools, db } = makeTools(calls, () => ({ status: 200, body: { id: 'sess_1', status: 'invited' } }));
   try {
-    const out = await tools.execute('wishstar_start_session', { special_date_id: 'sd_79' }, CTX as never);
+    const out = await tools.execute('wishstar_session', { action: 'start', special_date_id: 'sd_79' }, CTX as never);
     assert.equal(out.ok, true);
     assert.equal(calls[0]!.path, '/api/sessions');
     assert.deepEqual(calls[0]!.body, { special_date_id: 'sd_79' });
@@ -184,7 +184,7 @@ test('wishstar_read(what=shared)：转发共同瓶列表，对方写的可见星
 test('错误如实：403 拒绝原样上抛；未配置=INTEGRATION_UNCONFIGURED', async () => {
   const { tools, db } = makeTools([], () => ({ status: 403, body: { detail: '纪念日只能在当天发起' } }));
   try {
-    const out = await tools.execute('wishstar_start_session', { special_date_id: 'sd_x' }, CTX as never);
+    const out = await tools.execute('wishstar_session', { action: 'start', special_date_id: 'sd_x' }, CTX as never);
     assert.equal(out.ok, false);
     assert.equal((out.output as { error_code: string }).error_code, 'WISHSTAR_403');
   } finally { db.close(); }

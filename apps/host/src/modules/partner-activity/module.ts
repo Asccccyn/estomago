@@ -1,0 +1,22 @@
+import { toolCapability } from '../../capabilities/domain-factory.ts';
+import type { CapabilityRegistry } from '../../capabilities/registry.ts';
+import { PRIMARY_CONVERSATION } from '../../messages/constants.ts';
+import type { PartnerActivity } from './service.ts';
+
+export function registerActivity(registry: CapabilityRegistry, feed: PartnerActivity | null): void {
+  registry.register(toolCapability({
+    owner: 'partner-activity', id: 'partner_activity_list', baselineOrder: 77, group: 'D',
+    memoryOnlyAllowed: false, free: true, label: '查看乔乔的新动态',
+    definition: {type:'function',function:{name:'partner_activity_list',description:'翻看乔乔留给你的动态和准确打开方式，包含以前推迟查看的内容。',
+      parameters:{type:'object',additionalProperties:false,properties:{after:{type:'string',maxLength:256}}}}},
+    async run(input, ctx) {
+      if (!feed || ctx.roomId !== PRIMARY_CONVERSATION) return {ok:false,output:{error_code:'PARTNER_ACTIVITY_UNAVAILABLE'}};
+      const {rows, unavailable} = await feed.read('jiaming');
+      const pos = typeof input.after === 'string' ? rows.findIndex(row => row.key === input.after) : -1;
+      if (input.after && pos < 0) return {ok:false,output:{error_code:'ACTIVITY_CURSOR_EXPIRED'}};
+      const page = rows.slice(pos+1,pos+13);
+      return {ok:true,output:{items:page.map(row => ({label:row.label,open:row.open,...(row.at ? {at:row.at} : {})})),
+        next_cursor:pos+1+page.length < rows.length ? page.at(-1)?.key : null, ...(unavailable.length ? {unavailable} : {})}};
+    }, toModel: value => value as Record<string, unknown>,
+  }));
+}

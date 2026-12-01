@@ -29,6 +29,19 @@ const LIMIT_MAX = 100;
 export const CONTENT_RESOURCE_TYPES = ['post', 'comment', 'album_entry', 'creation', 'future_note', 'conversation_archive'] as const;
 export type ResourceType = (typeof CONTENT_RESOURCE_TYPES)[number];
 
+// Every new content type must declare whether counterpart discovery is appropriate.
+const partnerContentSources: Record<ResourceType,string | null> = {
+  post: `SELECT 'post' kind,id,updated_at changed_at,id target,NULL asset_id,revision FROM feed_posts
+    WHERE author_actor=? AND deleted_at IS NULL AND id NOT IN (SELECT post_id FROM feed_heartbeat_references)`,
+  comment: `SELECT 'comment',c.id,c.updated_at,c.post_id,NULL,c.revision FROM feed_comments c JOIN feed_posts p ON p.id=c.post_id
+    WHERE c.author_actor=? AND c.deleted_at IS NULL AND p.deleted_at IS NULL`,
+  album_entry: `SELECT 'album',id,created_at,kind,asset_id,1 FROM album_entries WHERE added_by_actor=? AND deleted_at IS NULL`,
+  creation: `SELECT 'creation',id,updated_at,id,work_asset_id,revision FROM creations WHERE creator_actor=? AND deleted_at IS NULL
+    AND id NOT IN (SELECT creation_id FROM raster_creation_album_migrations)`,
+  future_note: null, // Reserved for a later heartbeat card.
+  conversation_archive: null, // The archive coordinator owns its existing delivery receipt.
+};
+
 export class ContentError extends Error {
   readonly status: number;
   readonly code: string;
@@ -1065,6 +1078,28 @@ export class ContentServer {
       const rt = decodeURIComponent(m2[1]!) as ResourceType;
       if (!(CONTENT_RESOURCE_TYPES as readonly string[]).includes(rt)) return { status: 400, body: { error: { code: 'bad_resource_type', message: `resource_type 必须是 ${CONTENT_RESOURCE_TYPES.join('|')}` } } };
       return { status: 200, body: this.referenceSnapshot(rt, decodeURIComponent(m2[2]!)) };
+    }
+
+    // The feed is derived from committed, currently visible domain rows. Drafts, replayed
+    // commands, carry changes and heartbeat mirror posts do not create partner activity.
+    const commentTarget = /^GET \/api\/v1\/content\/partner-comment\/([^/]+)\/([^/]+)$/.exec(route);
+    if (commentTarget) {
+      const comment = this.commentRow(decodeURIComponent(commentTarget[2]!));
+      if (comment.post_id !== decodeURIComponent(commentTarget[1]!) || comment.deleted_at || this.postRow(String(comment.post_id)).deleted_at)
+        throw new ContentError(404,'COMMENT_UNAVAILABLE','当前评论不可读');
+      return {status:200,body:this.commentDto(comment)};
+    }
+    if (route === 'GET /internal/partner-activity') {
+      const author = actor === 'qiaosheng' ? 'jiaming' : 'qiaosheng';
+      const cursor = this.decodeCursor(url.searchParams.get('cursor'));
+      const selections = Object.values(partnerContentSources).filter((sql): sql is string => sql !== null);
+      const rows = this.db.prepare(`SELECT * FROM (${selections.join(' UNION ALL ')}
+      ) WHERE (? IS NULL OR changed_at < ? OR (changed_at = ? AND id < ?))
+      ORDER BY changed_at DESC,id DESC LIMIT 201`).all(...selections.map(() => author),
+        cursor?.after ?? null,cursor?.after ?? null,cursor?.after ?? null,cursor?.id ?? null) as Array<{id:string;changed_at:string}>;
+      const items = rows.slice(0, 200), last = items.at(-1);
+      return {status: 200, body: {items, next_cursor: rows.length > 200 && last
+        ? Buffer.from(JSON.stringify({after: last.changed_at, id: last.id})).toString('base64url') : null}};
     }
 
     // —— 朋友圈：posts / comments（读） ——

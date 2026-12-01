@@ -2213,4 +2213,15 @@ CREATE UNIQUE INDEX idx_heartbeat_card_delivered ON heartbeat_draw_operations(de
 `,
 });
 
+MIGRATIONS.push({
+  version: 97, name: 'partner-activity-delivery',
+  sql: `CREATE TABLE partner_activity_delivery(
+    viewer TEXT NOT NULL CHECK(viewer IN ('qiaosheng','jiaming')),
+    item_key TEXT NOT NULL, revision TEXT NOT NULL, receipt TEXT NOT NULL UNIQUE,
+    delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(viewer,item_key)
+  );
+  CREATE TABLE partner_activity_start(started_at TEXT NOT NULL);
+  INSERT INTO partner_activity_start VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'));`,
+});
+
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

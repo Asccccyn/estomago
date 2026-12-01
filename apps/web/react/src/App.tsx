@@ -1,3 +1,4 @@
+import { PartnerActivityButton } from './PartnerActivity'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { shouldSendOnKeydown } from '../../src/composer-logic.js'
 import { useEstomago } from './useEstomago'
@@ -584,6 +585,7 @@ export default function App() {
               className="text-[17px] font-medium tracking-tight outline-none focus:bg-black/5">宇宙发明小机</h1>
           </div>
           <div className="flex">
+            <PartnerActivityButton />
             <HistoryDatePicker date={state.historyDate} timezone={state.historyTimezone} busy={state.historyLoading}
               disabled={editing !== null || state.selectionMode} onPick={jumpToDate} />
             <SystemAlertsButton unread={state.unreadAlerts} open={state.openAlerts}

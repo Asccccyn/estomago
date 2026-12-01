@@ -47,6 +47,7 @@ import { storedToolset } from '../runtime/tool-discovery.ts';
 import { ZASHIDELE_MOMENTS_PATH, type ZashideleMoments } from '../integrations/zashidele/moments.ts';
 
 export type RequestDeps = {
+  partnerActivity?: import('../modules/partner-activity/service.ts').PartnerActivity;
   sourceBinding?: import('../modules/sourcebinding/service.ts').SourceBindingService;
   calendarMariposa?: import('../integrations/mariposa/client.ts').MariposaClient;
   calendarWishstar?: import('../integrations/wishstar/client.ts').WishstarClient | null;
@@ -209,6 +210,9 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     const mutating = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
     if (mutating && !d.auth.originAllowed(req, String(req.headers.host ?? ''))) {
       return json(res, 403, { error: { code: 'bad_origin', message: 'Origin 校验失败' } });
+    }
+    if (route === 'GET /api/v1/partner-activity' || route === 'POST /api/v1/partner-activity/received') {
+      return await handlePartnerActivity(req, res, d, url);
     }
     if (route === 'GET /api/v1/auth/session') {
       return json(res, 200, { authenticated: true });
@@ -437,6 +441,7 @@ import { handleConversationRoutes } from './routes/conversations.ts';
 import { handleOidoUiRoutes } from './routes/oido-ui.ts';
 import { handleRuntimeSettingsRoutes } from './routes/runtime-settings.ts';
 import { handleContextSelectionRoutes } from './routes/context-selection.ts';
+import { handlePartnerActivity } from './routes/partner-activity.ts';
 import { handleCalendarRoutes } from './routes/calendar.ts';
 import { handleAssetsRoutes } from './routes/assets.ts';
 import { handleDialRoutes } from './routes/dial.ts';

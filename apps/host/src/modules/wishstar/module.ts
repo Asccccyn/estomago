@@ -186,7 +186,29 @@ export const WISHSTARNOTIFICATIONS_DEFINITION: HostToolSpec = {
   };
 
 export const WISHSTARREAD_DEFINITION: HostToolSpec = {
-  type:'function',function:{name:'wishstar_read',description:'读取自己的私人星、纪念日、待收星、开星请求、通知或我们的瓶子。hidden=自己的私人星，dates=特殊日期（发起仪式所需 id），offers=递星列表（收星所需 id），requests=开星请求（回应所需 id），notifications=通知，shared=我们的瓶子里两人可见的星（含对方写进来的可见星正文）；读取不打开对方的星。',parameters:{type:'object',properties:{what:{type:'string',enum:Object.keys(WISHSTAR_READ_ACTIONS)}},required:['what'],additionalProperties:false}},
+  type:'function',function:{name:'wishstar_read',description:'读取自己的私人星、纪念日、待收星、开星请求、通知或我们的瓶子。bottle=只看对方瓶子的状态，hidden=自己的私人星，dates=特殊日期（发起仪式所需 id），offers=递星列表（收星所需 id），requests=开星请求（回应所需 id），notifications=通知，shared=我们的瓶子里两人可见的星（含对方写进来的可见星正文）；带 star_id 时只打开这颗已共享星；隐藏星沿原交换流程。',parameters:{type:'object',properties:{what:{type:'string',enum:Object.keys(WISHSTAR_READ_ACTIONS)},star_id:{type:'string',minLength:1,maxLength:64}},required:['what'],additionalProperties:false,if:{required:['star_id']},then:{properties:{what:{const:'shared'}}}}},
+};
+
+const SESSION_OPERATIONS = {
+  start: 'wishstar_start_session', confirm: 'wishstar_confirm_session',
+  take: 'wishstar_take_star', finish: 'wishstar_finish_session',
+} as const;
+type SessionAction = keyof typeof SESSION_OPERATIONS;
+const sessionId = { type: 'string', minLength: 1, maxLength: 64 };
+const sessionDefinition: HostToolSpec = {
+  type: 'function', function: {
+    name: 'wishstar_session',
+    description: '共同拆星。start 用 special_date_id 邀请对方，confirm 用 session_id 确认，take 轮到你时只拆一颗，finish 结束。每次只选一个动作。',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['action'],
+      properties: { action: { type: 'string', enum: Object.keys(SESSION_OPERATIONS) },
+        special_date_id: sessionId, session_id: sessionId },
+      oneOf: [
+        { properties: { action: { const: 'start' } }, required: ['special_date_id'], not: { required: ['session_id'] } },
+        { properties: { action: { enum: ['confirm', 'take', 'finish'] } }, required: ['session_id'], not: { required: ['special_date_id'] } },
+      ],
+    },
+  },
 };
 
 export type WishstarModuleDeps = {
@@ -196,6 +218,13 @@ export type WishstarModuleDeps = {
 
 export function registerWishstarCapabilities(registry: { register(d: CapabilityDescriptor<any, any>): void }, deps: WishstarModuleDeps): void {
   const service = new WishstarService(deps);
+  registry.register(toolCapability({
+    owner: 'wishstar', id: 'wishstar_session', group: 'D', baselineOrder: 38, definition: sessionDefinition,
+    memoryOnlyAllowed: false, label: '共同拆星',
+    quote: (db, input) => quoteBackgroundTool(db, SESSION_OPERATIONS[input?.action as SessionAction] ?? 'wishstar_session'),
+    run: (input, ctx) => service.wishstarTool(SESSION_OPERATIONS[input.action as SessionAction], input, ctx),
+    toModel: (value, input) => projectWishstarToolResult(SESSION_OPERATIONS[input.action as SessionAction], value as Record<string, unknown>),
+  }));
   registry.register(toolCapability({
     owner: 'wishstar', id: 'wishstar_reply_star', group: 'D', baselineOrder: 62,
     heartbeatAction: 'star_reply',
@@ -233,25 +262,25 @@ export function registerWishstarCapabilities(registry: { register(d: CapabilityD
   }));
   registry.register(toolCapability({
     owner: 'wishstar',
-    id: 'wishstar_start_session', baselineOrder: 38, definition: () => WISHSTARSTARTSESSION_DEFINITION, memoryOnlyAllowed: false, label: '发起拆星仪式',
+    id: 'wishstar_start_session', legacyOnly: true, replacedBy: 'wishstar_session', baselineOrder: 38, definition: () => WISHSTARSTARTSESSION_DEFINITION, memoryOnlyAllowed: false, label: '发起拆星仪式',
     run: (input: Record<string, unknown>, ctx) => service.wishstarTool('wishstar_start_session', input, ctx),
     toModel: (value) => projectWishstarToolResult('wishstar_start_session',value as Record<string,unknown>),
   }));
   registry.register(toolCapability({
     owner: 'wishstar',
-    id: 'wishstar_confirm_session', baselineOrder: 39, definition: () => WISHSTARCONFIRMSESSION_DEFINITION, memoryOnlyAllowed: false, label: '确认拆星仪式',
+    id: 'wishstar_confirm_session', legacyOnly: true, replacedBy: 'wishstar_session', baselineOrder: 39, definition: () => WISHSTARCONFIRMSESSION_DEFINITION, memoryOnlyAllowed: false, label: '确认拆星仪式',
     run: (input: Record<string, unknown>, ctx) => service.wishstarTool('wishstar_confirm_session', input, ctx),
     toModel: (value) => projectWishstarToolResult('wishstar_confirm_session',value as Record<string,unknown>),
   }));
   registry.register(toolCapability({
     owner: 'wishstar',
-    id: 'wishstar_take_star', baselineOrder: 40, definition: () => WISHSTARTAKESTAR_DEFINITION, memoryOnlyAllowed: false, label: '拆开一颗星',
+    id: 'wishstar_take_star', legacyOnly: true, replacedBy: 'wishstar_session', baselineOrder: 40, definition: () => WISHSTARTAKESTAR_DEFINITION, memoryOnlyAllowed: false, label: '拆开一颗星',
     run: (input: Record<string, unknown>, ctx) => service.wishstarTool('wishstar_take_star', input, ctx),
     toModel: (value) => projectWishstarToolResult('wishstar_take_star',value as Record<string,unknown>),
   }));
   registry.register(toolCapability({
     owner: 'wishstar',
-    id: 'wishstar_finish_session', baselineOrder: 41, definition: () => WISHSTARFINISHSESSION_DEFINITION, memoryOnlyAllowed: false, label: '完成拆星',
+    id: 'wishstar_finish_session', legacyOnly: true, replacedBy: 'wishstar_session', baselineOrder: 41, definition: () => WISHSTARFINISHSESSION_DEFINITION, memoryOnlyAllowed: false, label: '完成拆星',
     run: (input: Record<string, unknown>, ctx) => service.wishstarTool('wishstar_finish_session', input, ctx),
     toModel: (value) => projectWishstarToolResult('wishstar_finish_session',value as Record<string,unknown>),
   }));
@@ -297,8 +326,8 @@ export function registerWishstarCapabilities(registry: { register(d: CapabilityD
   }));
   registry.register(toolCapability({owner:'wishstar',id:'wishstar_read',baselineOrder:36,definition:WISHSTARREAD_DEFINITION,memoryOnlyAllowed:false,label:'读许愿星',
     quote:(db,input)=>quoteBackgroundTool(db,input?.what==='requests'?'wishstar_read':WISHSTAR_READ_ACTIONS[input!.what as keyof typeof WISHSTAR_READ_ACTIONS]),
-    run:(input:Record<string,unknown>,ctx)=>service.wishstarTool(WISHSTAR_READ_ACTIONS[input.what as keyof typeof WISHSTAR_READ_ACTIONS],{},ctx),
-    toModel:(value,input)=>projectWishstarToolResult(WISHSTAR_READ_ACTIONS[input.what as keyof typeof WISHSTAR_READ_ACTIONS],value as Record<string,unknown>),
+    run:(input:Record<string,unknown>,ctx)=>service.wishstarTool(input.star_id ? 'wishstar_shared_detail' : WISHSTAR_READ_ACTIONS[input.what as keyof typeof WISHSTAR_READ_ACTIONS],input,ctx),
+    toModel:(value,input)=>projectWishstarToolResult(input.star_id ? 'wishstar_shared_detail' : WISHSTAR_READ_ACTIONS[input.what as keyof typeof WISHSTAR_READ_ACTIONS],value as Record<string,unknown>),
   }));
 
 }

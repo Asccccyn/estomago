@@ -1201,3 +1201,23 @@ test('T-B02/T-D01: 抽卡之后在同一逻辑轮里继续发话、写记忆、�
   assert.equal(String(db.prepare("SELECT payload_ref FROM outbox WHERE target='content_heartbeat_projection'").get()?.payload_ref).includes(privateText), false);
   void heartbeat;
 });
+
+test('已到点的心跳携带新动态一次，忽略后普通私聊不重复提示',async t => {
+  let saved=false;
+  t.mock.method(WishstarClient.prototype,'partnerActivity',async () => ({status:200,body:{viewer:'jiaming',
+    items:saved ? [{id:'bottle',kind:'bottle',revision:'synthetic-change'}] : [], next_cursor:null}}));
+  const ctx=await fixture(t,CARDS,'available',0,{wishstar:true});
+  await ctx.chat('建立活动窗口');
+  const previous=ctx.wire.length;
+  saved=true;
+  assert.equal(ctx.wire.length,previous);
+  ctx.elapsed();ctx.replies.push(noop());
+  await ctx.scheduler.tick();
+  const invite=ctx.wire[previous]!.messages.findLast(message => message.role==='user');
+  assert.match(text(invite),/乔乔的私人瓶子有了新星/);
+  assert.doesNotMatch(text(invite),/synthetic-change/);
+  assert.equal(ctx.host.db.prepare("SELECT delivered FROM partner_activity_delivery WHERE viewer='jiaming' AND item_key='star:bottle'").get()?.delivered,1);
+  await ctx.chat('自然回到聊天');
+  const notices=ctx.wire.at(-1)!.messages.filter(m=>text(m).includes('乔乔的私人瓶子有了新星'));
+  assert.equal(notices.length,1,'只有已经送达的历史记录');
+});

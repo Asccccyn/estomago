@@ -55,7 +55,7 @@ export function diaryDefinition(name: DiaryToolName): HostToolSpec {
   const inputs = actions.map(action => {
     const s = schema(action);
     if (name === 'diary_read' && action === 'list') {
-      const { unread_only: _unread, ...restProps } = s.properties;
+      const { unread_only: _unread, references_only: _references, ...restProps } = s.properties;
       return { ...s, properties: { ...restProps, include_read: includeReadSchema } };
     }
     if (name === 'diary_read' && action === 'get') {

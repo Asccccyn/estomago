@@ -9,7 +9,7 @@ import { originTriggerFromContext, type OriginTrigger } from '../../runtime/orig
 export const WISHSTAR_READ_ACTIONS = {
   hidden:'wishstar_hidden_stars', dates:'wishstar_special_dates',
   offers:'wishstar_list_offers', notifications:'wishstar_notifications', requests:'wishstar_requests',
-  shared:'wishstar_shared_stars',
+  shared:'wishstar_shared_stars', bottle:'wishstar_bottle',
 } as const;
 
 const STAR_UNKNOWN_DETAIL = '写星可能已经提交。用相同参数和原 idempotency_key 重试以取得原星 ID。';
@@ -99,6 +99,8 @@ export class WishstarService {
       wishstar_accept_offer: { method: 'POST', path: `/api/offers/${encodeURIComponent(String(args.offer_id))}/accept`, write: true },
       wishstar_notifications: { method: 'POST', path: '/api/notifications/consume', write: true },
       wishstar_requests: { method: 'GET', path: '/api/requests', write: false },
+      wishstar_bottle: {method:'GET',path:'/api/bottles/counts',write:false},
+      wishstar_shared_detail: { method: 'GET', path: '/api/stars/shared/' + encodeURIComponent(String(args.star_id)), write: false },
       wishstar_shared_stars: { method: 'GET', path: '/api/stars/shared', write: false },
     };
     const call = calls[name];

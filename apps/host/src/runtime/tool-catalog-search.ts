@@ -5,6 +5,7 @@ import { definitionId } from '../capabilities/definition.ts';
 type ToolIntent = { label: string; ability?: string; phrases: readonly string[] };
 
 const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
+  ['partner_activity_list', { ability: '我可以查看乔乔留下的新动态，找到想打开的那一条', label: '查看乔乔的新动态', phrases: ['新动态', '之前的提醒', '她留下了什么', '稍后看', '查动态'] }],
   ['diary_read', { ability: '我可以按标题日期翻阅未读或历史日记，挑中后再读正文、心情和我们的话', label: '读日记', phrases: ['日记', '看日记', '未读日记', '翻日记本', '她的日记', '我的日记', '已pin日记', '携带的日记'] }],
   ['diary_write', { ability: '我可以写日记（含轻量心情和我们的话），也可以原地覆盖修订已有日记', label: '写日记', phrases: ['写日记', '日记本', '改日记', '编辑日记', '修订日记', '日记心情'] }],
   ['diary_pin', { ability: '我可以选择两人的日记带入开窗，或取消携带', label: '选择携带日记', phrases: ['pin日记', '固定日记', '取消pin', '取消携带', '开窗日记', '日记上限', '带入日记', '置顶日记'] }],
@@ -262,6 +263,7 @@ const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
     label: "我想看自己的私星、纪念日、送星、通知、要星请求或我们共同瓶里的星",
     phrases: ["看星星", "我的星", "读星", "看自己的私星", "看开星请求", "看送星", "读许愿星通知", "看纪念日", "我们的瓶子", "共同瓶", "瓶子里的星", "瓶子里的星星", "看瓶子里的星", "读可见的星", "她写进瓶子的星"],
   }],
+  ['wishstar_session', { ability: '我可以发起或确认拆星仪式、轮流拆一颗星或结束仪式', label: '共同拆星', phrases: ['拆星', '纪念日仪式', '确认拆星邀请', '轮到我拆星', '结束仪式'] }],
   ['wishstar_start_session', {
     ability: '我可以发起拆星仪式',
     label: "我想为纪念日开一场拆星仪式",

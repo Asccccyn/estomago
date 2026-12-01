@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "e79b500fbec2e9f7556431be56a6b1c46ca56bc7",
+  "baselineCommit": "5233791e38bf0d91404aa624806c634c5cb3eb2a",
   "order": [
     "memory_hold",
     "memory_recall",
@@ -38,10 +38,7 @@
     "identity_milestone_write",
     "wishstar_write_star",
     "wishstar_read",
-    "wishstar_start_session",
-    "wishstar_confirm_session",
-    "wishstar_take_star",
-    "wishstar_finish_session",
+    "wishstar_session",
     "wishstar_request_star",
     "wishstar_respond_request",
     "wishstar_offer_star",
@@ -59,6 +56,7 @@
     "heartbeat_draw",
     "wishstar_reply_star",
     "voice_design",
+    "partner_activity_list",
     "diary_read",
     "diary_write",
     "diary_pin",
@@ -87,7 +85,7 @@
     "episode_apply": "td_fcaf0a0ae3eb215d6c1fe2e6",
     "content_post_create": "td_a27af894b09daf6df7d8947f",
     "content_comment_create": "td_faa9b14f2ad3453b6ed588d7",
-    "content_posts_list": "td_9527ab5aae9ba4a1f0db41f4",
+    "content_posts_list": "td_f1c94d7e56af8e1ddc2fd705",
     "creation_save_artifact": "td_7c1b28e11ed14c01132f915b",
     "wake_manage": "td_b2764e2e84d37e720c9b5687",
     "background_complete": "td_1b8e66dc7581261882524764",
@@ -106,11 +104,8 @@
     "oido_compare": "td_531c45af21260ea69a6c0fcf",
     "identity_milestone_write": "td_577aa1ab143661c5df508978",
     "wishstar_write_star": "td_c2196a8721a1bb683de5725d",
-    "wishstar_read": "td_f027eafc50a236f6ef2ce952",
-    "wishstar_start_session": "td_df84e69a2d3c58c1a54c5e2e",
-    "wishstar_confirm_session": "td_6951feebfb5af5208310cfa5",
-    "wishstar_take_star": "td_68e969661d67af8556bc0f9e",
-    "wishstar_finish_session": "td_7fbd981db8b93999e59c4056",
+    "wishstar_read": "td_4891c8ebda17ea6f676086f7",
+    "wishstar_session": "td_43619b43983573eb50322633",
     "wishstar_request_star": "td_3f3cc552874f36a1092ee51b",
     "wishstar_respond_request": "td_f1a72da08a2eeb883646ec12",
     "wishstar_offer_star": "td_bb605a24b331b6dc1c2d88f8",
@@ -123,17 +118,18 @@
     "content_albums_read": "td_0fc69806072ab8aa2d59be74",
     "content_album_entry_write": "td_228924fc50dbf03f78332239",
     "media_view": "td_f72b71bbef701e3714320c82",
-    "content_creations_read": "td_439172e960f2ab11a08f7703",
+    "content_creations_read": "td_c2f22e81d371e1651d2e03ab",
     "archives_search": "td_249b4a683b8cc293ef4a3163",
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
     "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78",
     "voice_design": "td_db3f3d958947fb4fe33c9e6f",
+    "partner_activity_list": "td_643297382e7b43005417dd94",
     "diary_read": "td_390c21b86fb73e0d87f614a8",
     "diary_write": "td_070d6d718bcbe6f2ec0e74d5",
     "diary_pin": "td_54a143f0e0417466e48a6fc7",
     "diary_delete": "td_a421232a47eee7de8f5bf3b8"
   },
-  "toolsSha256": "8be9a047d6de46c9cf5f36006f06b3329e026fd9ff6884dabc06b1bd1385f453",
+  "toolsSha256": "f767a991564c0c352936412e42adccde306f60a2aec82fd3aaa82da023d1e4da",
   "tools": [
     {
       "type": "function",
@@ -1383,10 +1379,20 @@
       "type": "function",
       "function": {
         "name": "content_posts_list",
-        "description": "列出私密朋友圈帖子（分页）。",
+        "description": "分页列出朋友圈，也可用 post_id 打开原帖，另带 comment_id 读取该条评论。",
         "parameters": {
           "type": "object",
           "properties": {
+            "post_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "comment_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
             "cursor": {
               "type": "string"
             },
@@ -2074,7 +2080,7 @@
       "type": "function",
       "function": {
         "name": "wishstar_read",
-        "description": "读取自己的私人星、纪念日、待收星、开星请求、通知或我们的瓶子。hidden=自己的私人星，dates=特殊日期（发起仪式所需 id），offers=递星列表（收星所需 id），requests=开星请求（回应所需 id），notifications=通知，shared=我们的瓶子里两人可见的星（含对方写进来的可见星正文）；读取不打开对方的星。",
+        "description": "读取自己的私人星、纪念日、待收星、开星请求、通知或我们的瓶子。bottle=只看对方瓶子的状态，hidden=自己的私人星，dates=特殊日期（发起仪式所需 id），offers=递星列表（收星所需 id），requests=开星请求（回应所需 id），notifications=通知，shared=我们的瓶子里两人可见的星（含对方写进来的可见星正文）；带 star_id 时只打开这颗已共享星；隐藏星沿原交换流程。",
         "parameters": {
           "type": "object",
           "properties": {
@@ -2086,99 +2092,103 @@
                 "offers",
                 "notifications",
                 "requests",
-                "shared"
+                "shared",
+                "bottle"
               ]
+            },
+            "star_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
             }
           },
           "required": [
             "what"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "if": {
+            "required": [
+              "star_id"
+            ]
+          },
+          "then": {
+            "properties": {
+              "what": {
+                "const": "shared"
+              }
+            }
+          }
         }
       }
     },
     {
       "type": "function",
       "function": {
-        "name": "wishstar_start_session",
-        "description": "邀请宿主用户开启一轮共同拆星（纪念日仪式）。必须带 special_date_id；纪念日只能在当天发起，双方额度按当天 0 点冻结；确认前不打开任何星。",
+        "name": "wishstar_session",
+        "description": "共同拆星。start 用 special_date_id 邀请对方，confirm 用 session_id 确认，take 轮到你时只拆一颗，finish 结束。每次只选一个动作。",
         "parameters": {
           "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action"
+          ],
           "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "start",
+                "confirm",
+                "take",
+                "finish"
+              ]
+            },
             "special_date_id": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 64,
-              "description": "绑定的特殊日期 id（wishstar_read(what=dates) 的 id）"
-            }
-          },
-          "required": [
-            "special_date_id"
-          ],
-          "additionalProperties": false
-        }
-      }
-    },
-    {
-      "type": "function",
-      "function": {
-        "name": "wishstar_confirm_session",
-        "description": "确认参与拆星仪式（对方发起后你这边确认；双方确认后才能开始拆星）。",
-        "parameters": {
-          "type": "object",
-          "properties": {
+              "maxLength": 64
+            },
             "session_id": {
               "type": "string",
               "minLength": 1,
               "maxLength": 64
             }
           },
-          "required": [
-            "session_id"
-          ],
-          "additionalProperties": false
-        }
-      }
-    },
-    {
-      "type": "function",
-      "function": {
-        "name": "wishstar_take_star",
-        "description": "在拆星仪式中拆开下一颗星（双方轮流）。",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "session_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
+          "oneOf": [
+            {
+              "properties": {
+                "action": {
+                  "const": "start"
+                }
+              },
+              "required": [
+                "special_date_id"
+              ],
+              "not": {
+                "required": [
+                  "session_id"
+                ]
+              }
+            },
+            {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "confirm",
+                    "take",
+                    "finish"
+                  ]
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "not": {
+                "required": [
+                  "special_date_id"
+                ]
+              }
             }
-          },
-          "required": [
-            "session_id"
-          ],
-          "additionalProperties": false
-        }
-      }
-    },
-    {
-      "type": "function",
-      "function": {
-        "name": "wishstar_finish_session",
-        "description": "完成本轮拆星仪式。",
-        "parameters": {
-          "type": "object",
-          "properties": {
-            "session_id": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            }
-          },
-          "required": [
-            "session_id"
-          ],
-          "additionalProperties": false
+          ]
         }
       }
     },
@@ -2790,6 +2800,12 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "creation_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "打开指定作品"
+            },
             "cursor": {
               "type": "string",
               "minLength": 1,
@@ -2999,6 +3015,23 @@
             "action"
           ],
           "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "partner_activity_list",
+        "description": "翻看乔乔留给你的动态和准确打开方式，包含以前推迟查看的内容。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "after": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
         }
       }
     },

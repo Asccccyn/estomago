@@ -121,7 +121,7 @@ test('新窗可按当前目录展示的原用途回查，并由 define 单独启
   const f = fixture(t);
   const { tools, ctx, db } = f;
   const snapshot = storedToolset(db, ctx.windowId)!;
-  const name = 'wishstar_confirm_session';
+  const name = 'wishstar_session';
   // The opened window can carry wording from an earlier release.
   const summaries = { ...snapshot.summaries, plans_read: '我可以打开这扇窗保存的计划目录' };
   db.prepare('UPDATE window_toolsets SET tool_summaries_json = ? WHERE window_id = ?')
@@ -142,7 +142,7 @@ test('新窗可按当前目录展示的原用途回查，并由 define 单独启
   assert.deepEqual(storedToolset(db, ctx.windowId), frozen);
   assert.deepEqual(f.wishstarCalls, []);
 
-  const args = { session_id: 'synthetic-session' };
+  const args = { action: 'confirm', session_id: 'synthetic-session' };
   assert.equal((await tools.execute(name, args, ctx)).output.error_code, 'TOOL_NOT_IN_WINDOW');
   const defined = await tools.execute('tool_define', { name }, ctx);
   assert.equal(defined.activatedTool?.function.name, name);

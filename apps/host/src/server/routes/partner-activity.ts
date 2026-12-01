@@ -1,0 +1,25 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { RequestDeps } from '../http.ts';
+import { json, readJson } from '../http-leaf.ts';
+
+export async function handlePartnerActivity(req: IncomingMessage, res: ServerResponse, d: RequestDeps, url: URL) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  const feed = d.partnerActivity;
+  if (!feed) return json(res,503,{error:{code:'activity_unavailable'}});
+  if (req.method === 'POST') {
+    const body = await readJson(req,d,64_000) as {receipts?:unknown} | null;
+    if (!Array.isArray(body?.receipts) || body.receipts.length > 500 || !body.receipts.every(id => typeof id === 'string' && id.length <= 128))
+      return json(res,400,{error:{code:'invalid_receipts'}});
+    feed.confirm('qiaosheng',body.receipts);
+    return json(res,200,{ok:true});
+  }
+  const {rows,unavailable} = await feed.read('qiaosheng');
+  const after = url.searchParams.get('after');
+  const start = after ? rows.findIndex(row => row.key === after) : -1;
+  if (after && start < 0) return json(res,409,{error:{code:'activity_cursor_expired'}});
+  const page = rows.slice(start+1,start+41);
+  const pending = rows.filter(row => row.pending);
+  return json(res,200,{items:page.map(({key,label,href,at,pending,receipt}) => ({key,label,href,...(at ? {at} : {}),...(pending ? {receipt} : {})})),
+    pending:after ? [] : pending.map(({receipt,label,href}) => ({receipt,label,href})),
+    next_cursor:start+1+page.length < rows.length ? page.at(-1)?.key : null,unavailable});
+}

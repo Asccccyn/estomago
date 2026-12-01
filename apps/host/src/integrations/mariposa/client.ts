@@ -610,13 +610,14 @@ export class MariposaClient {
   }
 
   async diaryList(
-    args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; pinned?: boolean; unread_only?: boolean; limit?: number; cursor_date?: string | null; cursor?: DiaryCursor } = {},
+    args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; pinned?: boolean; unread_only?: boolean; references_only?: boolean; limit?: number; cursor_date?: string | null; cursor?: DiaryCursor } = {},
     opts: { owner?: boolean; signal?: AbortSignal } = {},
   ): Promise<MariposaCallResult> {
     return this.transport(opts.owner ? 'memory.diary.owner.list' : 'memory.diary.list', {
       ...(args.author ? { author: args.author } : {}),
       ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
       ...(typeof args.unread_only === 'boolean' ? { unread_only: args.unread_only } : {}),
+      ...(args.references_only ? {references_only: true} : {}),
       ...(args.cursor_date !== undefined ? { cursor_date: args.cursor_date } : {}),
       ...(args.limit ? { limit: args.limit } : {}),
       ...(args.cursor ? { cursor: args.cursor } : {}),
