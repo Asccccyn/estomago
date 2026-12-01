@@ -23,7 +23,7 @@ test('old diary choices cannot enter heartbeat memory cards; explicit delivered 
 
 test('isolated diary heartbeat source draws all diaries with 64KB cap and preserves unread on bind', async () => {
   const signal = new AbortController().signal;
-  const longText = '长日记内容'.repeat(2000); // ~30 KB > 16 KB ordinary limit, < 64 KB diary limit
+  let longText = '长日记内容'.repeat(2000); // ~30 KB > 16 KB ordinary limit, < 64 KB diary limit
   const markReadCalls: boolean[] = [];
   const sources = new HeartbeatSources(null, {} as never, {} as never, {} as never, {
     memory: {
@@ -56,6 +56,12 @@ test('isolated diary heartbeat source draws all diaries with 64KB cap and preser
     assert.ok(resolved.text.includes('今天风很轻'));
   }
   assert.deepEqual(markReadCalls, [false, false], 'resolving a card supplies content before the provider has confirmed delivery');
+  if (resolved.status !== 'available') assert.fail();
+  const overhead = Buffer.byteLength(resolved.text) - Buffer.byteLength(longText);
+  longText = '字' + 'x'.repeat(65_536 - overhead - 3);
+  assert.equal((await sources.choose('primary', () => true, signal, [], '2026-11-30')).length, 1);
+  longText += 'x';
+  assert.equal((await sources.choose('primary', () => true, signal, [], '2026-11-30')).length, 0);
 });
 
 test('diary sampling visits the final page and refuses a partially traversed pool', async () => {

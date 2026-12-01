@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { migrate } from '../../apps/host/src/db/migrations.ts';
 import { sha256Hex } from '../../apps/host/src/util/id.ts';
-import { unreadSurfaceItem, windowCoverage } from '../../apps/host/src/memory-surfacing/window-coverage.ts';
+import { diaryCoverage, unreadSurfaceItem, windowCoverage, windowDiaryIds } from '../../apps/host/src/memory-surfacing/window-coverage.ts';
 import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client.ts';
 import { MemoryToolsService } from '../../apps/host/src/modules/memory/service.ts';
 import { WindowTrajectoryService } from '../../apps/host/src/runtime/window-trajectory.ts';
@@ -79,6 +79,30 @@ test('取消在会话否定与原文二轮之间生效，二轮不发起', async
     });
     assert.equal(result.ok, false);
     assert.deepEqual(calls, ['memory.recall.reject']);
+  } finally { db.close(); }
+});
+
+test('冻结的 pin 正文随重启后请求实际送达才生效，离开有效上下文后不再算已知', () => {
+  const db = new DatabaseSync(':memory:');
+  migrate(db, sha256Hex);
+  try {
+    db.prepare("INSERT INTO conversations(id,created_at) VALUES('c1',?)").run(at);
+    db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES('w1','c1','ACTIVE',?,?)").run(at,at);
+    const opening = {role:'system',content:'冻结开窗包里的合成日记'};
+    const trajectory = new WindowTrajectoryService(db);
+    trajectory.init('w1',[opening],[]);
+    const request = db.prepare(`INSERT INTO provider_requests(id,window_id,purpose,payload_json,seen_manifest_json,created_at,sent_at)
+      VALUES(?,'w1','chat',?,?,?,?)`);
+    const messages = JSON.stringify({messages:[opening]});
+    request.run('prepared-before-restart',messages,JSON.stringify([{
+      window_coverage_block:sha256Hex(opening.content),
+      window_coverage:diaryCoverage('pin','d1',2,opening.content),
+    }]),at,null);
+    assert.deepEqual([...windowDiaryIds(db,'w1')],[]);
+    request.run('confirmed-after-restart',messages,'[]',at,at);
+    assert.deepEqual([...windowDiaryIds(db,'w1')],['d1']);
+    trajectory.replace('w1',[{role:'system',content:'更新后的有效上下文'}],null,[]);
+    assert.deepEqual([...windowDiaryIds(db,'w1')],[]);
   } finally { db.close(); }
 });
 

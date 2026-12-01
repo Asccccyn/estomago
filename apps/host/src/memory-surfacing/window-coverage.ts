@@ -156,13 +156,13 @@ type CoverageRecord = {
   window_coverage?: unknown;
   window_coverage_block?: string;
 };
-function coverageRecords(db: Db, windowId: string): CoverageRecord[] {
+function coverageRecords(db: Db, windowId: string, includePreparedOpening = false): CoverageRecord[] {
   const results = db.prepare(`SELECT manifest.value AS record FROM provider_requests p,
     json_each(p.seen_manifest_json) AS manifest
-    WHERE p.window_id=? AND p.sent_at IS NOT NULL AND manifest.type='object'
-      AND (json_type(manifest.value, '$.tool_coverage')='array'
-        OR json_type(manifest.value, '$.window_coverage')='array')
-    ORDER BY p.rowid DESC`).all(windowId) as Array<{ record: string }>;
+    WHERE p.window_id=? AND manifest.type='object'
+      AND ((p.sent_at IS NOT NULL AND json_type(manifest.value, '$.tool_coverage')='array')
+        OR ((p.sent_at IS NOT NULL OR ?) AND json_type(manifest.value, '$.window_coverage')='array'))
+    ORDER BY p.rowid DESC`).all(windowId, Number(includePreparedOpening)) as Array<{ record: string }>;
   return results.map(row => JSON.parse(row.record) as CoverageRecord);
 }
 
@@ -343,7 +343,10 @@ export function windowDiaryIds(db: Db, windowId: string, opts: {
       if (range.resource_ref.startsWith(prefix)) ids.add(range.resource_ref.slice(prefix.length));
     }
   };
-  for (const entry of coverageRecords(db, windowId)) {
+  // After a cold start the opening builder may have lost its in-memory cache.
+  // A prepared manifest can identify a block, but delivery still requires
+  // its exact hash in both the confirmed request and the effective context.
+  for (const entry of coverageRecords(db, windowId, true)) {
     for (const tool of entry.tool_coverage ?? []) {
       if (activeCalls.has(tool.tool_call_id)) add(tool.ranges, 'write');
       if (activeTools.has(tool.tool_call_id) && (opts.nextMessages || deliveredTools.has(tool.tool_call_id))) add(tool.ranges, 'read');
