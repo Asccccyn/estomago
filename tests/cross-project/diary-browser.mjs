@@ -116,7 +116,7 @@ with db.formal_write() as conn:
     });
     await page.route(lookupUrl,route => { lookupKeys.push(route.request().headers()['idempotency-key']); return route.continue(); });
     await click('写今天的日记');
-    await page.getByLabel('日记标题',{exact:true}).fill(title);
+    await page.getByLabel('日记标题',{exact:true}).fill('\u0085'+title);
     await page.getByLabel('日记正文',{exact:true}).fill('原内容应能恢复');
     await click('保存日记'); await button('重试确认').waitFor();
     if (isMari) { await click('全部'); await click('日记'); }
@@ -126,8 +126,62 @@ with db.formal_write() as conn:
     await click('重试确认');
     await button('重试确认').waitFor({state:'hidden'});
     assert.ok(writeKeys[0]); assert.equal(writeKeys.length,1); assert.deepEqual(lookupKeys,writeKeys);
-    assert.equal((await cap(owner,'list',{author:'qiaosheng'})).items.filter(row=>row.original_title===title).length,1);
+    const entries = (await cap(owner,'list',{author:'qiaosheng'})).items.filter(row=>row.original_title===title);
+    assert.equal(entries.length,1);
     await page.unroute(createUrl); await page.unroute(lookupUrl);
+
+    const entry = entries[0];
+    const memory_id = entry.memory_id;
+    const seeded = await cap(owner,'update',{memory_id,expected_version:entry.version,our_words:[
+      {speaker:'jiaming',text:'第一句'}, {speaker:'qiaosheng',text:'第二句'},
+    ]},'seed-words-'+memory_id);
+    const writeUrl = isMari ? mariUrl+'/api/capability/memory.diary.update' : createUrl+'/'+memory_id;
+    const patches = [];
+    let omitted = false;
+    await page.route(writeUrl, async route => {
+      const method = route.request().method();
+      const response = await route.fetch();
+      assert.equal(response.status(),200);
+      const body = await response.json();
+      if (method !== 'GET') {
+        const request = route.request().postDataJSON();
+        patches.push(isMari ? request.arguments : request);
+      }
+      // Mari can return a minimal successful update; est can receive an incomplete editing detail.
+      if (!omitted && (isMari || method === 'GET')) {
+        const detail = isMari ? body.data : body;
+        assert.equal(detail.our_words.length,2);
+        delete detail.our_words;
+        omitted = true;
+      }
+      await route.fulfill({json:body});
+    });
+    const card = name => page.locator('article').filter({has:page.getByText(name,{exact:true})});
+    const edit = name => card(name).getByRole('button',{name:'编辑日记',exact:true}).click();
+    const read = () => cap(owner,'get',{memory_id,mark_read:false});
+    if (isMari) await page.getByRole('button',{name:new RegExp(title)}).click();
+    await edit(title);
+    if (!isMari) assert.equal(await button('添加一句话').isDisabled(),true);
+    await page.getByLabel('日记正文',{exact:true}).fill('只改正文');
+    await click('保存日记');
+    await until(async () => (await read()).version === seeded.version+1);
+    await edit(title);
+    await page.getByLabel('日记标题',{exact:true}).fill(title+'改题');
+    await click('保存日记');
+    await until(async () => (await read()).version === seeded.version+2);
+    assert.ok(omitted);
+    assert.equal(patches.length,2);
+    assert.ok(patches.every(patch => !Object.hasOwn(patch,'our_words')));
+    assert.deepEqual((await read()).our_words,seeded.our_words);
+    await edit(title+'改题');
+    const remove = page.getByRole('button',{name:'移除这句话',exact:true});
+    await remove.first().waitFor();
+    assert.equal(await remove.count(),2);
+    await remove.first().click(); await remove.click(); await click('保存日记');
+    await until(async () => (await read()).version === seeded.version+3);
+    assert.deepEqual(patches[2].our_words,[]);
+    assert.deepEqual((await read()).our_words,[]);
+    await page.unroute(writeUrl);
   }
 
   const diary = await cap(peer,'create',{original_title:'合成提醒',text:'正文仍应未读'},'peer-notice');
@@ -156,7 +210,7 @@ with db.formal_write() as conn:
   assert.equal(await detail.isVisible(),true);
   assert.ok(attempts >= 2); assert.equal(proofs.size,1);
   assert.equal((await cap(owner,'get',{memory_id:diary.memory_id,mark_read:false})).unread,true);
-  console.log('Both web writes recovered one committed diary by the original key. Visible detail retried the original acknowledgement and left its diary unread.');
+  console.log('Both pages confirmed the normalized title by its original key, preserved both word IDs on unrelated edits, and cleared words only on explicit removal. Visible activity detail retried its acknowledgement.');
 } finally {
   await browser?.close();
   await host?.stop();

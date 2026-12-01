@@ -1,5 +1,5 @@
 import { createCalendarDiaryOperations } from "./diary-operation.js"
-import { diaryWriteRejected } from "../../../../packages/contracts/src/diary-operations.mjs"
+import { diaryWordsPatch, diaryWriteRejected, storedDiaryWords } from "../../../../packages/contracts/src/diary-operations.mjs"
 
 export function createDiaryNotebook({ request, element, authorLabels, onMutated }) {
   let author = ""
@@ -64,6 +64,7 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
     const wordBox = make("div", undefined, "diary-words")
     const wordFields = []
     let record = entry
+    let originalWords = entry ? storedDiaryWords(entry.our_words) : []
     let expectedVersion = entry?.version
     let busy = false
     let conflict = false
@@ -93,7 +94,11 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       wordRecord.remove = remove
       row.append(speaker, text, remove); wordBox.append(row); wordFields.push(wordRecord)
     }
-    for (const word of draft?.words ?? entry?.our_words ?? []) addWord(word)
+    function currentWords() {
+      return wordFields.map(({ word_id, speaker, text }) => ({ word_id, speaker: speaker.value, text: text.value }))
+    }
+    for (const word of draft?.words ?? originalWords ?? []) addWord(word)
+    const missingWords = make("p", "“我们的话”尚未完整载入。", "muted")
     const add = makeButton("添加一句话", () => { if (!busy && !recovery) addWord() })
     const savedDiaryDeleted = () => {
       recovery = "deleted"; conflict = false; savedId = null
@@ -105,7 +110,17 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       busy = true; syncControls()
       try {
         const latest = await request("diary/" + encodeURIComponent(target))
-        if (latest.memory_id !== target || !Number.isInteger(latest.version)) throw new Error("日记读取结果不完整，请重试。")
+        const freshWords = storedDiaryWords(latest?.our_words)
+        if (latest?.memory_id !== target || !Number.isInteger(latest.version)) throw new Error("日记读取结果不完整，请重试。")
+        const wordChanges = diaryWordsPatch(originalWords, currentWords()).our_words
+        const submittedWords = recovery === "stale" ? wordChanges : undefined
+        if (!freshWords && (wordChanges || (!recovery && !conflict))) throw new Error("“我们的话”尚未完整载入，请重试读取。")
+        if (recovery === "stale" || !wordChanges) {
+          wordFields.length = 0
+          wordBox.replaceChildren()
+          for (const word of freshWords ?? []) addWord(word)
+        }
+        originalWords = freshWords
         record = latest
         slot = "edit:" + latest.memory_id
         expectedVersion = latest.version; conflict = false
@@ -113,7 +128,11 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
         const nodes = [make("h4", "对照最新版本：" + latest.original_title)]
         if (latest.mood) nodes.push(make("p", "心情：" + latest.mood, "muted"))
         nodes.push(make("p", latest.text, "body-text"))
-        for (const word of latest.our_words || []) nodes.push(make("p", `${authorLabels[word.speaker] || word.speaker}：${word.text}`, "body-text"))
+        for (const word of freshWords ?? []) nodes.push(make("p", `${authorLabels[word.speaker] || word.speaker}：${word.text}`, "body-text"))
+        if (submittedWords) {
+          nodes.push(make("h4", `原请求中的话语（${submittedWords.length} 条）`))
+          for (const word of submittedWords) nodes.push(make("p", `${authorLabels[word.speaker] || word.speaker}：${word.text}`, "body-text"))
+        }
         comparison.replaceChildren(...nodes)
         status.textContent = "已读取现有日记。你的草稿仍保留，请对照后再保存；后续修改会写入这一篇日记。"
       } catch (error) {
@@ -126,27 +145,26 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       const prior = operations.get(slot)
       if (busy || prior?.status === "sending" || conflict || recovery) return
       if (!prior && (!title.value.trim() || !body.value.trim())) { status.textContent = "请填写标题和正文。"; return }
-      if (!prior && wordFields.some(word => !word.text.value.trim())) { status.textContent = "请填写每句话，或移除空白行。"; return }
+      const words = currentWords()
+      const wordPatch = diaryWordsPatch(originalWords, words)
+      if (!prior && wordPatch.our_words?.some(word => !word.text.trim())) { status.textContent = "请填写每句话，或移除空白行。"; return }
       const trimmedMood = mood.value.trim()
       const origMood = (record?.mood || "").trim()
       const moodPatch = record
         ? (trimmedMood !== origMood ? { mood: trimmedMood || null } : {})
         : (trimmedMood ? { mood: trimmedMood } : {})
-      const currentWords = wordFields.map(word => ({
-        ...(word.word_id ? { word_id: word.word_id } : {}), speaker:word.speaker.value, text:word.text.value,
-      }))
       const args = {
         ...(record ? { expected_version: expectedVersion } : {}),
         original_title: title.value.trim(), text: body.value.trim(),
         ...moodPatch,
-        our_words: currentWords.map(word => ({...word,text:word.text.trim()})),
+        ...wordPatch,
       }
       busy = true; syncControls()
       status.textContent = "正在保存…"
       try {
         const saved = await operations.run(slot, {
           ...entryIntent(record ? "update" : "create", record, args, "", record ? "PATCH" : "POST"),
-          draft:{title:title.value,text:body.value,mood:mood.value,words:currentWords},
+          draft:{title:title.value,text:body.value,mood:mood.value,words},
         })
         showSummary(saved.pin_summary)
         onMutated?.()
@@ -179,14 +197,18 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       const locked = busy || !!recovery || !!pending
       const deleted = recovery === "deleted"
       for (const input of [title, mood, body]) input.readOnly = locked
-      add.disabled = locked
+      const wordsLocked = locked || !originalWords
+      add.disabled = wordsLocked
+      missingWords.hidden = !!originalWords
       cancel.textContent = pending ? "暂时退出" : deleted ? "关闭草稿" : "取消"
-      for (const word of wordFields) { word.speaker.disabled = locked; word.text.readOnly = locked; word.remove.disabled = locked }
+      for (const word of wordFields) { word.speaker.disabled = wordsLocked; word.text.readOnly = wordsLocked; word.remove.disabled = wordsLocked }
       save.disabled = busy || pending?.status === "sending" || conflict || recovery === "stale" || deleted
       save.textContent = busy || pending?.status === "sending" ? "正在保存…" : pending ? "重试确认" : "保存日记"
-      reload.disabled = busy
-      reload.hidden = !conflict && !(recovery === "stale" && savedId)
-      reload.textContent = recovery === "stale" ? "读取已保存日记，保留草稿" : "读取新版本，保留草稿"
+      reload.disabled = busy || !!pending
+      const needsWords = !originalWords && !recovery && !pending
+      reload.hidden = !needsWords && !conflict && !(recovery === "stale" && savedId)
+      const versionLabel = recovery === "stale" ? "读取已保存日记，保留草稿" : "读取新版本，保留草稿"
+      reload.textContent = needsWords && !conflict ? "重新读取我们的话" : versionLabel
     }
     // 输入语义（AGENTS §5）：Enter 不误提交（IME 合成期同样拦截），Cmd/Ctrl+Enter 或点击按钮提交
     const blockBareEnter = (event) => {
@@ -208,7 +230,7 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
     form.append(
       make("h3", entry ? "编辑日记" : "写今天的日记"),
       make("p", entry ? `最初写于 ${entry.written_date || "日期待核实"}。` : "首次保存时按上海时间记录写入日期。", "muted"),
-      titleLabel, moodLabel, bodyLabel, make("h4", "我们的话（可选，不需要绑定原文）"), wordBox, add, status, reload, comparison, actions,
+      titleLabel, moodLabel, bodyLabel, make("h4", "我们的话（可选，不需要绑定原文）"), wordBox, add, missingWords, status, reload, comparison, actions,
     )
     syncControls()
     return form
@@ -338,10 +360,12 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
         const nodes = []
         if (full.mood) nodes.push(make("p", "心情：" + full.mood, "muted"))
         nodes.push(make("div", full.text || "", "body-text"))
-        if (full.our_words?.length) {
+        const words = storedDiaryWords(full.our_words)
+        if (words?.length) {
           nodes.push(make("h4", "我们的话"))
-          for (const word of full.our_words) nodes.push(make("p", `${authorLabels[word.speaker] || word.speaker}：${word.text}`, "body-text"))
+          for (const word of words) nodes.push(make("p", `${authorLabels[word.speaker] || word.speaker}：${word.text}`, "body-text"))
         }
+        if (!words) nodes.push(make("p", "“我们的话”尚未完整载入。", "muted"))
         detailBox.replaceChildren(...nodes)
       } catch (error) { detailBox.textContent = errorText(error) }
       finally { busy = false; read.disabled = false; edit.disabled = editing }

@@ -10,7 +10,7 @@ import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
 import { auditAndBackfillOriginTriggers } from '../../scripts/backfill-origin-trigger.ts';
 import { createCalendarDiaryOperations } from '../../apps/web/src/home/diary-operation.js';
-import { diaryWriteRejected } from '../../packages/contracts/src/diary-operations.mjs';
+import { diaryWordsPatch, diaryWriteRejected, storedDiaryWords } from '../../packages/contracts/src/diary-operations.mjs';
 
 /** 极简 DOM 桩，用于直接运行仓内原始 apps/web/src/home/calendar.js 验证前端交互与合并逻辑。 */
 class MiniElement {
@@ -151,7 +151,9 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
     encodeURIComponent,
     crypto: webcrypto,
     createCalendarDiaryOperations,
+    diaryWordsPatch,
     diaryWriteRejected,
+    storedDiaryWords,
     fetch: fetchImpl,
   };
   const diarySrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/diary-notebook.js'), 'utf8')
@@ -554,7 +556,8 @@ test('日记真实前端：今日写入、话语、幂等重试、作者编辑�
       if (route === 'diary/operation') return response({diary_operation_status:'unknown'});
       if (route === 'diary' && init.method === 'POST') {
         if (++creates === 1) return response({ error: { code: 'TEMPORARY', message: '暂时未能保存' } }, 503);
-        const saved = { ...entries[0]!, memory_id: 'diary_owner', author: 'qiaosheng', ...args, our_words: args.our_words };
+        const saved = { ...entries[0]!, memory_id: 'diary_owner', author: 'qiaosheng', ...args,
+          our_words: (args.our_words ?? []).map((word: {speaker:string;text:string}, i: number) => ({...word,word_id:'saved_'+i})) };
         entries.push(saved);
         return response({ ...saved, pin_summary: summary() });
       }
@@ -562,6 +565,7 @@ test('日记真实前端：今日写入、话语、幂等重试、作者编辑�
         const owner = entries.find(entry => entry.memory_id === 'diary_owner')!;
         if (++edits === 1) {
           owner.version = 2; owner.text = '另一端的新版本';
+          owner.our_words.push({ word_id:'other_session', speaker:'jiaming', text:'另一端新增的话' });
           return response({ error: { code: 'VERSION_CONFLICT', message: '日记已被修改' } }, 409);
         }
         Object.assign(owner, args, { version: 3 });
@@ -612,6 +616,8 @@ test('日记真实前端：今日写入、话语、幂等重试、作者编辑�
   assert.equal(editWrites[0]!.args.expected_version, 1);
   assert.equal(editWrites[1]!.args.expected_version, 2);
   assert.equal(editWrites[1]!.args.text, '保留我的修改草稿');
+  assert.ok(editWrites.every(w => !('our_words' in w.args)));
+  assert.deepEqual(entries.find(row => row.memory_id === 'diary_owner')!.our_words.map(word => word.word_id), ['saved_0','other_session']);
   assert.equal(entries[0]!.author, 'jiaming', '编辑请求不改变原作者');
   assert.ok(editWrites.every(w => !('author' in w.args) && !('memory_date' in w.args) && !('written_date' in w.args)));
 
