@@ -7,6 +7,28 @@ function versionedHomeImage(name: string, type: string): HomeFile {
 }
 
 export const HOME_STATIC_FILES: HomeFile[] = [
+  ...['accessories', 'april-design', 'arrangement', 'art', 'calendar', 'calendar-entries', 'date-ink', 'date-outlines', 'grove', 'halloween', 'halloween-plates', 'main', 'miniature-layout', 'miniatures', 'painted-relief', 'paper', 'park', 'park-plates', 'reindeer-relief', 'seasonal-accents', 'seasons', 'snowfield', 'winter', 'winter-plates', 'woodland'].map((name): HomeFile => {
+    const file = `home/grove/${name}.js`;
+    return ['/' + file, { file, type: 'text/javascript; charset=utf-8', cache: 'no-cache' }];
+  }),
+  ...['fairground-portrait', 'fairground-wide', 'first-snow-portrait', 'first-snow-wide', 'halloween-portrait', 'halloween-wide', 'watercolor-portrait', 'watercolor-wide'].map((name): HomeFile => {
+    const file = `home/grove/v1/${name}.svg`;
+    return ['/' + file, { file, type: 'image/svg+xml', cache: 'private, max-age=31536000, immutable' }];
+  }),
+  ...['three.core.min', 'three.module.min'].map((name): HomeFile => {
+    const file = `home/grove/v1/${name}.js`;
+    return ['/' + file, { file, type: 'text/javascript; charset=utf-8', cache: 'private, max-age=31536000, immutable' }];
+  }),
+  ...['CalendarBrush', 'CalendarInk', 'CalendarRound'].map((name): HomeFile => {
+    const file = `home/grove/v1/${name}.ttf`;
+    return ['/' + file, { file, type: 'font/ttf', cache: 'private, max-age=31536000, immutable' }];
+  }),
+  ...['FONT-LICENSE', 'THREE-LICENSE'].map((name): HomeFile => {
+    const file = `home/grove/v1/${name}.txt`;
+    return ['/' + file, { file, type: 'text/plain; charset=utf-8', cache: 'private, max-age=31536000, immutable' }];
+  }),
+  ['/home/grove/spring.css', { file: 'home/grove/spring.css', type: 'text/css; charset=utf-8', cache: 'no-cache' }],
+  ['/home/calendar-records.html', { file: 'home/calendar-records.html', type: 'text/html; charset=utf-8', cache: 'no-cache' }],
   ...['chat', 'calendar', 'operation', 'universe', 'constellation', 'antinomy', 'wishing', 'daily', 'oido', 'cinema', 'else', 'engine'].flatMap(name => [
     versionedHomeImage(`cat-nav/v1/${name}.svg`, 'image/svg+xml'),
     versionedHomeImage(`cat-nav/v1/${name}.webp`, 'image/webp'),

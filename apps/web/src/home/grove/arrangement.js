@@ -1,0 +1,207 @@
+import {aprilPose,headerPins,aprilQuickWidth} from "./april-design.js";
+// Display offsets are relative to the default artwork, shared by months in a
+// viewport profile. Only pointer/keyboard edits persist; the model data is untouched.
+const empty=()=>({x:0,y:0,scale:1,angle:0});
+const bound=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+const wrapAngle=n=>n>180?n-360:n< -180?n+360:n;
+const weekNames=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+
+export function setupArrangement({view,field,mobile,onEnter}){
+  const $=id=>document.getElementById(id);
+  view.tabIndex=-1;
+  const toggle=$("arrange"),panel=$("layout-panel"),target=$("layout-target"),slider=$("layout-size");
+  const angleSlider=$("layout-angle");
+  const key=()=>"estomago.calendar.layout.v2."+(mobile.matches?"phone":"wide");
+  const applied=new Map();
+  let values={},profile="",editing=false,selected="year",drag=null;
+  function read(){
+    if(profile===key())return;
+    if(profile&&editing)persist();
+    if(drag){const pid=drag.pid;drag=null;if(view.hasPointerCapture(pid))view.releasePointerCapture(pid);}
+    profile=key();values={};applied.clear();
+    try{
+      const current=localStorage.getItem(profile);
+      const legacy=current===null;
+      const data=JSON.parse(current??localStorage.getItem(profile.replace(".v2.",".v1."))??"{}");
+      for(const [id,v] of Object.entries(data||{})){
+        if(!v||![v.x,v.y,v.scale].every(Number.isFinite))continue;
+        // The new baseline replaces hand-measured weekday offsets. Other edits,
+        // including weekday size/rotation and all later movements, stay editable.
+        const offset=legacy&&id.startsWith("week-")?(aprilPose[id]??v):v;
+        values[id]={x:offset.x,y:offset.y,scale:bound(v.scale,.5,2),
+          angle:id.startsWith("week-")&&Number.isFinite(v.angle)?bound(v.angle,-180,180):0};
+      }
+    }catch{}
+  }
+  function persist(){try{localStorage.setItem(profile,JSON.stringify(values));}catch{}}
+  const node=id=>view.querySelector('[data-piece="'+id+'"]');
+  const ids=()=>[...view.querySelectorAll("[data-piece]")].map(el=>el.dataset.piece);
+  function zone(){
+    const v=view.getBoundingClientRect(),f=field.getBoundingClientRect();
+    return {l:v.left+4,r:v.right-4,t:v.top+4,b:f.bottom+13,w:v.width,h:Math.max(1,f.bottom-v.top)};
+  }
+  const setting=id=>values[id]??aprilPose[id]??empty();
+  const incline=id=>Number(node(id)?.dataset.incline??0);
+  function correction(id,box,z,scale){
+    if(!id.startsWith("week-")&&mobile.matches&&view.dataset.month==="2026-04")return [0,0];
+    const base=aprilPose[id]??empty();
+    let dx=0,dy=0;
+    if(headerPins[id]){
+      const pin=headerPins[id],monthView=view.getBoundingClientRect(),controls=$("sheet").querySelector(".controls");
+      const em=parseFloat(getComputedStyle($("year")).fontSize);
+      const defaultW=box.width*base.scale/scale,defaultH=box.height*base.scale/scale;
+      const belowMonth=id==="recent"&&getComputedStyle(view).getPropertyValue("--recent-below-month").trim()==="1";
+      const anchor=belowMonth?$("pick").getBoundingClientRect():null;
+      const inline=getComputedStyle(view).getPropertyValue("--inline-month").trim()==="1";
+      const yearBox=inline?$("year").getBoundingClientRect():null;
+      let cx=anchor?anchor.left+defaultW/2:id==="recent"?monthView.right-pin.margin*z.w-defaultW/2:monthView.left+pin.margin*z.w+defaultW/2;
+      if(inline&&id==="month")cx=yearBox.right+9+defaultW/2;
+      if(inline&&id==="recent")cx=yearBox.left+defaultW/2;
+      dx=cx-(box.left+box.width/2);
+      let top=anchor?anchor.bottom+8:controls.getBoundingClientRect().top+pin.top*em;
+      if(inline&&id==="month")top=yearBox.bottom-defaultH*.82;
+      if(inline&&id==="recent")top=$("pick").getBoundingClientRect().bottom+4;
+      dy=top+defaultH/2-(box.top+box.height/2);
+    }else if(id.startsWith("quick-")){
+      const ratio=$("recent").getBoundingClientRect().width/aprilQuickWidth;
+      dx=base.x*430*ratio;dy=base.y*607.6*ratio;
+    }
+    // Weekday anchors are already expressed in the current month's plot coordinates.
+    return [dx-base.x*z.w,dy-base.y*z.h];
+  }
+  function place(id,z){
+    const el=node(id);if(!el)return;
+    const value=values[id]??aprilPose[id];
+    if(!value){el.style.removeProperty("transform");applied.delete(id);return;}
+    const {scale,angle}=value;
+    const rotation=wrapAngle(angle+incline(id));
+    const shape=(rotation?"rotate("+rotation+"deg) ":"")+"scale("+scale+")";
+    el.style.transform=shape;
+    const r=el.getBoundingClientRect();
+    const [ox,oy]=correction(id,r,z,scale);
+    const x=bound(ox+value.x*z.w,z.l-r.left,z.r-r.right),y=bound(oy+value.y*z.h,z.t-r.top,z.b-r.bottom);
+    let factorX=1,factorY=1;
+    if(el instanceof SVGElement){
+      const matrix=el.ownerSVGElement.getScreenCTM();
+      if(matrix){factorX=matrix.a;factorY=matrix.d;}
+    }else if(id.startsWith("quick-"))factorX=factorY=setting("recent").scale;
+    el.style.transform="translate("+x/factorX+"px,"+y/factorY+"px) "+shape;
+    applied.set(id,{x:(x-ox)/z.w,y:(y-oy)/z.h,scale,angle});
+  }
+  function label(id){
+    if(id==="year")return "年份 · "+$("year").textContent;
+    if(id==="month")return "月份 · "+$("month-name").textContent;
+    if(id==="recent")return "三个换月按钮";
+    if(id.startsWith("week-"))return weekNames[Number(id.slice(5))];
+    return (node(id)?.textContent.trim()??"")+" 月按钮";
+  }
+  function syncSelection(){
+    const scale=setting(selected).scale;
+    target.value=selected;slider.value=String(Math.round(scale*100));
+    $("layout-percent").textContent=slider.value+"%";
+    $("layout-rotation").hidden=!selected.startsWith("week-");
+    angleSlider.value=String(Math.round(wrapAngle(setting(selected).angle+incline(selected))));
+    $("layout-degrees").textContent=angleSlider.value+"°";
+    for(const el of view.querySelectorAll("[data-piece]"))el.classList.toggle("piece-selected",editing&&el.dataset.piece===selected);
+  }
+  function refresh(){
+    read();if(view.hidden||!field.clientWidth)return;
+    const keys=ids();
+    field.style.removeProperty("margin-top");
+    let z=zone();
+    $("recent").classList.toggle("loose",keys.some(id=>id.startsWith("quick-")&&(values[id]??aprilPose[id])));
+    view.classList.add("layout-custom");
+    for(const id of keys)place(id,z);
+    if(!(mobile.matches&&view.dataset.month==="2026-04")){
+      // Long month names can extend over the first real weekday in a short
+      // opening week. Leave room for the ink and its underline above the field.
+      const captions=[$("year"),$("pick"),...$("recent").children].map(el=>el.getBoundingClientRect());
+      let gap=0;
+      for(const label of field.querySelectorAll(".weekday")){
+        const r=label.getBoundingClientRect();
+        for(const c of captions){
+          if(r.right>c.left&&r.left<c.right&&c.top<r.bottom&&c.bottom+7>r.top)
+            gap=Math.max(gap,c.bottom+7-r.top);
+        }
+      }
+      if(gap>0&&gap<60){
+        field.style.marginTop=Math.ceil(gap)+"px";
+        z=zone();for(const id of keys)place(id,z);
+      }
+    }
+    if(editing){
+      const order=["year","month","recent","quick-0","quick-1","quick-2",...weekNames.map((_,i)=>"week-"+i)];
+      target.replaceChildren(...order.map(id=>new Option(label(id),id)));syncSelection();
+    }
+  }
+  function change(id,value){
+    const z=zone();
+    values[id]=value;
+    view.classList.add("layout-custom");
+    if(id.startsWith("quick-"))$("recent").classList.add("loose");
+    place(id,z);values[id]=applied.get(id)??value;
+    if(id==="recent")for(const el of $("recent").children)place(el.dataset.piece,z);
+    syncSelection();
+  }
+  function select(id){selected=id;syncSelection();}
+  function finish(){
+    if(drag){const pid=drag.pid;drag=null;if(view.hasPointerCapture(pid))view.releasePointerCapture(pid);}
+    if(editing)persist();
+    editing=false;view.classList.remove("arranging");panel.hidden=true;
+    toggle.setAttribute("aria-expanded","false");toggle.textContent="排版";syncSelection();
+  }
+  toggle.onclick=()=>{
+    if(editing){finish();return;}
+    onEnter();editing=true;panel.hidden=false;view.classList.add("arranging");
+    toggle.setAttribute("aria-expanded","true");toggle.textContent="完成";refresh();
+  };
+  $("layout-done").onclick=()=>{finish();toggle.focus({preventScroll:true});};
+  target.onchange=()=>select(target.value);
+  slider.oninput=()=>{change(selected,{...(applied.get(selected)??empty()),scale:Number(slider.value)/100});};
+  slider.onchange=persist;
+  function rotate(angle){
+    if(selected.startsWith("week-"))change(selected,{...(applied.get(selected)??setting(selected)),angle:wrapAngle(angle-incline(selected))});
+  }
+  angleSlider.oninput=()=>rotate(Number(angleSlider.value));
+  angleSlider.onchange=persist;
+  $("layout-level").onclick=()=>{rotate(0);persist();};
+  $("layout-restore").onclick=()=>{delete values[selected];refresh();persist();};
+  function nudge(dx,dy){
+    const val=applied.get(selected)??empty(),z=zone();
+    change(selected,{...val,x:val.x+dx/z.w,y:val.y+dy/z.h});persist();
+  }
+  for(const el of panel.querySelectorAll("[data-nudge]"))el.onclick=()=>nudge(...el.dataset.nudge.split(",").map(Number));
+  view.addEventListener("pointerdown",e=>{
+    if(!editing||drag||e.button!==0||panel.contains(e.target)||toggle.contains(e.target))return;
+    const el=e.target.closest("[data-piece]");if(!el)return;
+    e.preventDefault();e.stopImmediatePropagation();select(el.dataset.piece);view.focus({preventScroll:true});
+    drag={id:selected,pid:e.pointerId,cx:e.clientX,cy:e.clientY,start:applied.get(selected)??empty(),z:zone()};
+    view.setPointerCapture(e.pointerId);
+  },true);
+  view.addEventListener("pointermove",e=>{
+    if(!drag||e.pointerId!==drag.pid)return;
+    const {start,z,id,cx,cy}=drag;
+    change(id,{...start,x:start.x+(e.clientX-cx)/z.w,y:start.y+(e.clientY-cy)/z.h});
+  });
+  function end(e){
+    if(!drag||e.pointerId!==drag.pid)return;
+    drag=null;persist();
+    if(view.hasPointerCapture(e.pointerId))view.releasePointerCapture(e.pointerId);
+  }
+  for(const event of ["pointerup","pointercancel","lostpointercapture"])view.addEventListener(event,end);
+  view.addEventListener("click",e=>{
+    if(editing&&!panel.contains(e.target)&&!toggle.contains(e.target)){e.preventDefault();e.stopImmediatePropagation();}
+  },true);
+  view.addEventListener("keydown",e=>{
+    if(!editing)return;
+    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();finish();toggle.focus();return;}
+    if(panel.contains(e.target)||toggle.contains(e.target))return;
+    const dirs={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowLeft:[-1,0],ArrowRight:[1,0]};
+    if(dirs[e.key]){e.preventDefault();nudge(...dirs[e.key].map(v=>v*(e.shiftKey?8:1)));}
+    if(e.key==="Enter"||e.key===" ")e.preventDefault();
+    e.stopImmediatePropagation();
+  },true);
+  window.addEventListener("resize",refresh);
+  document.fonts.ready.then(refresh);
+  return {refresh,finish};
+}

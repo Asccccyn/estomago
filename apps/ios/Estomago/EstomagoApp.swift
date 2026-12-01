@@ -19,13 +19,26 @@ private struct SiteView: UIViewControllerRepresentable {
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        let origin = URL(string: "https://charstarearth.online")!
+        let origin = Self.siteOrigin
         let controller = SiteController(configuration: config, entry: origin)
         Task {
-            await Self.migrateLogin(to: config.websiteDataStore.httpCookieStore, for: origin)
+            if origin.scheme == "https" {
+                await Self.migrateLogin(to: config.websiteDataStore.httpCookieStore, for: origin)
+            }
             controller.startSite()
         }
         return controller
+    }
+
+    private static var siteOrigin: URL {
+        #if DEBUG && targetEnvironment(simulator)
+        if let value = ProcessInfo.processInfo.environment["ESTOMAGO_SIMULATOR_ORIGIN"],
+           let url = URL(string: value), url.scheme == "http",
+           url.host == "127.0.0.1", url.user == nil, url.password == nil {
+            return url
+        }
+        #endif
+        return URL(string: "https://charstarearth.online")!
     }
 
     func updateUIViewController(_ controller: SiteController, context: Context) {}

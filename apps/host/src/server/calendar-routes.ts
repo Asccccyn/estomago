@@ -52,7 +52,10 @@ export type MonthSourceDayPatch = {
   hidden_written?: number;
 };
 
+export type CalendarWriteDay = { date: string; writes: number };
+
 export type MonthSourceFetchResult = {
+  jiaming_writes?: CalendarWriteDay[];
   status: SourceStatus;
   error?: string;
   days: MonthSourceDayPatch[];
@@ -100,6 +103,7 @@ export type MonthDaySummary = {
 };
 
 export type CalendarMonthResult = {
+  jiaming_writes?: CalendarWriteDay[];
   month: string;
   timezone: 'Asia/Shanghai';
   order: string[];
@@ -305,6 +309,8 @@ const memoryAdapter: CalendarSourceAdapter = {
         : [];
       return {
         status: 'ready',
+        ...(Array.isArray(r.result.jiaming_writes)
+          ? { jiaming_writes: r.result.jiaming_writes as CalendarWriteDay[] } : {}),
         days: rawDays.map((row) => ({
           date: row.date,
           count: Number(row.total ?? 0),
@@ -658,6 +664,7 @@ export async function buildCalendarMonth(
 
   const sourceStatus: Record<string, SourceStatus> = {};
   const sourceErrors: Record<string, string> = {};
+  let jiamingWrites: CalendarWriteDay[] | undefined;
   let planGaps: { missing_due_count: number; unlinked_plan_buckets_count: number } | undefined;
 
   const results = await Promise.all(
@@ -693,6 +700,7 @@ export async function buildCalendarMonth(
           slot.hidden_written_stars = patch.hidden_written;
         }
       }
+      if (adapter.source_key === 'memory') jiamingWrites = res.jiaming_writes;
       if (adapter.source_key === 'plans' && res.extra) {
         planGaps = {
           missing_due_count: Number(res.extra.missing_due_count ?? 0),
@@ -708,6 +716,7 @@ export async function buildCalendarMonth(
     order: registry.keys(),
     sources: registry.metadata(),
     days: daySummaries,
+    ...(jiamingWrites ? { jiaming_writes: jiamingWrites } : {}),
     source_status: sourceStatus,
     source_errors: sourceErrors,
     ...(sourceErrors.memory ? { memory_error: sourceErrors.memory } : {}),

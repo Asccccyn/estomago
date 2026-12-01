@@ -282,6 +282,16 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   };
 
   const monthNov = await getJson('/api/v1/calendar/month?month=2026-11');
+  const writtenDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
+    .format(new Date(memNormal.receipt!.commit_observed_at));
+  const writtenMonth = writtenDay.startsWith('2026-11') ? monthNov : await getJson('/api/v1/calendar/month?month=' + writtenDay.slice(0, 7));
+  assert.deepEqual(writtenMonth.jiaming_writes, [{ date: writtenDay, writes: 1 }],
+    'ordinary first hold counted once on its write day; diary, plan and heartbeat do not grow a main model');
+  const sceneModule = new URL('../../apps/web/src/home/grove/calendar-entries.js', import.meta.url);
+  const {readEstomagoMonth} = await import(sceneModule.href);
+  const scene = await readEstomagoMonth(writtenDay.slice(0, 7), getJson);
+  assert.equal(scene.counts.get(writtenDay), 1);
+  assert.ok(scene.writtenDays.has(writtenDay), 'the actual client adapter receives the saved diary/confirmed star via the authenticated month route');
   assert.deepEqual(monthNov.order, ['special_dates', 'memory', 'diary', 'plans', 'stars']);
   const statusMap = monthNov.source_status as Record<string, string>;
   assert.equal(statusMap.special_dates, 'ready');

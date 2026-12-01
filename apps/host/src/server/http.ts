@@ -181,11 +181,12 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (req.method === 'GET' && (STATIC_FILES.has(url.pathname) || url.pathname.startsWith('/login/'))) {
       if (url.pathname === '/home/feature.html') {
         const feature = url.searchParams.get('feature');
-        if (feature === 'calendar') return serveStatic(res, '/home/calendar.html');
+        if (feature === 'calendar') return serveStatic(res, url.searchParams.get('tab') === 'diary' ? '/home/calendar-records.html' : '/home/calendar.html');
         if (feature === 'album') return serveStatic(res, '/home/album');
         if (feature === 'moments') return serveStatic(res, '/home/moments');
         if (feature === 'heartbeat') return serveStatic(res, '/home/heartbeat');
       }
+      if (url.pathname === '/home/calendar.html' && url.searchParams.get('tab') === 'diary') return serveStatic(res, '/home/calendar-records.html');
       return serveStatic(res, url.pathname);
     }
 

@@ -88,7 +88,30 @@ final class SiteController: UIViewController, WKNavigationDelegate, WKUIDelegate
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         note("site", "committed")
     }
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        syncCalendarInsets()
+    }
+
+    private func syncCalendarInsets() {
+        guard let url = web.url, let entry, url.scheme == entry.scheme,
+              url.host == entry.host, url.port == entry.port,
+              url.path == "/home/calendar.html" || (url.path == "/home/feature.html" &&
+                URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(URLQueryItem(name: "feature", value: "calendar")) == true)
+        else { return }
+        let inset = web.safeAreaInsets
+        let values = [inset.top, inset.right, inset.bottom, inset.left].map { Int(ceil($0)) }
+        web.evaluateJavaScript("""
+            if (document.getElementById('journal')) {
+              document.documentElement.classList.add('native-shell');
+              ['top','right','bottom','left'].forEach((side,i) =>
+                document.documentElement.style.setProperty('--window-'+side, (\(values))[i]+'px'));
+            }
+            """, completionHandler: nil)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        syncCalendarInsets()
         guard let entry else { return }
         let sameSite = web.url?.host == entry.host
         let path = web.url?.path

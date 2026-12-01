@@ -49,11 +49,25 @@ const RELATION_DOMAIN_LABELS = {
 
 const pageParams = new URLSearchParams(location.search)
 const returnSeason = pageParams.get("season")
-if (returnSeason === "summer" || returnSeason === "autumn") {
-  const backEl = element("back")
-  if (backEl) backEl.href = "/home/index.html?season=" + returnSeason
+const linkedDate = pageParams.get("date")
+const linkedMonth = pageParams.get("month")
+if (linkedDate && /^\d{4}-\d{2}-\d{2}$/.test(linkedDate)
+    && Number.isFinite(Date.parse(linkedDate))
+    && new Date(linkedDate).toISOString().slice(0,10) === linkedDate) {
+  date = linkedDate
+  month = date.slice(0,7)
+} else if (linkedMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(linkedMonth)) {
+  month = linkedMonth
+  date = month === today.slice(0,7) ? today : month+"-01"
 }
-
+function syncMonthLink() {
+  const backEl = element("back")
+  if (!backEl) return
+  const params = new URLSearchParams({month})
+  if (["spring","summer","autumn","winter"].includes(returnSeason)) params.set("season",returnSeason)
+  backEl.href = "/home/calendar.html?"+params
+}
+syncMonthLink()
 function fmtLocalDay(iso) {
   if (!iso) return ""
   try {
@@ -1257,6 +1271,7 @@ function changeMonth(delta) {
   month = d.toISOString().slice(0, 7)
   date = month === today.slice(0, 7) ? today : month + "-01"
   element("grid").replaceChildren()
+  syncMonthLink()
   void loadMonth()
   void loadDay()
 }
