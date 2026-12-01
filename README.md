@@ -1,6 +1,8 @@
 # estómago
 
-**当前生产基线 · 2026-12-01 05:24 PST**　est Host `reading-20261201-91af2df0`（PID 24575）继承事件日历发布包 `ac0696f4`，并接入共读部分的双向动态、心跳划线出处及送达修复 `b5b30135`。Antinomy `a496e69`（PID 24439），聊天库已由 v96 迁至 v98。原主私聊窗口、SDK 会话及 13 项共读工具均保留，活动目录新增 `partner_activity_list`。线上实测乔乔一侧可见 21 条共读动态，char一侧有 31 条动态引用，48 条可见划线中抽样核对的 PDF 卡面与原文件均为第 41 页。回执与切前数据备份在 `~/Backups/antinomy-shared-reading-20261201-91af2df0/`。
+**当前生产基线 · 2026-12-01 07:01 PST**　Host `call-opening-20261201-503d91a2` 在下述 05:24 共读发布基础上合入 `503d91a2`。接听回执明确第一句电话问候应留到设备接通后的开场回合。Siren `9422805` 的电话与语音条均用本地 Qwen3-ASR-1.7B，切后实测草稿随下文改字。char的 `zjm_v2` 试听返回完整 WAV。Host live、ready 均为 200，聊天库 v98。回执在 `~/Backups/voice-local-20261201-9422805/`。
+
+**共读生产基线 · 2026-12-01 05:24 PST**　est Host `reading-20261201-91af2df0`（PID 24575）继承事件日历发布包 `ac0696f4`，并接入共读部分的双向动态、心跳划线出处及送达修复 `b5b30135`。Antinomy `a496e69`（PID 24439），聊天库已由 v96 迁至 v98。原主私聊窗口、SDK 会话及 13 项共读工具均保留，活动目录新增 `partner_activity_list`。线上实测乔乔一侧可见 21 条共读动态，char一侧有 31 条动态引用，48 条可见划线中抽样核对的 PDF 卡面与原文件均为第 41 页。回执与切前数据备份在 `~/Backups/antinomy-shared-reading-20261201-91af2df0/`。
 
 **日记开发复审基线 · 2026-12-01（待发布）**　`a289f3a4` 配套 Mari `bef266d`。清理日记网页与心跳收尾的重复逻辑，修复详情保持打开时确认请求的重试。双网页真实回归位于 `tests/cross-project/diary-browser.mjs`，原生 SDK 四组对照位于 `tests/integration/calendar-cross-repo.test.ts`。库版本 v99。
 
