@@ -22,6 +22,10 @@ import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
 import { WindowBootstrapMachine } from '../../apps/host/src/runtime/window-bootstrap.ts';
 
+import { HeartbeatRuntime, heartbeatBusinessDate } from '../../apps/host/src/modules/heartbeat/runtime.ts';
+import { MessageService } from '../../apps/host/src/messages/service.ts';
+import { EventService } from '../../apps/host/src/events/service.ts';
+
 const MARIPOSA_DIR = '/Users/owner/Projects/mariposa';
 const SUPERPOSITION_DIR = '/Users/owner/Projects/superposition';
 const MARIPOSA_PY = path.join(MARIPOSA_DIR, '.venv/bin/python');
@@ -534,6 +538,125 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   const selfDel = await owner('DELETE', `/${q.memory_id}`, {}, 'cross-diary-self-del');
   assert.equal(selfDel.deleted, true);
   assert.equal(selfDel.pin_summary.total, 0);
+  const reason = { reason: '经原作者确认删除' };
+  const pending = await owner('DELETE', '/' + j.output.memory_id, reason, 'cross-approve-request');
+  const approved = await call('diary_delete', {
+    action: 'decide', request_id: pending.request_id, decision: 'approve', idempotency_key: 'cross-author-approve',
+  });
+  assert.ok(approved.ok);
+  assert.equal(approved.output.deleted, true);
+  const settledRequest = await owner('DELETE', '/' + j.output.memory_id, reason, 'cross-approve-request');
+  assert.equal(settledRequest.status, 'approved');
+  assert.equal(settledRequest.deleted, true);
+});
+
+test('独立日记心跳交付 30 KB：校验与预算拒绝保留未读，确认后可恢复标读', { skip: !CAN_RUN_CROSS_REPO }, async t => {
+  const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' });
+  const { db, root } = makeDb();
+  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const roomId = 'diary-draw-room', windowId = 'diary-draw-window';
+  const messages = new MessageService(db);
+  const events = new EventService(db);
+  const { turnId, attemptId } = messages.submitUserMessageWithTurn({ conversationId: roomId, content: '合成输入', clientMessageId: 'diary-draw' });
+  db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE',datetime('now'),datetime('now'))").run(windowId, roomId);
+  db.prepare("UPDATE turns SET state='running',started_at=datetime('now') WHERE id=?").run(turnId);
+  db.prepare("UPDATE attempts SET state='running',window_id=?,started_at=datetime('now') WHERE id=?").run(windowId, attemptId);
+
+  const { tools, registry } = assembleTestTools({ db, mariposa: m, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db) });
+  freezeWindowTools(db, windowId, registry.currentCatalog(), 'direct', { diary_delete: 'C' });
+
+  const ids = new Set<string>();
+  for (let i = 0; i < 10; i++) {
+    const saved = await m.diaryWrite('create', { original_title: '心跳样本', text: '字'.repeat(10_000) }, 'hb-diary-' + i, true);
+    assert.ok(saved.ok); ids.add(String(saved.result.memory_id));
+  }
+  let ackAttempts = 0;
+  const external = { memory: {
+    memoryGet: m.memoryGet.bind(m), diaryList: m.diaryList.bind(m),
+    diaryGet: (id: string, opts: Parameters<MariposaClient['diaryGet']>[1]) => {
+      if (opts?.markRead && ++ackAttempts === 1) throw new Error('模拟确认后服务暂不可用');
+      return m.diaryGet(id, opts);
+    },
+  } };
+  const runtime = new HeartbeatRuntime(db, null, {} as never, {} as never, messages, events, external);
+  const signal = new AbortController().signal;
+  const pool = await runtime.sources.choose(roomId, src => ids.has(src.id), signal);
+  assert.equal(pool.length, 10);
+  runtime.cards.beginChat({ turnId, conversationId: roomId, businessDate: heartbeatBusinessDate(), candidates: pool });
+  const unread = async (id: string) => {
+    const r = await m.diaryGet(id, { markRead: false }); assert.ok(r.ok); return r.result.unread;
+  };
+  const ctx = { roomId, windowId, turnId, attemptId, signal, toolCallId: 'quota', requestId: 'hb-request',
+    purpose: 'chat' as const, activeReviewId: null, seenSequence: 0, seenMessages: [], remainingResultBytes: () => 100 };
+  assert.equal((await runtime.draw(1, ctx)).ok, false);
+  assert.equal(await unread(pool[0]!.id), true);
+  const op = 'draw-30k';
+  const result = await runtime.draw(2, { ...ctx, toolCallId: op, remainingResultBytes: () => 200_000 });
+  assert.ok(result.ok);
+  assert.ok(String((result.output.heartbeat_card as {text:string}).text).includes('字'.repeat(10_000)));
+  assert.equal(await unread(pool[1]!.id), true);
+  const batch = [{ role: 'tool' as const, tool_call_id: op, content: JSON.stringify(result.output) }];
+  db.prepare("INSERT INTO provider_requests(id,window_id,turn_id,purpose,seen_manifest_json,payload_json,dispatch_started_at,created_at) VALUES(?,?,?,'chat','[]',?,datetime('now'),datetime('now'))")
+    .run(ctx.requestId, windowId, turnId, JSON.stringify({ messages: batch }));
+  await runtime.beforeChatDispatch(turnId, ctx.requestId, batch, signal);
+  runtime.observeChatDelivery(turnId, ctx.requestId, batch); // controller has admitted the request, provider has not confirmed it
+  assert.equal(await unread(pool[1]!.id), true);
+  db.prepare("UPDATE provider_requests SET sent_at=datetime('now') WHERE id=?").run(ctx.requestId);
+  runtime.observeChatDelivery(turnId, ctx.requestId, batch);
+  await runtime.recoverDiaryReads();
+  const outbox = () => db.prepare("SELECT state FROM outbox WHERE target='mariposa.heartbeat_diary_read' AND payload_ref=?").get(pool[1]!.id)?.state;
+  assert.equal(outbox(), 'pending');
+  assert.equal(await unread(pool[1]!.id), true);
+  await runtime.stopDiaryReads();
+  db.prepare("UPDATE outbox SET updated_at='2001-01-01' WHERE target='mariposa.heartbeat_diary_read'").run();
+  const resumed = new HeartbeatRuntime(db, null, {} as never, {} as never, messages, events, external);
+  await resumed.recoverDiaryReads();
+  assert.equal(outbox(), 'acked');
+  assert.equal(await unread(pool[1]!.id), false);
+  assert.equal(await unread(pool[0]!.id), true);
+  await resumed.stopDiaryReads();
+
+  const dispatch = { ...ctx, remainingResultBytes: () => 100_000 };
+  const call = (toolCallId: string, args: Record<string, unknown>) =>
+    tools.execute('diary_delete', args, { ...dispatch, toolCallId });
+  const discovery = await tools.execute('tool_define', { name: 'diary_delete' }, { ...dispatch, toolCallId: 'definition' });
+  assert.ok(discovery.ok, JSON.stringify(discovery.output));
+  const listed = await call('lookup', { action: 'requests' });
+  assert.ok(listed.ok, JSON.stringify(listed.output));
+  const fact = (id: string) => {
+    const row = db.prepare('SELECT action_json FROM heartbeat_actions WHERE call_id=?').get(id);
+    return row && JSON.parse(String(row.action_json));
+  };
+  assert.equal(fact('lookup'), undefined);
+  const request = { action: 'delete', memory_id: pool[0]!.id, reason: '合成申请', idempotency_key: 'hb-lifecycle-request' };
+  const requested = await call('request', request);
+  assert.ok(requested.ok, JSON.stringify(requested.output));
+  assert.equal(fact('request').diaryOperation, 'request');
+  const withdrawn = await call('withdraw', { action: 'withdraw', request_id: requested.output.request_id, idempotency_key: 'hb-lifecycle-withdraw' });
+  assert.ok(withdrawn.ok, JSON.stringify(withdrawn.output));
+  assert.equal(fact('withdraw').diaryOperation, 'withdraw');
+  const replay = await call('request-replay', request);
+  assert.equal(replay.output.status, 'withdrawn');
+  assert.equal(replay.output.deleted, false);
+});
+
+test('历史的长心情通过 Mari 分节完整进入 est 开窗', { skip: !CAN_RUN_CROSS_REPO }, async () => {
+  const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' });
+  const saved = await m.diaryWrite('create', { original_title: '旧日记', text: '合成历史数据' }, 'cross-legacy-mood');
+  assert.ok(saved.ok);
+  const id = String(saved.result.memory_id);
+  const mood = '🌦晴'.repeat(5200);
+  const historical = new DatabaseSync(path.join(mRoot, 'runtime/formal/mariposa.sqlite3'));
+  try {
+    historical.prepare("INSERT INTO memory_moods(memory_id,mood_text,author,captured_session,captured_at,evidence_state) VALUES(?,?,'jiaming','legacy','2026-10-01','contemporaneous')").run(id, mood);
+  } finally { historical.close(); }
+  const pin = await m.diaryWrite('pin', { memory_id: id, pinned: true }, 'pin-legacy-mood');
+  assert.ok(pin.ok);
+  const machine = new WindowBootstrapMachine({ bootstrap: m, config: buildConfig({}), events: { publish() {} } as never });
+  const opening = await machine.windowBootstrap('historical-mood');
+  assert.ok(opening);
+  assert.equal(opening.split(mood).length, 2);
+  assert.doesNotMatch(opening, /分节未全载|日记未全载/);
 });
 
 test('日记首次保存的两级大小限制都返回 413，并保留同一操作键供缩短后保存', { skip: !CAN_RUN_CROSS_REPO }, async () => {

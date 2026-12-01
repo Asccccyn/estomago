@@ -1,7 +1,7 @@
 import { isHeartbeatExtensionKind, readHeartbeatProjection, readHeartbeatSource, type HeartbeatExtensionKind, type HeartbeatProjection, type HeartbeatSource, type HeartbeatSpeechSlice } from '../../../../../packages/contracts/src/heartbeat.ts';
 import type { MessageDto } from '../../../../../packages/contracts/src/api.ts';
 import { heartbeatSourceKeys } from './service.ts';
-import type { MariposaClient } from '../../integrations/mariposa/client.ts';
+import type { DiaryCursor, MariposaClient } from '../../integrations/mariposa/client.ts';
 import type { WishstarClient } from '../../integrations/wishstar/client.ts';
 import { contentForward, readAllContentPages, type ContentClient } from '../../integrations/content/client.ts';
 import type { MediaService } from '../../media/assets.ts';
@@ -60,8 +60,9 @@ type ExternalSources = {
   dailyMemorySelection?: HeartbeatDailyMemorySelection;
 };
 
-const MAX_HEARTBEAT_CARD_BYTES = 16_000;
-const MAX_HEARTBEAT_DIARY_CARD_BYTES = 65_536; // 64 KB（≈2 万汉字），独立日记心跳卡上限
+export function heartbeatCardByteLimit(kind: HeartbeatSource['kind']): number {
+  return kind === 'diary' ? 65_536 : 16_000;
+}
 
 /** Internal, trusted Host composition port. Not an HTTP/model registration surface.
  * Source identities are authoritative (including cross-source canonical aliases),
@@ -151,6 +152,7 @@ export class HeartbeatSources {
     ] as const;
     catalogues.push(...extensions);
     const buckets = new Map<HeartbeatSource['kind'], HeartbeatSource[]>();
+    const bucketKeys = new Map<HeartbeatSource['kind'], Set<string>>();
     for (const [kind, candidates] of catalogues) {
       if (!candidates) {
         unavailable.push(kind);
@@ -158,9 +160,13 @@ export class HeartbeatSources {
       }
       for (const source of candidates) {
         if (!eligible(source)) continue;
+        const keys = heartbeatSourceKeys(source);
+        const seen = bucketKeys.get(source.kind) ?? new Set<string>();
+        if (keys.some(key => seen.has(key))) continue;
+        for (const key of keys) seen.add(key);
+        bucketKeys.set(source.kind, seen);
         const bucket = buckets.get(source.kind) ?? [];
-        const keys = new Set(heartbeatSourceKeys(source));
-        if (!bucket.some(candidate => heartbeatSourceKeys(candidate).some(key => keys.has(key)))) bucket.push(source);
+        bucket.push(source);
         buckets.set(source.kind, bucket);
       }
     }
@@ -176,7 +182,7 @@ export class HeartbeatSources {
         else buckets.delete(group);
       }
       const payload = await this.resolve(source, conversationId, signal, 'jiaming', 'bind');
-      const maxBytes = source.kind === 'diary' ? MAX_HEARTBEAT_DIARY_CARD_BYTES : MAX_HEARTBEAT_CARD_BYTES;
+      const maxBytes = heartbeatCardByteLimit(source.kind);
       if (payload.status === 'available' && (payload.text.trim() || payload.imageIds.length)
         && Buffer.byteLength(payload.text) <= maxBytes && payload.imageIds.length <= 4) {
         chosen.push(payload.voiceTranscriptRevision
@@ -225,7 +231,7 @@ export class HeartbeatSources {
       if (!this.external.memory?.diaryGet) return { status: 'unavailable' };
       try {
         const result = await this.external.memory.diaryGet(source.id, {
-          markRead: phase === 'resolve' && actor === 'jiaming',
+          markRead: false, // source and dispatch checks precede confirmed delivery
           signal,
         });
         if (!result.ok) return { status: result.httpStatus === 403 ? 'forbidden' : result.httpStatus === 404 ? 'deleted' : 'unavailable' };
@@ -327,14 +333,21 @@ export class HeartbeatSources {
     return memory as MemorySource;
   }
 
+  async acknowledgeDiaryRead(id: string, signal: AbortSignal): Promise<boolean> {
+    if (!this.external.memory?.diaryGet) return false;
+    const reply = await this.external.memory.diaryGet(id, { markRead: true, signal });
+    return reply.ok ? reply.result.memory_id === id && reply.result.unread === false
+      : reply.httpStatus === 404 && reply.code === 'NOT_FOUND';
+  }
+
   private async diaryCandidates(conversationId: string, signal: AbortSignal): Promise<HeartbeatSource[] | null> {
     if (!this.external.memory?.diaryList) return [];
     if (signal.aborted) return null;
     try {
       const out: HeartbeatSource[] = [];
       const seenCursors = new Set<string>();
-      let cursor: { memory_date: string | null; memory_id: string } | undefined;
-      for (let pageNo = 0; pageNo < 20; pageNo++) {
+      let cursor: DiaryCursor | undefined;
+      while (true) {
         if (signal.aborted) return null;
         const page = await this.external.memory.diaryList({ limit: 100, ...(cursor ? { cursor } : {}) }, { signal });
         if (!page.ok || !Array.isArray(page.result.items)) return null;
@@ -346,14 +359,13 @@ export class HeartbeatSources {
           });
           if (source) out.push(source);
         }
-        const next = page.result.next_cursor as { memory_date?: string | null; memory_id?: string } | null | undefined;
-        if (!next || typeof next.memory_id !== 'string' || !next.memory_id) break;
-        const key = `${next.memory_date ?? ''}|${next.memory_id}`;
-        if (seenCursors.has(key)) break;
-        seenCursors.add(key);
-        cursor = { memory_date: typeof next.memory_date === 'string' ? next.memory_date : null, memory_id: next.memory_id };
+        const next = page.result.next_cursor as DiaryCursor | null | undefined;
+        if (!next) return page.result.has_more === true ? null : out;
+        if (!page.result.items.length || typeof next.memory_id !== 'string' || !next.memory_id
+          || seenCursors.has(next.memory_id)) return null;
+        seenCursors.add(next.memory_id);
+        cursor = next;
       }
-      return out;
     } catch { return null; }
   }
 

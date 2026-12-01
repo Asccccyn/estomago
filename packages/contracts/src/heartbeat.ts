@@ -65,6 +65,7 @@ export type HeartbeatAction = {
   afterSequence: number;
   status: 'committed' | 'partial' | 'failed' | 'cancelled' | 'unknown';
   cardNumber?: number;
+  diaryOperation?: 'self_delete' | 'request' | 'approve' | 'reject' | 'withdraw';
   wakeOperation?: 'schedule' | 'update' | 'cancel';
   source?: { namespace: string; id: string; revision?: string | number; parentId?: string };
 };
@@ -182,6 +183,7 @@ export function readHeartbeatProjection(value: unknown): HeartbeatProjection | n
       if (!action || !text(action.operationId) || !HEARTBEAT_ACTION_KINDS.some(kind => kind === action.kind)
         || !integer(action.afterSequence, 0) || !['committed', 'partial', 'failed', 'cancelled', 'unknown'].includes(String(action.status))
         || action.cardNumber !== undefined && (!integer(action.cardNumber) || action.cardNumber > 10)
+        || action.diaryOperation !== undefined && (action.kind !== 'diary_delete' || !['self_delete','request','approve','reject','withdraw'].includes(String(action.diaryOperation)))
         || action.wakeOperation !== undefined && (action.kind !== 'wake' || !['schedule','update','cancel'].includes(String(action.wakeOperation)))
         || action.source !== undefined && (!source || !text(source.namespace) || !text(source.id)
           || source.revision !== undefined && !(text(source.revision) || integer(source.revision))
@@ -189,6 +191,7 @@ export function readHeartbeatProjection(value: unknown): HeartbeatProjection | n
       actions.push({ operationId: action.operationId, kind: action.kind as HeartbeatActionKind,
         afterSequence: action.afterSequence, status: action.status as HeartbeatAction['status'],
         ...(action.cardNumber !== undefined ? { cardNumber: action.cardNumber as number } : {}),
+        ...(action.diaryOperation !== undefined ? { diaryOperation: action.diaryOperation as HeartbeatAction['diaryOperation'] } : {}),
         ...(action.wakeOperation !== undefined ? { wakeOperation: action.wakeOperation as HeartbeatAction['wakeOperation'] } : {}),
         ...(source ? { source: { namespace: source.namespace as string, id: source.id as string,
           ...(source.revision !== undefined ? { revision: source.revision as string | number } : {}),

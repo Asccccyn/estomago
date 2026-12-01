@@ -689,6 +689,9 @@ export class Host {
     // EXEC_V1 §04.9.2：调度器随宿主恢复一次（孤儿处置在 start() 内）——单一唤醒源
     this.scheduler?.start();
     this.heartbeat?.recoverClosedRuns();
+    const syncDiaryReads = () => this.heartbeat?.recoverDiaryReads().catch(err =>
+      this.logger.warn('heartbeat_diary_read_sync_failed', { code: stableErrorCode(err) }));
+    void syncDiaryReads();
     // R8′（2026-10-23）：媒体索引后台补全——独立任务边界（不经调度器/会话串行链：
     // scheduler 的模型执行经 enqueueBackground 进 runSerialized，搬进去只是换入口排队）。
     // 有界批次（≤5 图/tick）+ 单飞门 + 每批独立 AbortController；worker 60s 请求边界不变。
@@ -713,6 +716,7 @@ export class Host {
     // F3（复审 2026-11-09 二轮）：存档 M 投影（建档/撤销 observation）共用本 60s 周期
     // 收口（同一消费者实例；不另加 timer）。
     this.objectMetaBackfillTimer = setInterval(() => {
+      void syncDiaryReads();
       void this.archiveSync.backfillObjectMeta().catch((err) => { this.logger.warn('object_meta_backfill_failed', { code: stableErrorCode(err) }); });
       void this.archiveSync.drainArchiveProjections().catch((err) => { this.logger.warn('archive_projection_drain_failed', { code: stableErrorCode(err) }); });
     }, 60_000);
@@ -838,7 +842,7 @@ export class Host {
     await this.supervisor.stopAll(8000); // AUD-10：有界停止所有活动代
     await this.supervisor.waitIdle();
     await this.scheduler?.waitIdle();
-    await Promise.all([bindingStopped, serverStopped, oidoStopped, observationsStopped, linksStopped, contentOpsStopped, this.callReconcileWork, this.archiveSync.stop()]);
+    await Promise.all([this.heartbeat?.stopDiaryReads(), bindingStopped, serverStopped, oidoStopped, observationsStopped, linksStopped, contentOpsStopped, this.callReconcileWork, this.archiveSync.stop()]);
     this.db.close();
     this.logger.close();
   }

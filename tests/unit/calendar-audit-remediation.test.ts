@@ -20,6 +20,7 @@ class MiniElement {
   checked = false;
   hidden = false;
   disabled = false;
+  readOnly = false;
   open = false;
   href = '';
   target = '';
@@ -103,7 +104,7 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
   const ids = [
     'back', 'month', 'month-error', 'plan-gaps', 'grid', 'day', 'feedback', 'sections',
     'prev', 'next', 'refresh', 'tab-calendar', 'tab-diary', 'view-calendar', 'view-diary',
-    'diary-feedback', 'diary-items', 'diary-create', 'diary-editor', 'diary-pinned', 'diary-refresh', 'diary-pin-summary',
+    'diary-feedback', 'diary-items', 'diary-create', 'diary-editor', 'diary-pinned', 'diary-unread', 'diary-delete-requests', 'diary-refresh', 'diary-pin-summary',
   ];
   for (const id of ids) {
     const el = new MiniElement('div');
@@ -916,4 +917,57 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('网页在正本已删时释放编辑器，审批丢响应后以原决定和理由重试', async () => {
+  const item = { memory_id: 'edit-target', author: 'jiaming', original_title: '目标',
+    text: '原稿', version: 1, written_date: '2026-11-30', pinned: false, unread: false };
+  const req = { request_id: 'pending-review', author: 'qiaosheng', approver_principal: 'qiaosheng',
+    memory_id: 'other', original_title: '另一本', reason: '测试' };
+  const calls: Array<{ key: string; payload: string; route: string }> = [];
+  const response = (data: unknown, status = 200) => ({ ok: status < 400, status, json: async () => data });
+  let deleted = false, settled = false;
+  const { byId } = runCalendarJs(async (raw, init) => {
+    const route = new URL(raw, 'http://localhost').pathname.split('/calendar/').pop()!;
+    if (init?.method === 'PATCH' || init?.method === 'POST') {
+      calls.push({ route, key: (init.headers as Record<string, string>)['Idempotency-Key'], payload: String(init.body) });
+      if (calls.filter(x => x.route === route).length === 1) throw new TypeError('response lost');
+      if (route === 'diary/edit-target') {
+        deleted = true;
+        return response({ error: { code: 'OPERATION_REPLAY_STALE', detail: { memory_id: item.memory_id, deleted: true } } }, 409);
+      }
+      settled = true;
+      return response({ status: 'rejected', deleted: false });
+    }
+    if (route === 'diary/delete-requests') return response({ items: settled ? [] : [req] });
+    if (route === 'diary') return response({ items: deleted ? [] : [item] });
+    if (route === 'diary/edit-target') return response(item);
+    return response({});
+  });
+  const button = (el: MiniElement, title: string) => el.findAll(n => n.tagName === 'BUTTON' && n.textContent === title)[0]!;
+  await byId.get('tab-diary')!.onclick!(); await flush();
+  const list = byId.get('diary-items')!;
+  await button(list, '编辑日记').onclick!();
+  const draft = list.findAll(el => el.getAttribute('aria-label') === '日记正文')[0]!;
+  draft.value = '可以复制的草稿';
+  await button(list, '保存日记').onclick!();
+  await button(list, '重试确认').onclick!();
+  assert.equal(draft.readOnly, true);
+  assert.equal(draft.disabled, false);
+  assert.equal(draft.value, '可以复制的草稿');
+  assert.equal(button(list, '保存日记').disabled, true);
+  assert.deepEqual(calls[0], calls[1]);
+  await button(list, '关闭草稿').onclick!(); await flush();
+  assert.equal(list.findAll(n => n.tagName === 'ARTICLE').length, 0);
+  const panel = byId.get('diary-delete-requests')!;
+  const reason = panel.findAll(el => el.getAttribute('aria-label') === '拒绝删除理由')[0]!;
+  reason.value = '这篇我想留着';
+  await button(panel, '拒绝删除').onclick!();
+  assert.equal(reason.readOnly, true);
+  assert.equal(button(panel, '同意删除').disabled, true);
+  await button(panel, '拒绝删除').onclick!(); await flush();
+  assert.deepEqual(calls[2], calls[3]);
+  assert.ok(calls[2]!.key);
+  assert.deepEqual(JSON.parse(calls[2]!.payload), { decision: 'reject', rejection_reason: '这篇我想留着' });
+  assert.equal(panel.textContent, '');
 });

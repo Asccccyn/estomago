@@ -216,7 +216,7 @@ export function registerDiaryCapabilities(registry: { register(d: CapabilityDesc
     registry.register(toolCapability({ owner: 'memory', id: spec.name, baselineOrder: 80 + index,
       definition: () => diaryDefinition(spec.name), memoryOnlyAllowed: true, free: true,
       label: spec.label,
-      ...(spec.hb ? { heartbeatAction: spec.hb } : {}),
+      heartbeatAction: input => spec.name === 'diary_delete' && input.action === 'requests' ? undefined : spec.hb,
       run: (input: Record<string, unknown>, ctx) => executeDiary(client, spec.name, input, ctx),
       toModel: (value, input) => diaryToModel(spec.name, value as Record<string, unknown>, input as Record<string, unknown>),
     }));

@@ -291,6 +291,17 @@ export class SourceBindingService {
     const m = this.deps.mariposa.withSignal(
       AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
     )
+    const mem = await m.memoryGet(job.memory_id)
+    if (!mem.ok)
+      throw new BindError(
+        `读取记忆桶失败（${mem.code}，HTTP ${mem.httpStatus}）`,
+      )
+    // A pre-upgrade ordinary hold may now be a diary. Keep its detached sources
+    // even when resuming an older saved automatic decision.
+    if (!manual && Array.isArray(mem.result.categories) && mem.result.categories.includes("diary")) {
+      this.finish(job, "skipped_existing", "日记保留当前来源状态，跳过自动原文绑定。", [])
+      return
+    }
     if (!manual && job.operation_id && job.pending_segments_json) {
       await this.commit(job, m, JSON.parse(job.pending_segments_json))
       return
@@ -298,11 +309,6 @@ export class SourceBindingService {
     if (!manual && job.status === "judging")
       throw new BindError(
         "宿主在 DS 返回结果前停止，无法确认上次判断结果。请手动重算。",
-      )
-    const mem = await m.memoryGet(job.memory_id)
-    if (!mem.ok)
-      throw new BindError(
-        `读取记忆桶失败（${mem.code}，HTTP ${mem.httpStatus}）`,
       )
     const version = mem.result.version
     if (typeof version !== "number")

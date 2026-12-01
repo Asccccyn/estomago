@@ -37,6 +37,10 @@ export function startHeartbeatAction(db: Db, ctx: ToolExecContext, kind: Heartbe
   if (kind === 'diary_write' || kind === 'diary_pin' || kind === 'diary_delete') {
     action.operationId = `es-diary-${sha256Hex(`${kind}:${String(args.action ?? 'pin')}:${String(args.idempotency_key)}`).slice(0, 40)}`;
   }
+  if (kind === 'diary_delete') {
+    if (args.action === 'withdraw') action.diaryOperation = 'withdraw';
+    if (args.action === 'decide' && (args.decision === 'approve' || args.decision === 'reject')) action.diaryOperation = args.decision;
+  }
   if (kind === 'wake') {
     action.wakeOperation = args.operation as WakeMutation;
     action.operationId = wakeOperationIdentity(ctx.roomId, action.wakeOperation, String(args.operation_id ?? ''));
@@ -64,6 +68,9 @@ export function startHeartbeatAction(db: Db, ctx: ToolExecContext, kind: Heartbe
       db.prepare('UPDATE heartbeat_actions SET action_json=? WHERE run_id=? AND call_id=?')
         .run(JSON.stringify({ ...fact, ...receipt }), run, call);
       return;
+    }
+    if (kind === 'diary_delete' && outcome.ok && args.action === 'delete') {
+      fact.diaryOperation = typeof result.request_id === 'string' ? 'request' : 'self_delete';
     }
     if (typeof result.operation_id === 'string') fact.operationId = result.operation_id;
     if (outcome.ok) fact.status = 'committed';

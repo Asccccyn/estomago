@@ -24,6 +24,7 @@ export type MariposaTransport = (capability: string, payload: Record<string, unk
 
 export type BootstrapSection = 'memory_days' | 'diaries' | 'plans' | 'plan_content' | 'i' | 'memory_item';
 /** Text offsets are Unicode code points, not JavaScript UTF-16 indices. */
+export type DiaryCursor = { memory_id: string; memory_date?: string | null; created_at?: string };
 export type MoodTextCursor = { memory_id: string; field: 'mood_text'; offset: number };
 export type BootstrapPageMetadata = {
   snapshot_id: string;
@@ -609,7 +610,7 @@ export class MariposaClient {
   }
 
   async diaryList(
-    args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; pinned?: boolean; unread_only?: boolean; limit?: number; cursor_date?: string | null; cursor?: { memory_date: string | null; memory_id: string } } = {},
+    args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; pinned?: boolean; unread_only?: boolean; limit?: number; cursor_date?: string | null; cursor?: DiaryCursor } = {},
     opts: { owner?: boolean; signal?: AbortSignal } = {},
   ): Promise<MariposaCallResult> {
     return this.transport(opts.owner ? 'memory.diary.owner.list' : 'memory.diary.list', {

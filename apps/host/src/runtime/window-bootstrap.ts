@@ -239,13 +239,18 @@ export class WindowBootstrapMachine {
         const diaryItems = diaryPages.items.map(item => ({ ...item }));
         // —— 事件/我们的话（每桶独立局部缺口；全局失败上抛整包重建）——
         const dayItems = ((bucketPages.data?.items ?? []) as Array<Record<string, unknown>>).map(item => ({ ...item }));
-        const readTextSection = async (item: Record<string, unknown>, field: 'event_text' | 'our_words'): Promise<void> => {
+        const readTextSection = async (item: Record<string, unknown>, field: 'event_text' | 'our_words' | 'mood'): Promise<void> => {
           const memId = item.memory_id;
-          const curKey = `${field}_next`; const truncKey = `${field}_truncated`; const totalKey = field === 'event_text' ? 'event_text_total_chars' : 'our_words_total_items';
+          const curKey = `${field}_next`; const truncKey = `${field}_truncated`; const totalKey = field === 'our_words' ? 'our_words_total_items' : field + '_total_chars';
+          const label = { event_text: '事件正文', our_words: '我们的话', mood: '日记心情' }[field];
+          const noteGap = (reason: string) => {
+            const note = '[' + label + '分节未全载（' + reason + '）]';
+            item.__bootNote = [item.__bootNote, note].filter(Boolean).join(' ');
+          };
           let cur = item[curKey] as Record<string, unknown> | undefined | null;
           if (item[truncKey] === true && cur == null) {
             gaps.push({ section: field, ...(typeof memId === 'string' ? { memoryId: memId } : {}), code: 'BOOTSTRAP_CURSOR_MISSING', retryable: false });
-            item.__bootNote = `[${field === 'event_text' ? '事件正文' : '我们的话'}分节未全载（续取游标缺失）]`;
+            noteGap('续取游标缺失');
             delete item[truncKey];
             return;
           }
@@ -258,10 +263,10 @@ export class WindowBootstrapMachine {
               return bootstrapCall(sg => mc.bootstrapNext(snapId!, cursor, 'memory_item', sg),
                 { signal: lifetime, timeoutMs: Math.min(1500, remaining), section: field });
             };
-            if (field === 'event_text') {
-              let text = typeof item.event_text === 'string' ? item.event_text : '';
+            if (field !== 'our_words') {
+              let text = typeof item[field] === 'string' ? item[field] : '';
               let loaded = Array.from(text).length;
-              const total0 = item.event_text_total_chars;
+              const total0 = item[totalKey];
               let total = typeof total0 === 'number' && Number.isSafeInteger(total0) ? total0 : null;
               const seen = new Set<number>();
               let guard = 0;
@@ -271,7 +276,7 @@ export class WindowBootstrapMachine {
                 seen.add(cur.offset);
                 const page = await nextPage(cur);
                 if (page.snapshot_id !== snapId || page.section !== 'memory_item' || page.memory_id !== memId || page.field !== field) throw new BootstrapPagingError('BOOTSTRAP_RESOURCE_MISMATCH', field);
-                if (field === 'event_text' && (typeof page.offset !== 'number' || page.offset !== loaded)) throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
+                if (typeof page.offset !== 'number' || page.offset !== loaded) throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
                 if (page.instruction_authority !== 'none' || page.content_role !== 'bootstrap_memory_package') throw new BootstrapPagingError('BOOTSTRAP_AUTHORITY_INVALID', field);
                 if (typeof page.content !== 'string' || page.content.length === 0) throw new BootstrapPagingError('BOOTSTRAP_NO_PROGRESS', field);
                 if (typeof page.total_chars !== 'number' || !Number.isSafeInteger(page.total_chars) || (total != null && page.total_chars !== total)) throw new BootstrapPagingError('BOOTSTRAP_TOTAL_MISMATCH', field);
@@ -291,7 +296,7 @@ export class WindowBootstrapMachine {
                 cur = upcoming;
               }
               if (total != null && loaded !== total) throw new BootstrapPagingError('BOOTSTRAP_INCOMPLETE', field);
-              item.event_text = text;
+              item[field] = text;
               delete item[curKey]; delete item[truncKey];
             } else {
               type Word = { speaker?: string; text: string };
@@ -371,8 +376,7 @@ export class WindowBootstrapMachine {
             if (globalBootstrapFailure(err)) throw err;
             gaps.push({ section: field, ...(typeof memId === 'string' ? { memoryId: memId } : {}), code: err.code, retryable: retryableBootstrapFailure(err) || err.code === 'BOOTSTRAP_MEMORY_ITEM_TIME_LIMIT' });
             // 续取失败：保留已载前缀+如实披露游标（不静默当全文）；初值本就缺段则只留披露行
-            const nextKey = field === 'event_text' ? 'event_text_next' : 'our_words_next';
-            item.__bootNote = `[${field === 'event_text' ? '事件正文' : '我们的话'}分节未全载（${nextKey} 续取未完成）]`;
+            noteGap(curKey + ' 续取未完成');
             delete item[curKey]; delete item[truncKey];
           }
         };
@@ -380,6 +384,7 @@ export class WindowBootstrapMachine {
           const before = gaps.length;
           await readTextSection(item, 'event_text');
           await readTextSection(item, 'our_words');
+          if (diaryItems.includes(item)) await readTextSection(item, 'mood');
           if (gaps.length > before && diaryItems.includes(item)) {
             gaps.push({ section: 'diaries', memoryId: String(item.memory_id), code: 'BOOTSTRAP_DIARY_INCOMPLETE', retryable: gaps[before]?.retryable ?? false });
           }

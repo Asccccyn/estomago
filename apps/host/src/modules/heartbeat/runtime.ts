@@ -19,9 +19,9 @@ import { genId } from '../../util/id.ts';
 import type { ArchiveService } from '../archives/service.ts';
 import { OidoSourceRepository } from '../oido/source-repository.ts';
 import { canDrawHeartbeat, canStartChatDraw, drawRoundId, heartbeatBusinessDate, heartbeatContentKindAtPath, heartbeatContentSourcePath,
-  HEARTBEAT_DRAW_TOOL, HeartbeatCards, RESERVED_NOTE_IDENTITY, type HeartbeatMode, type HeartbeatRun, type HeartbeatSpeechHold } from './service.ts';
+  DIARY_READ_TARGET, HEARTBEAT_DRAW_TOOL, HeartbeatCards, RESERVED_NOTE_IDENTITY, type HeartbeatMode, type HeartbeatRun, type HeartbeatSpeechHold } from './service.ts';
 export { heartbeatBusinessDate } from './service.ts';
-import { HeartbeatSources } from './sources.ts';
+import { HeartbeatSources, heartbeatCardByteLimit } from './sources.ts';
 import { heartbeatActions } from './actions.ts';
 
 export { HEARTBEAT_DRAW_TOOL } from './service.ts';
@@ -77,6 +77,8 @@ export class HeartbeatRuntime {
   private readonly events: EventService;
   readonly cards: HeartbeatCards;
   readonly sources: HeartbeatSources;
+  private diaryReadWork: Promise<void> | null = null;
+  private readonly diaryReadStop = new AbortController();
   private readonly liveImages = new Map<string, { conversationId: string; ids: string[] }>();
   private readonly sourceGates = new Map<string, Promise<void>>();
 
@@ -315,7 +317,7 @@ export class HeartbeatRuntime {
     if (result.status === 'claimed' || result.status === 'prepared') {
       const signal = AbortSignal.any([ctx.signal ?? new AbortController().signal, AbortSignal.timeout(2000)]);
       const payload = await this.sources.resolve(result.source, ctx.roomId, signal);
-      const fits = payload.status === 'available' && Buffer.byteLength(payload.text) <= Math.min(16000, ctx.remainingResultBytes?.() ?? Infinity)
+      const fits = payload.status === 'available' && Buffer.byteLength(payload.text) <= Math.min(heartbeatCardByteLimit(result.source.kind), ctx.remainingResultBytes?.() ?? Infinity)
         && payload.imageIds.length <= 4;
       result = this.cards.recordSource({ ...operation, result: fits ? 'ready'
         : payload.status === 'unavailable' || payload.status === 'available' ? 'unavailable' : 'invalid' });
@@ -465,6 +467,7 @@ export class HeartbeatRuntime {
       if (!this.cards.recordDelivery({ runId: turnId, operationId, outcome: 'delivered', providerRequestId })) continue;
       const run = this.roundScope(turnId);
       const delivered = this.cards.getDeliveredDraw(turnId);
+      if (delivered?.source.kind === 'diary') this.scheduleDiaryReads();
       if (run && delivered) {
         beforeReveal?.();
         this.publishObserved(turnId, run, 'card', `[抽牌] 抽到了 ${delivered.cardNumber} 号牌。`, true);
@@ -483,6 +486,7 @@ export class HeartbeatRuntime {
       this.cards.recordDelivery({ runId, operationId, outcome: 'delivered', providerRequestId });
     }
     const delivered = this.cards.getDeliveredDraw(runId);
+    if (delivered?.source.kind === 'diary') this.scheduleDiaryReads();
     if (run && mode === 'draw' && delivered) {
       this.publishObserved(runId, run, 'card', round?.origin === 'chat'
         ? `[抽牌] 抽到了 ${delivered.cardNumber} 号牌。` : `[心跳唤醒] 揭开了 ${delivered.cardNumber} 号牌。`);
@@ -714,6 +718,39 @@ export class HeartbeatRuntime {
       delivery_state: state === 'undelivered' ? 'pending' : state,
       ...(card ? { frozen_card: { number: card.card_number, revision: card.revision, available: card.invalid_reason === null } } : {}),
     };
+  }
+
+  private scheduleDiaryReads(): void {
+    void this.recoverDiaryReads().catch(() => { /* The maintenance pass retries the durable row. */ });
+  }
+
+  recoverDiaryReads(): Promise<void> {
+    if (!this.diaryReadWork && !this.diaryReadStop.signal.aborted) {
+      this.diaryReadWork = Promise.resolve().then(() => this.flushDiaryReads())
+        .finally(() => { this.diaryReadWork = null; });
+    }
+    return this.diaryReadWork ?? Promise.resolve();
+  }
+
+  async stopDiaryReads(): Promise<void> {
+    this.diaryReadStop.abort();
+    await this.diaryReadWork;
+  }
+
+  private async flushDiaryReads(): Promise<void> {
+    const retryBefore = new Date(Date.now() - 60_000).toISOString();
+    const rows = this.db.prepare("SELECT id,payload_ref FROM outbox WHERE target=? AND state='pending' AND (attempt=0 OR updated_at<=?) ORDER BY updated_at,id LIMIT 10")
+      .all(DIARY_READ_TARGET, retryBefore) as { id: string; payload_ref: string }[];
+    for (const row of rows) {
+      if (this.diaryReadStop.signal.aborted) return;
+      let acknowledged = false;
+      try {
+        acknowledged = await this.sources.acknowledgeDiaryRead(row.payload_ref,
+          AbortSignal.any([this.diaryReadStop.signal, AbortSignal.timeout(1500)]));
+      } catch { /* Retry the same read with the existing maintenance pass. */ }
+      this.db.prepare("UPDATE outbox SET state=?,attempt=attempt+1,updated_at=? WHERE id=? AND state='pending'")
+        .run(acknowledged ? 'acked' : 'pending', new Date().toISOString(), row.id);
+    }
   }
 
   async recoverProjections(limit: number): Promise<void> {

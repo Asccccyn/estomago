@@ -4,6 +4,7 @@ import { genId, sha256Hex } from '../../util/id.ts';
 import type { ToolExecContext } from '../../capabilities/contracts.ts';
 
 export const HEARTBEAT_DRAW_TOOL = 'heartbeat_draw';
+export const DIARY_READ_TARGET = 'mariposa.heartbeat_diary_read';
 export const RESERVED_NOTE_IDENTITY = 'content:reserved_note:';
 
 export function heartbeatBusinessDate(now = new Date()): string {
@@ -377,10 +378,7 @@ export class HeartbeatCards {
         if (operation.state !== 'dispatching' && operation.state !== 'unknown') return false;
         const sentAt = this.requestCarriedCard(input, true);
         if (typeof sentAt !== 'string') return false;
-        this.db.prepare(`
-          UPDATE heartbeat_draw_operations SET state='delivered',delivered_at=?,provider_request_id=?
-          WHERE run_id=? AND operation_id=?
-        `).run(sentAt, input.providerRequestId, input.runId, input.operationId);
+        this.commitDelivery(operation, sentAt, input.providerRequestId);
       } else {
         if (input.outcome === 'unknown' && operation.state !== 'dispatching') return false;
         // No negative provider receipt exists on this path. Once attempted
@@ -396,6 +394,19 @@ export class HeartbeatCards {
     });
   }
 
+  /** Live confirmation and restart recovery both hold the draw transaction here. */
+  private commitDelivery(operation: OperationRow, sentAt: string, requestId: string): void {
+    this.db.prepare("UPDATE heartbeat_draw_operations SET state='delivered',delivered_at=?,provider_request_id=? WHERE run_id=? AND operation_id=?")
+      .run(sentAt, requestId, operation.run_id, operation.operation_id);
+    const card = this.card(operation.deck_id!, operation.card_number!);
+    if (card?.source_kind === 'diary') {
+      const source = JSON.parse(card.source_ref_json) as HeartbeatSource;
+      // Read state is per reader and diary. Multiple deliveries converge on one acknowledgement.
+      this.db.prepare("INSERT OR IGNORE INTO outbox(id,operation_key,target,payload_ref,state,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?)")
+        .run(genId('ob'), 'jiaming:' + source.id, DIARY_READ_TARGET, source.id, sentAt, sentAt);
+    }
+  }
+
   /** The normal terminal path and startup recovery both settle the open selection by run identity. */
   closeRun(runId: string): void {
     tx(this.db, () => {
@@ -406,10 +417,7 @@ export class HeartbeatCards {
       if (operation.state === 'dispatching') {
         const request = this.deliveredRequest({ runId, operationId: operation.operation_id });
         if (request) {
-          this.db.prepare(`
-            UPDATE heartbeat_draw_operations SET state='delivered',delivered_at=?,provider_request_id=?
-            WHERE run_id=? AND operation_id=?
-          `).run(request.sentAt, request.requestId, runId, operation.operation_id);
+          this.commitDelivery(operation, request.sentAt, request.requestId);
           return;
         }
       }

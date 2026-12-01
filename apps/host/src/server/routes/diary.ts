@@ -41,12 +41,14 @@ export async function handleDiaryRoutes(req: IncomingMessage, res: ServerRespons
         return json(res, 400, { error: { code: 'limit_invalid', message: 'limit 必须在 1..200' } });
       }
       const cursorId = url.searchParams.get('cursor_id');
+      const cursorCreated = url.searchParams.get('cursor_created_at');
       result = await m.diaryList({
         author: author as 'jiaming' | 'qiaosheng' | 'unknown' | undefined,
         limit,
         ...(rawPinned !== null ? { pinned: rawPinned === 'true' } : {}),
         ...(rawUnread !== null ? { unread_only: rawUnread === 'true' } : {}),
-        ...(cursorId ? { cursor: { memory_date: url.searchParams.get('cursor_date') || null, memory_id: cursorId } } : {}),
+        ...(cursorId ? { cursor: { memory_date: url.searchParams.get('cursor_date') || null, memory_id: cursorId,
+          ...(cursorCreated ? { created_at: cursorCreated } : {}) } } : {}),
       }, { owner: true });
     } else if (route === 'GET /api/v1/calendar/diary/delete-requests') {
       const status = url.searchParams.get('status') || undefined;

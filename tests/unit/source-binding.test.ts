@@ -22,6 +22,7 @@ let root: string;
 let db: ReturnType<typeof openDatabase>;
 type BindCall = { memoryId: string; existing: string[]; members: Array<{ source_message_id: string; content_hash: string }> };
 let bindCalls: BindCall[];
+const diaryIds = new Set<string>();
 let bindResult: 'ok' | 'transport_error' = 'ok';
 let existingBindings: {memory_id:string;binding_id:string;is_event_source?:boolean}[] = [];
 let failQuery = false;
@@ -44,7 +45,7 @@ function stubMariposa(): MariposaClient {
       const events = all.filter(b=>b.is_event_source !== false);
       return {ok:true,result:{bindings:all,event_bindings:events}};
     },
-    memoryGet: async () => ({ok:true,result:{version:3,original_title:'海边的对话',text:'我们聊了在海边看落日的事。'}}),
+    memoryGet: async (id: string) => ({ok:true,result:{version:3,categories:[diaryIds.has(id) ? 'diary' : 'daily'],original_title:'海边的对话',text:'我们聊了在海边看落日的事。'}}),
     sourceBindingDecision: async (memoryId:string, version:number, existing:string[], ranges:{conversation_id:string;members:BindCall['members']}[], operationId:string) => {
       assert.equal(version,3);
       if(bindResult==='transport_error') throw Error('connection reset');
@@ -326,4 +327,35 @@ test('2026-11-27 Round-2 P1-1: 仅有旧引语绑定(is_event_source=false)的�
   } finally {
     existingBindings = [];
   }
+});
+
+test('旧日记的自动绑定任务和中断待提交结果均保留已解绑状态', async () => {
+  const old = seedHoldAndConversation('legacy-diary-pending', '2024-01-01T00:00:00.000Z');
+  const service = makeService(async () => ({
+    status: 200, json: { choices: [{ message: {
+      content: JSON.stringify({ match: true, ranges: [{ start: old.msgIds[0], end: old.msgIds[0] }] }),
+    } }] },
+  }));
+  bindResult = 'transport_error';
+  try {
+    await service.runBatch();
+    assert.ok(service.job('legacy-diary-pending')!.pending_segments_json);
+  } finally {
+    bindResult = 'ok';
+  }
+  // Startup resumes an interrupted commit from precisely this persisted state.
+  db.prepare("UPDATE source_bind_jobs SET status='pending' WHERE memory_id=?").run('legacy-diary-pending');
+  seedHoldAndConversation('legacy-diary-new', '2024-01-01T00:00:00.000Z');
+  diaryIds.add('legacy-diary-pending');
+  diaryIds.add('legacy-diary-new');
+  const writes = bindCalls.length, lookups = lookupCalls;
+  let judgements = 0;
+  await makeService(async () => { judgements++; throw Error('unexpected judgement'); }).runBatch();
+  for (const id of diaryIds) {
+    assert.equal(service.job(id)!.status, 'skipped_existing');
+    assert.equal(service.job(id)!.pending_segments_json, null);
+  }
+  assert.equal(judgements, 0);
+  assert.equal(bindCalls.length, writes);
+  assert.equal(lookupCalls, lookups);
 });

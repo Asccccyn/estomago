@@ -6,6 +6,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
   let loadEpoch = 0
   let loadingMore = false
   let unconfirmedEditor = null
+  const decisionAttempts = new Map()
   const definiteRejection = (error) => /^(SCHEMA_VIOLATION|INVALID_.*|VERSION_CONFLICT|ORIGINAL_TITLE_.*|DIARY_(TEXT_REQUIRED|DATE_IMMUTABLE|CATEGORY_IMMUTABLE|FIELD_NOT_ALLOWED|OWNER_HOST_REQUIRED|NOT_ACTIVE|MOOD_TOO_LONG|DELETE_REASON_REQUIRED)|FORBIDDEN|UNAUTHORIZED|UNAUTHENTICATED|NOT_FOUND|OWNER_MISMATCH|CONFLICT|ALREADY_DECIDED|LEGACY_CONTENT_GAP|IDEMPOTENCY_(KEY_REQUIRED|CONFLICT)|RATE_LIMITED|QUOTA_EXCEEDED|MARIPOSA_NOT_CONFIGURED|BODY_TOO_LARGE|payload_too_large|invalid_json|bad_request)$/.test(error.code || "")
 
   const make = (tag, text, className) => {
@@ -73,7 +74,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     const comparison = make("div", undefined, "diary-comparison")
     const setRecovery = (value) => {
       recovery = value
-      if (value) unconfirmedEditor = form
+      if (value === "unknown" || value === "stale") unconfirmedEditor = form
       else if (unconfirmedEditor === form) unconfirmedEditor = null
     }
 
@@ -99,6 +100,10 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     }
     for (const word of entry?.our_words || []) addWord(word)
     const add = makeButton("添加一句话", () => { if (!busy && !recovery) addWord() })
+    const savedDiaryDeleted = () => {
+      setRecovery("deleted"); conflict = false; savedId = null
+      status.textContent = "这篇日记已经删除。可以复制当前草稿，然后关闭。"
+    }
     const reload = makeButton("读取新版本，保留草稿", async () => {
       const target = savedId || record?.memory_id
       if (!target || busy || recovery === "unknown") return
@@ -116,12 +121,14 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
         for (const word of latest.our_words || []) nodes.push(make("p", `${authorLabels[word.speaker] || word.speaker}：${word.text}`, "body-text"))
         comparison.replaceChildren(...nodes)
         status.textContent = "已读取现有日记。你的草稿仍保留，请对照后再保存；后续修改会写入这一篇日记。"
-      } catch (error) { status.textContent = errorText(error) }
-      finally { busy = false; syncControls() }
+      } catch (error) {
+        if (error.code === "NOT_FOUND") savedDiaryDeleted()
+        else status.textContent = errorText(error)
+      } finally { busy = false; syncControls() }
     })
     reload.hidden = true
     const save = makeButton("保存日记", async () => {
-      if (busy || conflict || recovery === "stale" || (unconfirmedEditor && unconfirmedEditor !== form)) return
+      if (busy || conflict || recovery === "stale" || recovery === "deleted" || (unconfirmedEditor && unconfirmedEditor !== form)) return
       if (recovery !== "unknown" && (!title.value.trim() || !body.value.trim())) { status.textContent = "请填写标题和正文。"; return }
       if (recovery !== "unknown" && wordFields.some(word => !word.text.value.trim())) { status.textContent = "请填写每句话，或移除空白行。"; return }
       const trimmedMood = mood.value.trim()
@@ -150,7 +157,9 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
         onMutated?.()
         onSaved(saved)
       } catch (error) {
-        if (error.code === "OPERATION_REPLAY_STALE") {
+        if ((error.code === "OPERATION_REPLAY_STALE" && error.detail?.deleted) || (record && error.code === "NOT_FOUND")) {
+          savedDiaryDeleted()
+        } else if (error.code === "OPERATION_REPLAY_STALE") {
           savedId = typeof error.detail?.memory_id === "string" ? error.detail.memory_id : record?.memory_id
           setRecovery("stale")
           status.textContent = "这次保存已经完成，日记随后又有修改。请读取现有日记核对；你的草稿仍保留。"
@@ -170,12 +179,19 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
         busy = false; syncControls()
       }
     })
-    const cancel = makeButton("取消", () => { if (!busy && !recovery) onCancel() })
+    const cancel = makeButton("取消", () => {
+      if (busy || (recovery && recovery !== "deleted")) return
+      onCancel()
+      if (recovery === "deleted") void load()
+    })
     function syncControls() {
       const locked = busy || !!recovery
-      title.disabled = locked; mood.disabled = locked; body.disabled = locked; add.disabled = locked; cancel.disabled = locked
-      for (const word of wordFields) { word.speaker.disabled = locked; word.text.disabled = locked; word.remove.disabled = locked }
-      save.disabled = busy || conflict || recovery === "stale"
+      const deleted = recovery === "deleted"
+      for (const input of [title, mood, body]) { input.disabled = locked && !deleted; input.readOnly = deleted }
+      add.disabled = locked; cancel.disabled = locked && !deleted
+      cancel.textContent = deleted ? "关闭草稿" : "取消"
+      for (const word of wordFields) { word.speaker.disabled = locked; word.text.disabled = locked && !deleted; word.text.readOnly = deleted; word.remove.disabled = locked }
+      save.disabled = busy || conflict || recovery === "stale" || deleted
       save.textContent = recovery === "unknown" ? "重试确认" : "保存日记"
       reload.disabled = busy
       reload.hidden = !conflict && !(recovery === "stale" && savedId)
@@ -227,22 +243,42 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
         const status = make("p", "", "warn")
         status.setAttribute("role", "status")
         const acts = make("div", undefined, "actions")
-        const attempt = {}
+        const attempt = decisionAttempts.get(req.request_id) || {}
+        const decide = async (action, args) => {
+          decisionAttempts.set(req.request_id, attempt)
+          if (attempt.uncertain && JSON.stringify(args) !== attempt.payload) throw new Error("请先用原决定和理由确认上次提交。")
+          try {
+            const result = await write("diary/delete-requests/" + encodeURIComponent(req.request_id) + "/" + action, "POST", args, attempt)
+            decisionAttempts.delete(req.request_id)
+            return result
+          } catch (error) {
+            if (error.code === "DELETION_ALREADY_DECIDED") {
+              decisionAttempts.delete(req.request_id)
+              void load()
+            } else if (error.detail?.diary_operation_status === "not_committed" || (!attempt.uncertain && definiteRejection(error))) {
+              decisionAttempts.delete(req.request_id)
+              attempt.payload = null; attempt.uncertain = false
+            } else attempt.uncertain = true
+            throw error
+          }
+        }
         if (isApprover) {
           const rejectReason = make("input")
           rejectReason.type = "text"
           rejectReason.maxLength = 500
           rejectReason.setAttribute("aria-label", "拒绝删除理由")
           rejectReason.placeholder = "拒绝时请填写理由"
+          if (attempt.uncertain && attempt.payload) rejectReason.value = JSON.parse(attempt.payload).rejection_reason || ""
+          const verifiedAuthor = ["jiaming", "qiaosheng"].includes(req.author)
           const approveBtn = makeButton("同意删除", async () => {
             approveBtn.disabled = true; rejectBtn.disabled = true
             try {
-              await write("diary/delete-requests/" + encodeURIComponent(req.request_id) + "/decide", "POST", { decision: "approve" }, attempt)
+              await decide("decide", { decision: "approve" })
               onMutated?.()
               void load()
             } catch (err) {
               status.textContent = errorText(err)
-              approveBtn.disabled = false; rejectBtn.disabled = false
+              syncDecisionControls()
             }
           })
           const rejectBtn = makeButton("拒绝删除", async () => {
@@ -250,19 +286,27 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
             if (!reason) { status.textContent = "拒绝删除申请必须填写理由。"; return }
             approveBtn.disabled = true; rejectBtn.disabled = true
             try {
-              await write("diary/delete-requests/" + encodeURIComponent(req.request_id) + "/decide", "POST", { decision: "reject", rejection_reason: reason }, {})
+              await decide("decide", { decision: "reject", rejection_reason: reason })
               void load()
             } catch (err) {
               status.textContent = errorText(err)
-              approveBtn.disabled = false; rejectBtn.disabled = false
+              syncDecisionControls()
             }
           })
+          function syncDecisionControls() {
+            const sent = attempt.uncertain && attempt.payload ? JSON.parse(attempt.payload) : null
+            approveBtn.disabled = !verifiedAuthor || sent?.decision === "reject"
+            rejectBtn.disabled = sent?.decision === "approve"
+            rejectReason.readOnly = Boolean(sent)
+            if (sent?.decision === "reject") rejectReason.value = sent.rejection_reason
+          }
+          syncDecisionControls()
           acts.append(approveBtn, rejectReason, rejectBtn)
         } else {
           const withdrawBtn = makeButton("撤回申请", async () => {
             withdrawBtn.disabled = true
             try {
-              await write("diary/delete-requests/" + encodeURIComponent(req.request_id) + "/withdraw", "POST", {}, attempt)
+              await decide("withdraw", {})
               void load()
             } catch (err) {
               status.textContent = errorText(err)
@@ -310,6 +354,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       detailBox.hidden = false; read.textContent = "收起"; detailBox.textContent = "正在读取…"
       try {
         const full = await request("diary/" + encodeURIComponent(item.memory_id))
+        if (item.unread) onMutated?.()
         item.unread = false
         unreadTag.hidden = true
         const nodes = []
@@ -328,6 +373,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       busy = true; edit.disabled = true; status.textContent = "正在读取当前版本…"
       try {
         const full = await request("diary/" + encodeURIComponent(item.memory_id))
+        if (item.unread) onMutated?.()
         item.unread = false; unreadTag.hidden = true
         editing = true; detailBox.hidden = false; read.hidden = true; pin.hidden = true; delBtn.hidden = true
         detailBox.replaceChildren(editor(full, () => { void load() }, () => {
@@ -344,6 +390,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       try {
         const result = await write("diary/" + encodeURIComponent(item.memory_id) + "/pin", "POST", { pinned: !item.pinned }, pinAttempt)
         item.pinned = result.pinned; showSummary(result.pin_summary)
+        onMutated?.()
         pin.textContent = item.pinned ? "取消 pin" : "pin 到开窗包"
         pin.setAttribute("aria-pressed", String(item.pinned))
         pinTag.textContent = item.pinned ? "已 pin" : ""; pinTag.hidden = !item.pinned
@@ -352,9 +399,10 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       finally { busy = false; pin.disabled = false }
     })
     pin.setAttribute("aria-pressed", String(!!item.pinned))
-    const isOwnDiary = item.author !== "jiaming"
-    const delBtn = makeButton(isOwnDiary ? "删除日记" : "申请删除", async () => {
-      if (busy || editing || unconfirmedEditor) return
+    const isOwnDiary = item.author === "qiaosheng"
+    const knownAuthor = isOwnDiary || item.author === "jiaming"
+    const delBtn = makeButton(!knownAuthor ? "作者待核实" : isOwnDiary ? "删除日记" : "申请删除", async () => {
+      if (!knownAuthor || busy || editing || unconfirmedEditor) return
       if (isOwnDiary) {
         if (typeof window !== "undefined" && typeof window.confirm === "function"
           && !window.confirm(`确定彻底删除日记「${item.original_title}」吗？删除后无法恢复。`)) return
@@ -379,9 +427,10 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
         if (!reason) { status.textContent = "请填写删除申请理由。"; return }
         busy = true; submitReq.disabled = true; status.textContent = "正在提交删除申请…"
         try {
-          await write("diary/" + encodeURIComponent(item.memory_id) + "/delete", "POST", { reason }, delAttempt)
+          const result = await write("diary/" + encodeURIComponent(item.memory_id) + "/delete", "POST", { reason }, delAttempt)
           detailBox.hidden = true
-          status.textContent = "删除申请已提交，等待char审批。"
+          status.textContent = result.status === "pending_approval" ? "删除申请已提交，等待char审批。" : "删除申请已处理。"
+          if (result.deleted) { onMutated?.(); void load() }
           void loadDeleteRequests()
         } catch (error) { status.textContent = errorText(error) }
         finally { busy = false; submitReq.disabled = false }
@@ -391,6 +440,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       reqActions.append(submitReq, cancelReq)
       detailBox.replaceChildren(make("h4", "向char申请删除这篇日记"), reasonInput, reqActions)
     })
+    delBtn.disabled = !knownAuthor
     actions.append(read, edit, pin, delBtn)
     card.append(copy, actions, status, detailBox)
     return card
@@ -416,6 +466,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       if (pinnedOnly) params.set("pinned", "true")
       if (unreadOnly) params.set("unread_only", "true")
       if (append && cursor) {
+        if (cursor.created_at) params.set("cursor_created_at", cursor.created_at)
         if (cursor.memory_date) params.set("cursor_date", cursor.memory_date)
         if (cursor.memory_id) params.set("cursor_id", cursor.memory_id)
       }

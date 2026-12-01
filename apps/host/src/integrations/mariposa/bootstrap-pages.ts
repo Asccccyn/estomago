@@ -2,7 +2,7 @@ import type { MariposaCallResult, MariposaClient } from './client.ts';
 
 type PageClient = Pick<MariposaClient, 'bootstrapNext'>;
 type RecordValue = Record<string, unknown>;
-export type BootstrapSectionName = 'mood_text' | 'bootstrap' | 'i' | 'event_text' | 'our_words' | 'plans' | 'memory_days' | 'diaries';
+export type BootstrapSectionName = 'mood' | 'mood_text' | 'bootstrap' | 'i' | 'event_text' | 'our_words' | 'plans' | 'memory_days' | 'diaries';
 export type BootstrapGap = { section: BootstrapSectionName; memoryId?: string; code: string; retryable: boolean };
 export type BootstrapCompletion = { data: RecordValue; gaps: BootstrapGap[] };
 

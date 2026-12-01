@@ -58,7 +58,7 @@ const actionLabels: Record<HeartbeatAction['kind'], string> = {
   selection: '选号', star_reply: '回应原星', star_write: '写星', star_request: '请求对方开星',
   star_respond: '回应开星请求', star_offer: '递一颗星', star_accept: '收下递来的星',
   memory_hold: '写记忆', memory_update: '修订记忆', relation_link: '建立记忆关系', relation_correct: '订正记忆关系',
-  diary_write: '写或修改日记', diary_pin: '调整日记携带', diary_delete: '删除日记',
+  diary_write: '写或修改日记', diary_pin: '调整日记携带', diary_delete: '处理日记删除',
   anchor_write: '更新我们的锚点', plan_write: '写计划', i_write: '更新 I', post: '发日常',
   comment: '发表评论', album: '收藏图片', creation: '保存作品', image: '生成图片', archive: '保存对话存档',
   wake: '设置自主唤醒', chat: '发送聊天消息',
@@ -86,7 +86,9 @@ function displayActions(actions: readonly HeartbeatAction[]) {
 function actionBlock(action: HeartbeatAction, index: number): ResolvedBlock {
   const label = action.kind === 'wake' && action.wakeOperation ? {
     schedule: '设置自主预约', update: '修改自主预约', cancel: '取消自主预约',
-  }[action.wakeOperation] : actionLabels[action.kind];
+  }[action.wakeOperation] : action.kind === 'diary_delete' && action.diaryOperation ? {
+    self_delete: '删除自己的日记', request: '申请删除日记', approve: '批准删除日记', reject: '拒绝删除日记', withdraw: '撤回日记删除申请',
+  }[action.diaryOperation] : actionLabels[action.kind];
   const verb = action.kind === 'selection' && action.cardNumber ? `选择 ${action.cardNumber} 号牌` : label;
   const phrase = {
     committed: action.kind === 'selection' ? '已选中' : '已完成',

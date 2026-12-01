@@ -1,6 +1,6 @@
 # 双作者日记与开窗携带
 
-Mariposa 保存日记正本（当前整改基线：estómago `583542d1` / 库 v96，配套 Mariposa `d90acb3` / schema v48，132 项能力合同）。estómago 的网页、模型工具、独立日记心跳源、日历聚合和开窗资料均通过 Mariposa 能力读写，不在本地另存一份可编辑的日记正本；既有冻结窗口载荷可以包含当时实际携带的日记。
+Mariposa 保存日记正本，当前使用 schema v49 和 132 项能力合同。estómago 的网页、模型工具、独立日记心跳源、日历与开窗资料通过 Mari 读写。est 聊天库版本为 v96，窗口保留开窗时实际携带的日记。配套提交见 README。
 
 ## 内容与身份
 
@@ -33,7 +33,11 @@ Mariposa 保存日记正本（当前整改基线：estómago `583542d1` / 库 v9
 
 网页写入必须带 `Idempotency-Key`；模型写动作必须带 `idempotency_key`。网络中断、服务端错误或尚未确认的执行结果需要沿用同一键和同一份内容重试。首次提交遭遇请求体超限（413）可直接缩短草稿。确认时若遇限流，仍保留首次操作键及内容；Mari 对该操作键返回事务回滚证明后，页面才重新开放编辑。版本冲突可读回最新版本，保留草稿对照修订。重放返回已存在日记的标识时，继续编辑该正本；若该日记后续已物理删除，返回 `OPERATION_REPLAY_STALE`（`deleted: true`）。
 
-网页 payload 和模型 schema 都不接受作者、写入日期或 actor。owner 专属能力及 `memory.diary.calendar` 只在 Mariposa 明确授权的 `estomago_builtin` 宿主 HTTP 绑定中可用，既不向 MCP 暴露，也不接受 MCP 调用。estómago 模型目录在按需 Group D 注册上述四个日记工具（Group D 共 45 项、目录总计 62 项），默认常驻工具数量不变；新工具沿现有目录发现流程按需加载，旧窗口仍使用其冻结目录。`diary_write`（`original_title`/`text`/`mood`/`our_words[].text`）与 `diary_delete`（`reason`/`rejection_reason`）受 `PROSE_FIELDS` 字面汉字守卫保护，拦截 `\uXXXX` 避免写成形近字。
+审批重试沿用原决定、理由及操作键。请求重放回传当前 `status` 和 `deleted`。正本已删时，编辑器保留可复制、可关闭的草稿。列表游标含 `created_at` 和 `memory_id`，网页续页原样传回排序键；首篇或页尾被删除仍能定位下一页。
+
+Mari v49 仅解除历史日记的原文及话语来源，保留话语、原始消息与普通桶绑定。自动来源绑定任务跳过日记，包括恢复中的旧任务。未知作者可翻阅、编辑，系统无法替未知作者批准删除。普通桶继续执行原有申请、审批和五域关联检查。
+
+网页 payload 和模型 schema 都不接受作者、写入日期或 actor。owner 专属能力及 `memory.diary.calendar` 只在 Mariposa 明确授权的 `estomago_builtin` 宿主 HTTP 绑定中可用，既不向 MCP 暴露，也不接受 MCP 调用。estómago 模型目录在按需 Group D 注册上述四个日记工具（Group D 共 45 项、目录总计 62 项），默认常驻工具数量不变；新工具沿现有目录发现流程按需加载，Host 冷启动时会更新 `ACTIVE direct` 窗口的工具目录。已关闭窗口与 `legacy`、`deferred` 协议窗口保留原目录。窗口已携带的日记仍按开窗快照冻结。`diary_write`（`original_title`/`text`/`mood`/`our_words[].text`）与 `diary_delete`（`reason`/`rejection_reason`）受 `PROSE_FIELDS` 字面汉字守卫保护，拦截 `\uXXXX` 避免写成形近字。
 
 业务输入 schema 来自 `integrations/mariposa/contracts/capabilities.v1.json`。模型阅读回包坚持最小 JSON 投影：
 - `diary_read(action=list)` 仅返回 `items[{memory_id, original_title, written_date, author}]`、`has_more`、`next_cursor?`（不带 `excerpt`、`pin_summary` 等冗余字段）。
@@ -43,10 +47,10 @@ Mariposa 保存日记正本（当前整改基线：estómago `583542d1` / 库 v9
 ## 开窗、心跳与日历边界
 
 - **召回与普通心跳排除**：所有日记都退出普通召回和近三日 `memory_days`。每日普通 `memory` 心跳从 `memory.list` 抽取记忆时继续排除 `categories` 含 `diary` 的条目。
-- **独立日记心跳源**：库迁移 **v96** 与心跳合约新增独立 `diary` 心跳源（`mariposa:diary:<id>`），与 `memory` 心跳彻底隔离：从全部日记池抽卡，卡面预算上限 **64 KB**；抽卡绑定阶段 `markRead: false`（未实际展开不消耗未读），展开交付后对char标记已读；心跳动作同步支持 `diary_delete`。
+- **独立日记心跳源**：库迁移 **v96** 与心跳合约新增独立 `diary` 心跳源（`mariposa:diary:<id>`），与 `memory` 心跳彻底隔离：从全部日记池抽卡，卡面预算上限 **64 KiB**；抽卡绑定阶段 `markRead: false`（未实际展开不消耗未读），仅在提供方确认收到卡片后对char标读。交付凭据与标读待办在 est 同一事务落盘，Mari 暂时不可用时跨重启补记；心跳时间线区分自删、申请、批准、拒绝和撤回，查询 `requests` 只读。抽卡遍历至末页，候选和实际结果共用 64 KiB 上限，同时遵守本轮剩余结果预算。
 - **日历同步**：`calendar-routes.ts` 将 `diary` 从 `EXCLUDED_CALENDAR_SOURCES` 移除并在 `DEFAULT_CALENDAR_REGISTRY` 注册 `diaryAdapter`（`['special_dates', 'memory', 'diary', 'plans', 'stars']`），按上海 `written_date` 呈现日记并包含心跳期间写入的日记。月视图在日期数字旁以紧凑小图标标注许愿星与日记。
 - **开窗 pin 携带**：只有 pin 集合通过 Mariposa `bootstrap.get(profile=estomago)` 的 `diaries` 段进入开窗，每篇携带完整标题、写入日、自由心情 `mood`、正文与 `our_words`。该段包含 `items/count/total/next_cursor` 与两个名额上限；首包没有足够字节时可返回空 items 和 `diaries_offset=0`，宿主继续取页。
-  - 日记列表续页用 `bootstrap.next(section=diaries)`；正文与原话沿既有 `section=memory_item` 协议续取。
+  - 日记列表续页用 `bootstrap.next(section=diaries)`；正文、原话和超长历史心情沿既有 `section=memory_item` 协议续取。
   - 原话的 `item_offset` 数原话条目，`char_offset` 数该条内的 Unicode 码点。宿主展平同一说话人组中的多个 texts，按游标拼回单条长句，不把组数误当条数，也不把续段显示成另一句话。
   - 续页必须属于同一快照和资源。pin、自由心情、正文或原话变化导致快照失效时，整包重建；超时、分页上限或局部缺段如实披露，不把不完整正文缓存为完整。日记不会计入普通召回的已送达覆盖范围。
   - 成功开出的窗口冻结其开窗资料，之后改 pin 在下一窗生效。准备或提交失败尚未形成真实窗口；重试前清理该会话的 pending 缓存，重新读取当前 pin 集合，不能沿用失败前的选择。
@@ -57,6 +61,6 @@ Mariposa 保存日记正本（当前整改基线：estómago `583542d1` / 库 v9
 
 - `tests/integration/calendar-cross-repo.test.ts`：隔离真实 Mariposa HTTP 服务验证双方写入与自由心情、双向对称未读与 `owner` 读隔离、编辑保留作者与原位覆写、双方互 pin 携带心情、对称删除（自删直删 / 删对方申请-审批-撤回）、日历按上海日期聚合（含心跳写入）、真实静态模块路由，以及长正文和长原话完整进入开窗。
 - `tests/unit/tool-literal-han.test.ts`：验证 `diary_write`（含 `our_words[].text`）与 `diary_delete` 的 `\uXXXX` 字面汉字拦截。
-- `tests/unit/heartbeat-source-adapters.test.ts` 与 `tests/unit/heartbeat-diary-exclusion.test.ts`：验证普通 `memory` 心跳排除日记，同时独立 `diary` 心跳源可从全部日记抽卡（64 KB 上限、`markRead=false` 绑定）。
+- `tests/integration/heartbeat-source-adapters.test.ts` 与 `tests/unit/heartbeat-diary-exclusion.test.ts`：验证普通 `memory` 心跳排除日记，同时独立 `diary` 心跳源可从全部日记抽卡（64 KiB 上限，选卡和复核保留未读）。
 - `tests/unit/exec-v1-wp6-calendar.test.ts` 与 `tests/unit/calendar-audit-remediation.test.ts`：验证日历注册 `diary` 来源、网页编辑器自由心情/未读/对称删除/幂等重试/冲突保留草稿及 IME 输入安全。
-- `tests/unit/bootstrap-pages.test.ts`、`tests/unit/carry-assembly.test.ts`、`tests/unit/tool-resident-catalog-policy.test.ts` 与工具目录 golden：验证同说话人分组、条内游标、分页缺口、快照失效、日记不参与召回覆盖及 4 项日记按需工具可发现性与旧窗冻结边界。
+- `tests/unit/bootstrap-pages.test.ts`、`tests/unit/carry-assembly.test.ts`、`tests/unit/tool-resident-catalog-policy.test.ts` 与工具目录 golden：验证同说话人分组、条内游标、分页缺口、快照失效、日记不参与召回覆盖及 4 项日记工具的可发现性。冷启动目录规则由 `tests/unit/window-toolset-sync.test.ts` 验证。

@@ -277,3 +277,21 @@ test('cooldown follows source identity and only the original reserved-note respo
   assert.equal(cards.isSourceEligible({ ...note, revision: 3 }), false);
   assert.equal(cards.isSourceEligible({ ...replay, identity: note.identity }), false);
 });
+
+test('后台日记在发送后中断，收尾从实际发送凭据仅补一条标读待办', t => {
+  const { db, cards, run, end, prepare, request } = fixture(t);
+  const diary: HeartbeatSource = { kind: 'diary', namespace: 'mariposa', id: 'synthetic',
+    identity: 'mariposa:diary:synthetic', revision: 1, permissionScope: 'primary' };
+  run('diary-interrupted');
+  cards.begin({ runId: 'diary-interrupted', businessDate: DAY, candidates: [diary, ...SOURCES.slice(1)] });
+  const operation = prepare('diary-interrupted', 1);
+  const markSent = request('diary-interrupted', operation.operationId, 'dispatched');
+  assert.equal(cards.startDispatch({ ...operation, providerRequestId: 'dispatched' }), true);
+  const outbox = () => db.prepare("SELECT payload_ref,state FROM outbox WHERE target='mariposa.heartbeat_diary_read'").all();
+  assert.equal(outbox().length, 0);
+  markSent();
+  // A host restart closes the previously dispatched operation before its live observer can run.
+  end('diary-interrupted');
+  cards.closeRun('diary-interrupted');
+  assert.deepEqual(outbox().map(r => [r.payload_ref, r.state]), [['synthetic', 'pending']]);
+});
