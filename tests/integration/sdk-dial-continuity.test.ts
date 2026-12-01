@@ -73,6 +73,7 @@ test('SDK dial in an old deferred window can accept after voice tools are explic
             assert.equal(definition.name, 'call_control');
             const result = yield* tool('tool_invoke', { name: 'call_control', definition_id: definition.definition_id, arguments: { action: 'accept_call' } });
             assert.equal(result.state, 'accepted');
+            assert.match(result.note, /文字聊天.*接通后的开场回合/);
           }
         } finally { await client.close(); }
       }

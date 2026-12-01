@@ -184,7 +184,7 @@ export class VoiceCallService {
         this.db.prepare("INSERT OR REPLACE INTO voice_calls(call_id,conversation_id,state,started_at,reserved_until,analysis_mode) VALUES (?,?,'active',?,?,?)").run(created.callId, ctx.roomId, new Date().toISOString(), created.expiresAt ?? null, req.analysis_mode === 'deep_listen' ? 'deep_listen' : 'ordinary');
         // RB01（复审 20261106）：接听建呼=通话活动事实写入——统一触发 Sol 浮现作业失效
         this.surfacing?.cancelForActiveCall(ctx.roomId);
-        return { ok: true, value: { request_id: req.id, state: 'accepted', call_id: created.callId, note: '已接听；她那边的电话面板马上会接通，正常和她说话即可。' } };
+        return { ok: true, value: { request_id: req.id, state: 'accepted', call_id: created.callId, note: '已接受来电，正在等她的设备接通。当前回复只会显示在文字聊天。想让她听到的第一句话，请留到接通后的开场回合。' } };
       }
       if (args.action === 'cancel') {
         const st = await this.sirenCall!.listInvites(ctx.roomId);
