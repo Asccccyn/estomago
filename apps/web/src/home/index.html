@@ -8,9 +8,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>estómago</title>
   <link rel="preload" href="/home/assets/seasons/v1/desktop-panorama-autumn-room.webp" as="image" fetchpriority="high">
-  <link rel="stylesheet" href="/home/seasons.css?v=20261130-art-anchors">
+  <link rel="stylesheet" href="/home/seasons.css?v=20261130-painted-details">
   <script src="/home/home-navigation.js?v=20261127-cat-row" defer></script>
-  <script src="/home/seasons.js?v=20261130-art-anchors" defer></script>
+  <script src="/home/seasons.js?v=20261130-painted-details" defer></script>
 </head>
 <body>
   <main id="seasons" aria-label="水獭与小浣熊的四季">
@@ -22,6 +22,64 @@
       <!-- Foreground contours reuse the approved painting in its original 1706×922 coordinates. -->
       <svg id="field-foreground" class="scene-foreground" viewBox="0 0 1706 922" preserveAspectRatio="none" aria-hidden="true">
         <defs>
+          <!-- Small foreground details use the same watercolour as the scene, in original painting coordinates. -->
+          <image id="nav-paint" href="/home/assets/seasons/v1/desktop-panorama-autumn-room.webp" width="1706" height="922"/>
+          <linearGradient id="stem-ink" x1="0" y1="0" x2="0" y2="1" gradientUnits="userSpaceOnUse"><stop offset=".67" stop-color="white"/><stop offset=".79" stop-color="white" stop-opacity=".8"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>
+          <mask id="stem-fade" maskUnits="userSpaceOnUse" x="0" y="0" width="1" height="1"><rect width="1" height="1" fill="url(#stem-ink)"/></mask>
+          <clipPath id="cut-bent-grass"><path d="M611.33 873.33 C624 828.33 638.67 769 674 731.67 C657 775 636.67 837 622.67 880Z"/></clipPath>
+          <symbol id="paint-bent-grass" viewBox="609.33 729.33 66.33 152.67" preserveAspectRatio="none"><use href="#nav-paint" clip-path="url(#cut-bent-grass)"/></symbol>
+          <clipPath id="cut-tall-grass"><path d="M746.67 896.67 C752 836.67 772.67 763.33 799.33 735.33 C784 803.33 767.67 860 758.33 901Z"/></clipPath>
+          <symbol id="paint-tall-grass" viewBox="744.33 732.67 57.33 171" preserveAspectRatio="none"><use href="#nav-paint" clip-path="url(#cut-tall-grass)"/></symbol>
+          <clipPath id="cut-short-grass"><path d="M666 883.33 C673.33 833.33 682 796 697 770 C690.33 810 686.67 851.67 677.67 890.67Z"/></clipPath>
+          <symbol id="paint-short-grass" viewBox="663 767 36.67 127.67" preserveAspectRatio="none"><use href="#nav-paint" clip-path="url(#cut-short-grass)"/></symbol>
+          <clipPath id="cut-petal"><path d="M276.02 307.88 Q277.05 306.17 280.11 304.66 C282.35 301.65 281.74 297.56 285.62 294.99 Q290.93 291.33 297.87 291.55 Q302.57 291.12 302.36 294.99 Q299.91 297.78 298.89 301.87 Q297.26 309.18 287.66 309.18 Q283.99 310.25 280.52 308.53 Q278.07 308.96 276.02 307.88Z"/></clipPath>
+          <symbol id="paint-petal" viewBox="275.21 289.39 28.38 22.57" preserveAspectRatio="none"><use href="#nav-paint" clip-path="url(#cut-petal)"/></symbol>
+          <clipPath id="cut-maple"><path d="M1031.83 169.2 Q1036.05 167.6 1036.82 164.4 L1039.5 164.4 L1042.57 161.6 L1048.7 160.8 L1054.83 164.8 L1063.65 162.8 Q1055.6 162.4 1057.13 159.6 L1061.73 152.4 L1065.57 148.8 L1073.62 149.2 L1077.07 149.6 L1074 141.2 L1078.98 143.2 L1081.28 141.6 L1086.65 143.2 L1089.33 148.8 L1089.72 153.2 L1105.82 138 L1110.03 133.2 L1110.03 135.6 L1093.55 152.8 L1100.07 152.8 L1106.97 158 L1111.18 164.8 L1103.52 163.6 L1100.83 163.2 L1105.05 171.6 L1102.75 172.8 L1100.45 183.2 L1090.48 177.2 L1088.95 178.4 L1085.5 168.8 L1082.43 176.4 L1076.68 178.4 L1074 184.4 L1068.25 185.6 L1065.57 189.2 L1063.27 180 L1064.42 173.6 L1066.72 165.2 L1059.05 166.8 L1053.68 167.2 L1050.23 173.6 L1044.87 172 L1041.42 172.8Z"/></clipPath>
+          <symbol id="paint-maple" viewBox="1031.07 134.4 80.5 57.2" preserveAspectRatio="none"><use href="#nav-paint" clip-path="url(#cut-maple)"/></symbol>
+          <clipPath id="cut-wheat"><path d="M1048 810 C1058.67 777.67 1069 750 1087.67 734 C1103.33 720.67 1121.33 712.67 1143.33 710.67 C1135.33 719.67 1132 725 1122.33 729 C1121.67 737 1115.33 743.67 1106.67 746.67 C1105 756.33 1099 764.33 1091 767.67 C1088.67 778.33 1082.67 788.67 1072 794 C1067 803 1057.33 809.33 1048 810Z M1048.67 809 C1026.33 847.33 1008.33 883.33 993.33 921.67 L996.33 921.67 C1010.67 883.67 1029.67 847 1051.67 810Z"/></clipPath>
+          <symbol id="paint-wheat" viewBox="989.67 707.67 158.33 217.67" preserveAspectRatio="none"><use href="#nav-paint" clip-path="url(#cut-wheat)"/></symbol>
+          <clipPath id="cut-berry"><path d="M1390.32 406.88 Q1386.78 400.16 1385.64 396.8 Q1383.23 392.96 1381.96 393.92 Q1380.12 393.92 1379.41 396.8 Q1378.84 399.2 1381.39 400.16 Q1383.38 400.64 1384.79 398 L1385.22 398.24 Q1388.9 407.36 1392.02 408.56Z M1392.16 406.88 Q1390.17 397.28 1388.9 391.28 Q1387.91 384.8 1385.22 376.4 Q1384.93 375.2 1384.37 374.48 Q1382.38 375.44 1380.83 374.24 Q1379.12 373.52 1378.84 371.6 Q1379.12 368.96 1380.54 368.96 L1380.54 368.48 Q1377.99 370.4 1376.86 368.48 Q1375.3 367.52 1376.29 365.12 Q1377.85 362.96 1379.97 363.92 Q1382.1 364.88 1381.82 367.28 L1381.25 368.72 Q1383.66 367.28 1385.22 369.68 Q1386.78 372.08 1385.08 374 Q1388.33 381.2 1389.47 387.2 Q1391.45 397.04 1393.29 405.2Z"/></clipPath>
+          <symbol id="paint-berry" viewBox="1374.88 363.2 19.12 45.6" preserveAspectRatio="none"><use href="#nav-paint" clip-path="url(#cut-berry)"/></symbol>
+          <clipPath id="cut-embroidered-leaf"><path d="M1404.62 559.23 Q1410.79 554.66 1419.42 558.65 Q1424.97 560.93 1424.67 564.36 Q1418.19 568.91 1410.48 567.21 Q1405.86 566.63 1404.01 563.22Z M1422.51 563.78 Q1433.92 572.9 1439.78 586.3 L1437.31 587.15 Q1433.3 579.17 1422.82 566.92Z M1432.07 574.62 Q1421.28 569.2 1414.49 572.62 Q1411.41 574.9 1412.95 578.61 Q1415.72 582.31 1423.43 581.17 Q1429.29 581.46 1431.76 576.89Z"/></clipPath>
+          <symbol id="paint-embroidered-leaf" viewBox="1403.08 554.1 37.62 37.33" preserveAspectRatio="none"><use href="#nav-paint" clip-path="url(#cut-embroidered-leaf)"/></symbol>
+          <g id="contact-chat">
+            <g transform="translate(167 151.68) rotate(14) scale(1 1)"><svg x="-13" y="-15.8" width="26" height="15.8" viewBox="0 0 1 1" preserveAspectRatio="none"><g><use href="#paint-petal" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-calendar">
+            <g transform="translate(38 150.1) rotate(-20) scale(-1 1)"><svg x="-14" y="-15.8" width="28" height="15.8" viewBox="0 0 1 1" preserveAspectRatio="none"><g><use href="#paint-petal" width="1" height="1"/></g></svg></g>
+            <g transform="translate(16 156.42) rotate(12) scale(1 1)"><svg x="-8" y="-9.48" width="16" height="9.48" viewBox="0 0 1 1" preserveAspectRatio="none"><g><use href="#paint-petal" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-operation">
+            <g transform="translate(186 154.84) rotate(-18) scale(1 1)"><svg x="-12" y="-14.22" width="24" height="14.22" viewBox="0 0 1 1" preserveAspectRatio="none"><g><use href="#paint-petal" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-universe">
+            <g transform="translate(13 162.74) rotate(-2) scale(1 1)"><svg x="-11" y="-31.6" width="22" height="31.6" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-tall-grass" width="1" height="1"/></g></svg></g>
+            <g transform="translate(181 165.9) rotate(4) scale(-1 1)"><svg x="-17" y="-48.98" width="34" height="48.98" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-bent-grass" width="1" height="1"/></g></svg></g>
+            <g transform="translate(189 164.32) rotate(4) scale(1 1)"><svg x="-9" y="-30.02" width="18" height="30.02" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-short-grass" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-constellation">
+            <g transform="translate(188 162.74) rotate(3) scale(-1 1)"><svg x="-12" y="-50.56" width="24" height="50.56" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-bent-grass" width="1" height="1"/></g></svg></g>
+            <g transform="translate(195 165.9) rotate(-5) scale(1 1)"><svg x="-9" y="-33.18" width="18" height="33.18" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-short-grass" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-antinomy">
+            <g transform="translate(19 165.9) rotate(0) scale(1 1)"><svg x="-19" y="-60.04" width="38" height="60.04" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-bent-grass" width="1" height="1"/></g></svg></g>
+            <g transform="translate(17 165.9) rotate(-4) scale(-1 1)"><svg x="-9" y="-36.34" width="18" height="36.34" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-short-grass" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-wishing">
+            <g transform="translate(191 169.06) rotate(-2) scale(1 1)"><svg x="-13" y="-44.24" width="26" height="44.24" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-wheat" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-daily">
+            <g transform="translate(28 162.74) rotate(4) scale(1 1)"><svg x="-16" y="-50.56" width="32" height="50.56" viewBox="0 0 1 1" preserveAspectRatio="none"><g mask="url(#stem-fade)"><use href="#paint-wheat" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-oido">
+            <g transform="translate(184 158) rotate(6) scale(-1 1)"><svg x="-14" y="-25.28" width="28" height="25.28" viewBox="0 0 1 1" preserveAspectRatio="none"><g><use href="#paint-maple" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-cinema">
+            <g transform="translate(15 156.42) rotate(-18) scale(1 1)"><svg x="-11" y="-23.7" width="22" height="23.7" viewBox="0 0 1 1" preserveAspectRatio="none"><g><use href="#paint-embroidered-leaf" width="1" height="1"/></g></svg></g>
+          </g>
+          <g id="contact-engine">
+            <g transform="translate(187 131.14) rotate(-12) scale(-1 1)"><svg x="-13" y="-25.28" width="26" height="25.28" viewBox="0 0 1 1" preserveAspectRatio="none"><g><use href="#paint-berry" width="1" height="1"/></g></svg></g>
+          </g>
           <filter id="field-edge"><feGaussianBlur stdDeviation=".45"/></filter>
           <mask id="field-matte" maskUnits="userSpaceOnUse" x="0" y="0" width="1706" height="922">
             <g fill="white" filter="url(#field-edge)">

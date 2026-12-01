@@ -132,6 +132,20 @@
     });
   }
 
+  function addPaintedDetail(button, name) {
+    const id = 'contact-' + name;
+    if (!document.getElementById(id)) return;
+    const foreground = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    foreground.setAttribute('class', 'cat-contact');
+    foreground.setAttribute('viewBox', '0 0 200 158');
+    foreground.setAttribute('aria-hidden', 'true');
+    foreground.setAttribute('focusable', 'false');
+    const detail = document.createElementNS(foreground.namespaceURI, 'use');
+    detail.setAttribute('href', '#' + id);
+    foreground.append(detail);
+    button.append(foreground);
+  }
+
   function addCatGroup(season) {
     const group = document.createElement('div');
     group.className = 'cat-nav-season';
@@ -165,6 +179,7 @@
       picture.append(still, image);
       image.src = asset + '.svg';
       button.append(picture);
+      addPaintedDetail(button, name);
       group.append(button);
     }
     catNav.append(group);

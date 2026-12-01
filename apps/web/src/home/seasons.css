@@ -44,6 +44,7 @@ button { font: inherit; -webkit-tap-highlight-color: transparent; }
   position: absolute;
   display: grid;
   place-items: center;
+  isolation: isolate;
   width: max(44px, var(--placed-size));
   min-height: 44px;
   padding: 0;
@@ -54,7 +55,42 @@ button { font: inherit; -webkit-tap-highlight-color: transparent; }
   touch-action: manipulation;
   pointer-events: auto;
 }
-.cat-nav-button picture { display: block; width: min(100%, var(--placed-size)); }
+.cat-nav-season[data-season="spring"] { --ground-ink: 106 69 70; }
+.cat-nav-season[data-season="summer"] { --ground-ink: 53 74 54; }
+.cat-nav-season[data-season="autumn"] { --ground-ink: 129 88 44; }
+.cat-nav-season[data-season="winter"] { --ground-ink: 114 77 75; }
+.cat-nav-button::before {
+  content: ''; position: absolute; left: 9%; right: 4%; bottom: -4%; height: 20%;
+  transform: rotate(var(--ground-angle, -2deg)); pointer-events: none;
+  background: radial-gradient(ellipse at 50% 48%, rgb(var(--ground-ink) / .28) 0%, rgb(var(--ground-ink) / .17) 41%, rgb(var(--ground-ink) / .06) 62%, transparent 76%);
+}
+.cat-nav-season[data-season="spring"] { --ground-angle: -10deg; }
+.cat-nav-season[data-season="spring"] .cat-nav-button::before { height: 12%; bottom: 1%; }
+.cat-nav-season[data-season="summer"] .cat-nav-button::before {
+  background: radial-gradient(ellipse at 50% 48%, rgb(53 74 54 / .28) 0%, rgb(58 84 58 / .17) 41%, rgb(73 97 64 / .06) 62%, transparent 76%);
+}
+.cat-nav-button[data-target="universe"]::before { left: 13%; right: 2%; bottom: -3%; height: 15%; }
+.cat-nav-button[data-target="antinomy"]::before { left: 4%; right: 5%; height: 22%; }
+.cat-nav-button picture { display: block; position: relative; z-index: 1; width: min(100%, var(--placed-size)); }
+.cat-nav-button:is([data-target="universe"], [data-target="constellation"]) picture {
+  mask-image: linear-gradient(to bottom, #000 73%, rgb(0 0 0 / .82) 81%);
+}
+.cat-nav-button:is([data-target="chat"], [data-target="operation"], [data-target="wishing"], [data-target="oido"], [data-target="engine"]) picture {
+  mask-image: linear-gradient(to bottom, #000 77%, rgb(0 0 0 / .91) 94%);
+}
+.cat-nav-button[data-target="else"] picture {
+  mask-image: radial-gradient(ellipse 24% 13% at 11% 97%, transparent 12%, rgb(0 0 0 / .3) 48%, #000 100%);
+}
+.cat-nav-button[data-target="cinema"] picture {
+  mask-image: radial-gradient(ellipse 19% 10% at 90% 98%, rgb(0 0 0 / .26) 20%, #000 100%);
+}
+.cat-nav-button:active::before { scale: .94 .82; }
+.cat-contact {
+  position: absolute; z-index: 2; width: min(100%, var(--placed-size)); height: auto;
+  top: 50%; left: 50%; translate: -50% -50%; overflow: visible; pointer-events: none;
+}
+.cat-nav-season[data-season="summer"] .cat-contact { opacity: .85; filter: saturate(.78); }
+
 .cat-nav-button img { display: block; width: 100%; height: auto; }
 .cat-nav-button:focus-visible { outline: 2px solid #55493d; outline-offset: -2px; }
 .cat-nav-button:active img { transform: translateY(1px); }
