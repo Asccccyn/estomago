@@ -9,7 +9,7 @@ export function shiftMonth(period,delta){
   const time=new Date(Date.UTC(y,m-1+delta,1,12));
   return time.toISOString().slice(0,7);
 }
-export function monthLayout(period,counts,today=todayInChina(),writtenDays=new Set()){
+export function monthLayout(period,counts,today=todayInChina(),writtenDays=new Set(),unverifiedCounts=new Map()){
   const [year,m]=period.split("-").map(Number);
   const first=new Date(Date.UTC(year,m-1,1)).getUTCDay(), length=new Date(Date.UTC(year,m,0)).getUTCDate();
   const days=[];
@@ -17,7 +17,7 @@ export function monthLayout(period,counts,today=todayInChina(),writtenDays=new S
     const date=period+"-"+String(number).padStart(2,"0");
     if(date>today)break;
     const slot=first+number-1;
-    days.push({date,number,col:slot%7,row:Math.floor(slot/7),writes:counts.get(date)??0,hasEntry:writtenDays.has(date)});
+    days.push({date,number,col:slot%7,row:Math.floor(slot/7),memoryCount:counts.get(date)??0,unverifiedCount:unverifiedCounts.get(date)??0,hasEntry:writtenDays.has(date)});
   }
   // Use the entire month's occupied rows for each weekday, even during the
   // current month. New writes and tomorrow's new plot must not shift the header.
@@ -28,7 +28,7 @@ export function monthLayout(period,counts,today=todayInChina(),writtenDays=new S
   });
   return {days,rows:Math.ceil((first+length)/7),columnRanges};
 }
-export const tier=writes=>writes>=5?"trees":writes>=3?"wood":writes>=1?"flowers":"";
+export const tier=count=>count>=5?"trees":count>=3?"wood":count>=1?"flowers":"";
 export function seedOf(text){
   let n=2166136261;
   for(const char of text)n=Math.imul(n^char.charCodeAt(0),16777619);

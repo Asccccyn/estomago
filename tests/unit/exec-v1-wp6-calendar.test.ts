@@ -56,7 +56,7 @@ test('T12-2：单源故障如实降级且不影响其他来源；不伪造空日
       return {
         ok: true,
         result: {
-          jiaming_writes: [{ date: '2026-11-25', writes: 1 }],
+          jiaming_events: [{ date: '2026-11-20', confirmed: 2, unverified: 1 }],
           days: [{ date: '2026-11-20', total: 2, unbound: 1, unverified_total: 1, unverified_unbound: 0 }],
         },
       };
@@ -78,7 +78,7 @@ test('T12-2：单源故障如实降级且不影响其他来源；不伪造空日
 
   const d20 = month.days.find((d) => d.date === '2026-11-20')!;
   assert.equal(d20.counts.memory, 2);
-  assert.deepEqual(month.jiaming_writes, [{ date: '2026-11-25', writes: 1 }]);
+  assert.deepEqual(month.jiaming_events, [{ date: '2026-11-20', confirmed: 2, unverified: 1 }]);
   assert.equal(d20.unbound_memories, 1);
   assert.equal(d20.unverified.memory, 1);
   assert.equal(d20.counts.plans, undefined);
@@ -170,11 +170,11 @@ test('T10(E)：originTriggerFromContext 区分普通聊天/聊天抽卡、心跳
   }
 });
 
-test('四季界面：写入量独立于事件日；日记、匿名写星和确认写星点亮配饰，单纯拆星不点亮', async () => {
+test('四季界面：主素材合并同一事件日已确认和待核实的数量；日记、匿名写星和确认写星点亮配饰，单纯拆星不点亮', async () => {
   const { readEstomagoMonth } = await import(new URL('../../apps/web/src/home/grove/calendar-entries.js', import.meta.url).href);
   const month = '2026-11', date = (n: number) => month+'-'+String(n).padStart(2,'0');
   const summary = { month, source_status: {memory:'ready',diary:'ready',stars:'ready'},
-    jiaming_writes: [{date:date(1),writes:5}], days: [
+    jiaming_events: [{date:date(1),confirmed:2,unverified:3}], days: [
       {date:date(1),counts:{stars:1}}, {date:date(2),counts:{diary:1}},
       {date:date(3),counts:{stars:1},hidden_written_stars:1}, {date:date(4),counts:{stars:2}},
       {date:date(5),counts:{memory:20}},
@@ -191,10 +191,11 @@ test('四季界面：写入量独立于事件日；日记、匿名写星和确�
   };
   const scene = await readEstomagoMonth(month,read);
   assert.deepEqual([...scene.counts],[[date(1),5]]);
+  assert.equal(scene.unverifiedCounts.get(date(1)),3);
   assert.deepEqual([...scene.writtenDays].sort(),[date(2),date(3),date(4)]);
   assert.deepEqual(reads.sort(),[date(1),date(4),date(4)]);
   const oldSource = await readEstomagoMonth(month, async (path: string) =>
-    path.includes('/month?') ? {...summary,jiaming_writes:undefined} : read(path));
-  assert.equal(oldSource.writesReady,false);
+    path.includes('/month?') ? {...summary,jiaming_events:undefined} : read(path));
+  assert.equal(oldSource.eventsReady,false);
   assert.deepEqual([...oldSource.counts],[]);
 });

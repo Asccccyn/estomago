@@ -138,7 +138,7 @@ function miniaturePlot(b,d,depth,width,id,collection,pose){
     b.base=top;
     if(pose.snow)drawSnow(b,pose.snow);
     const {x,z,scale}=pose.parts[0];
-    if(!pose.snow&&scale)b.groundShadow(x,z,(d.writes>=5?.43:.32)*scale,(d.writes>=5?.26:.19)*scale,col);
+    if(!pose.snow&&scale)b.groundShadow(x,z,(d.memoryCount>=5?.43:.32)*scale,(d.memoryCount>=5?.26:.19)*scale,col);
   }
   b.base=id?top:0;b.kind=id?1:3;
   for(const part of pose.parts){
@@ -208,7 +208,7 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
     }
   }
   const bed=companionBeds[bedIndex];
-  const isTree=tier(d.writes)==="trees";
+  const isTree=tier(d.memoryCount)==="trees";
   if(bed||isTree){
     // Preserve the approved tree's random sequence even on an undecorated day.
     // The smaller main models use a separate stream for optional flowers.
@@ -219,13 +219,13 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
   if(!id)return;
   const model=woodlandMesh(id);
   if(model){
-    b.groundShadow(x,z,d.writes<=2?.26:.32,d.writes<=2?.15:.19,grass);
+    b.groundShadow(x,z,d.memoryCount<=2?.26:.32,d.memoryCount<=2?.15:.19,grass);
     for(const [a,c,e,color] of model){
       b.surface([x+a[0],a[1],z+a[2]],[x+c[0],c[1],z+c[2]],[x+e[0],e[1],z+e[2]],color);
     }
     return;
   }
-  if(d.writes<=2){
+  if(d.memoryCount<=2){
     b.groundShadow(x,z,.24,.15,grass);
     if(id==="clover"||id==="tulip"){
       const n=id==="tulip"?2:3;
@@ -253,7 +253,7 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
         b.part("leaf",px+dx*pos-dz*sx,cy+Math.sin(ang)*rad,pz+dz*pos+dx*sx,rad*.40,.009,rad*.13,"#767566",0,-angle+.2,0);}
     }else{for(let j=0;j<4;j++){const off=-.13+j*.06;b.part("leaf",px+dx*off,cy+rad*.93,pz+dz*off,.09,.027,.067,choose(["#9fa86b","#84985d","#a2b575"]),0,-angle,0);}}
   }
-  if(d.writes<=4){
+  if(d.memoryCount<=4){
     b.groundShadow(x,z,.30,.17,grass);
     if(id==="sproutlog"){
       log(x,z,.70,.146,.72,"classic");
@@ -299,7 +299,7 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
     return;
   }
   // Tree silhouettes and branch structures differ by species. All foliage is geometry.
-  const s=(.99+rand()*.14+.031*Math.min(6,d.writes-5));
+  const s=(.99+rand()*.14+.031*Math.min(6,d.memoryCount-5));
   const P=(dx,h,dz)=>[x+dx*s,h*s,z+dz*s];
   const limb=(a,c,r,col=bark)=>b.branch(P(...a),P(...c),r*s,col);
   function crown(dx,h,dz,rx,ry,rz,color,rotation=0){
@@ -474,7 +474,7 @@ export class Grove {
     return pos;
   }
   miniaturePose(day,id,bed){
-    const key=[id,day.writes,bed].join("/"),cached=this.poses.get(day.date);
+    const key=[id,day.memoryCount,bed].join("/"),cached=this.poses.get(day.date);
     if(cached?.key===key)return cached;
     const w=this.pitch-.018,d=this.depth-.018,c=this.collection;
     const part=(id,mesh,[x,z])=>({id,mesh,x,z,scale:1,y:0});
@@ -489,13 +489,13 @@ export class Grove {
         .map(({box:[l,t,r,b]})=>[(l-ox)/k,(t-oy)/k,(r-ox)/k,(b-oy)/k]);
       clearDateInk(parts,near,w,d,c,this.mobile,id?-this.offsetY()/k*.55:0);
     }
-    const snow=id&&c.name==="winter"?snowfield(day.date,w,d,origin,id,day.writes>=5):null;
+    const snow=id&&c.name==="winter"?snowfield(day.date,w,d,origin,id,day.memoryCount>=5):null;
     const pose={key,parts,snow};
     this.poses.set(day.date,pose);return pose;
   }
   spriteBox(day,part){
     const [cx,cz]=this.cell(day.col,day.row),px=this.screenScale*part.scale;
-    const [ox,oy]=this.project(cx+part.x,(day.writes?top:0)+part.y,cz+part.z);
+    const [ox,oy]=this.project(cx+part.x,(day.memoryCount?top:0)+part.y,cz+part.z);
     const b=projectedModel(part.mesh,this.collection,this.mobile),w=(b.right-b.left)*px,h=(b.bottom-b.top)*px;
     // The icon baker fits the ink into 88% x 82% and rests its foot at 90%.
     // Contain the swatch within the same model rectangle as WebGL.
@@ -506,11 +506,11 @@ export class Grove {
   rebuild(layout,ids,companions){
     const active=new Set(),geos=[];
     for(const day of layout.days){
-      if(!day.writes&&!day.hasEntry)continue;
+      if(!day.memoryCount&&!day.hasEntry)continue;
       const id=ids.get(day.date),bed=day.hasEntry?companionIndex(day.date,id,companions,this.collection):-1;
       const pose=this.collection?this.miniaturePose(day,id,bed):null;
       const placement=this.dateObstacles?pose.parts.map(p=>[p.x,p.z,p.scale].join(",")).join(";"):"";
-      const key=[day.date,day.writes,id,bed,this.pitch,this.rows,this.depth,placement].join("/");
+      const key=[day.date,day.memoryCount,id,bed,this.pitch,this.rows,this.depth,placement].join("/");
       active.add(key);
       if(!this.cache.has(key)){
         const b=new PlotMesh(),[x,z]=this.cell(day.col,day.row);

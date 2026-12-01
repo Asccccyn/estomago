@@ -86,7 +86,7 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
       const toward=q=>p.map((v,k)=>v+(q[k]-v)*.16);
       return "M"+xy(toward(before))+"L"+xy(p)+"L"+xy(toward(after));
     }).join("");
-    buttons.push(`<g class="cell" role="button" tabindex="0" data-date="${d.date}" data-tier="${tier(d.writes)}" data-material="${art||""}" data-bed="${bedIndex}" aria-label="${d.date} 星期${weekdays[d.col]}，普通记忆 ${d.writes} 段${d.hasEntry?"，有许愿星或日记写入":""}" aria-pressed="${d.date===selected}">
+    buttons.push(`<g class="cell" role="button" tabindex="0" data-date="${d.date}" data-tier="${tier(d.memoryCount)}" data-material="${art||""}" data-bed="${bedIndex}" aria-label="${d.date} 星期${weekdays[d.col]}，普通记忆 ${d.memoryCount} 段${d.unverifiedCount?"，其中 "+d.unverifiedCount+" 段来源待核实":""}${d.hasEntry?"，有许愿星或日记写入":""}" aria-pressed="${d.date===selected}">
       <path class="hit" d="${poly(hit)}" fill="transparent"/>${fallback}
       <path d="${corners}" class="selection" style="transform:translateY(${offset}px)" fill="none" stroke="#476a4e" stroke-width="2"/>
       <text class="day-number" data-col="${d.col}" text-anchor="middle" dominant-baseline="central" x="${f(pos[0])}" y="${f(pos[1])}">${d.number}</text></g>`);

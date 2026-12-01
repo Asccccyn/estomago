@@ -458,7 +458,7 @@ export function scatterAccents(collection,day,id,width,depth,companion){
     const {rx,rz}=dimensions(companion.mesh);
     taken.push({u:companion.x/width,v:companion.z/depth,rx,rz});
   }
-  const chance=day.writes<=2?.22:day.writes<=4?.68:.50;
+  const chance=day.memoryCount<=2?.22:day.memoryCount<=4?.68:.50;
   const count=1+Number(rng()<chance+.17);
   for(let i=0;i<count;i++){
     const variants=accentViews(bag[i]),accent=variants[Math.floor(rng()*variants.length)],mesh=accessoryMesh(accent);

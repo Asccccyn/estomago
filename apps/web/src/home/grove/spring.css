@@ -333,3 +333,5 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 @media(min-aspect-ratio:1/1){
   #journal:is([data-season="autumn"],[data-season="winter"]) #valley-scene{border-image-source:var(--calendar-wide,none)}
 }
+
+.edit-date .event-origin{display:block;font-size:.82em;font-weight:normal;line-height:1.25}

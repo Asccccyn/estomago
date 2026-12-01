@@ -54,7 +54,7 @@ function assignArt(){
   // One default Ferris wheel is the park's landmark. The user may choose more.
   let landmarkPlaced=false;
   for(const d of layout.days){
-    const type=tier(d.writes);if(!type)continue;
+    const type=tier(d.memoryCount);if(!type)continue;
     const options=orders[type];
     let fallback;
     if(collection?.landmark&&type==="trees"&&!landmarkPlaced){fallback=collection.landmark;landmarkPlaced=true;}
@@ -154,7 +154,7 @@ function swatch(key,label,graphic,active,isCompanion){
   return button;
 }
 function edit(scroll=false){
-  const d=localDay(),sw=$("swatches"),empty=$("empty"),type=d?tier(d.writes):"";
+  const d=localDay(),sw=$("swatches"),empty=$("empty"),type=d?tier(d.memoryCount):"";
   const collection=collectionFor(month),canPair=!!d?.hasEntry;
   $("record-link").href=recordsURL(d?{date:d.date}:{});
   if(!canPair)companionPanel=false;
@@ -168,8 +168,12 @@ function edit(scroll=false){
   $("edit-category").setAttribute("aria-pressed",String(!companionPanel));
   $("companions").setAttribute("aria-pressed",String(companionPanel));
   $("edit-date").textContent=d?Number(month.slice(5))+"月"+d.number+"日 · 周"+weekdays[d.col]:month.replace("-"," / ");
+  if(d?.unverifiedCount){
+    const note=document.createElement("small");note.className="event-origin";
+    note.textContent="含 "+d.unverifiedCount+" 段来源待核实";$("edit-date").append(note);
+  }
   if(!type&&!canPair){
-    if(d)empty.textContent=snapshots.get(month)?.unresolved?.has(d.date)?"当天的配饰记录暂未确认":"这天没有写入";
+    if(d)empty.textContent=snapshots.get(month)?.unresolved?.has(d.date)?"当天的配饰记录暂未确认":"这天没有记忆或配饰记录";
     else if(!snapshots.has(month))empty.textContent=sourceFailures.has(month)?"本月记录暂时未能读取":"等待本月记录";
     else empty.textContent="这个月还未到来";
     return;
@@ -194,7 +198,7 @@ function edit(scroll=false){
   if(item){const a=item.getBoundingClientRect(),r=sw.getBoundingClientRect();if(a.right>r.right||a.left<r.left)sw.scrollTo({left:sw.scrollLeft+a.left-r.left-(r.width-a.width)/2,behavior:scroll&&!reduced.matches?"smooth":"auto"});}
 }
 function swap(id){
-  const d=localDay();if(!d||!catalog()[tier(d.writes)]?.some(([value])=>value===id)||artByDate.get(d.date)===id)return;
+  const d=localDay();if(!d||!catalog()[tier(d.memoryCount)]?.some(([value])=>value===id)||artByDate.get(d.date)===id)return;
   overrides[d.date]=id;try{localStorage.setItem(storageKey,JSON.stringify(overrides));}catch{}
   artByDate.set(d.date,id);
   stopAnimation();
@@ -229,11 +233,11 @@ function swapCompanion(key){
 function render(animate=true){
   stopAnimation();lastTap=null;monthDate=todayInChina();nav();
   const snapshot=snapshots.get(month);
-  layout=monthLayout(month,snapshot?.counts??new Map(),snapshot?monthDate:"",snapshot?.writtenDays);
+  layout=monthLayout(month,snapshot?.counts??new Map(),snapshot?monthDate:"",snapshot?.writtenDays,snapshot?.unverifiedCounts);
   artByDate=assignArt();
   if(!layout.days.some(d=>d.date===selected)){
     const last=[...layout.days].reverse();
-    selected=last.find(d=>d.date===monthDate)?.date||last.find(d=>d.writes||d.hasEntry)?.date||last[0]?.date||null;
+    selected=last.find(d=>d.date===monthDate)?.date||last.find(d=>d.memoryCount||d.hasEntry)?.date||last[0]?.date||null;
   }
   $("sheet").style.setProperty("--weeks",layout.rows);
   drawField();edit();
@@ -337,7 +341,9 @@ async function refreshMonth(){
   const previous=snapshots.get(period);
   function display(snapshot,animate){
     if(epoch!==loadEpoch)return;
-    if(!snapshot.writesReady&&previous)snapshot.counts=previous.counts;
+    if(!snapshot.eventsReady&&previous){
+      snapshot.counts=previous.counts;snapshot.unverifiedCounts=previous.unverifiedCounts;
+    }
     for(const date of snapshot.unresolved)if(previous?.writtenDays.has(date))snapshot.writtenDays.add(date);
     sourceFailures.delete(period);snapshots.set(period,snapshot);render(animate);
   }
@@ -345,7 +351,7 @@ async function refreshMonth(){
     const snapshot=await readEstomagoMonth(period,path=>readJSON(path,signal),partial=>display(partial,false));
     if(epoch!==loadEpoch)return;
     display(snapshot,true);
-    if(!snapshot.writesReady)notice("普通记忆的写入统计暂不可用。");
+    if(!snapshot.eventsReady)notice("普通记忆的事件日统计暂不可用。");
     else if(snapshot.unresolved.size)notice("部分日期的配饰记录暂未确认。");
   }catch{
     if(epoch!==loadEpoch)return;

@@ -20,11 +20,14 @@ async function hasWrittenStar(date,read){
 export async function readEstomagoMonth(month,read,onCounts){
   const summary=await read("/api/v1/calendar/month?"+new URLSearchParams({month}));
   if(summary.month!==month||!Array.isArray(summary.days))throw new Error("月历数据不可用");
-  const counts=new Map(),writesReady=summary.source_status?.memory==="ready"&&Array.isArray(summary.jiaming_writes);
-  if(writesReady){
-    for(const {date,writes} of summary.jiaming_writes){
-      if(!date.startsWith(month+"-")||counts.has(date)||!Number.isSafeInteger(writes)||writes<0)throw new Error("写入日统计无效");
-      counts.set(date,writes);
+  const counts=new Map(),unverifiedCounts=new Map();
+  const eventsReady=summary.source_status?.memory==="ready"&&Array.isArray(summary.jiaming_events);
+  if(eventsReady){
+    for(const {date,confirmed,unverified} of summary.jiaming_events){
+      if(!date.startsWith(month+"-")||counts.has(date)||
+          ![confirmed,unverified].every(n=>Number.isSafeInteger(n)&&n>=0))throw new Error("事件日统计无效");
+      counts.set(date,confirmed+unverified);
+      if(unverified)unverifiedCounts.set(date,unverified);
     }
   }
   const diaryStatus=summary.source_status?.diary,starStatus=summary.source_status?.stars;
@@ -41,7 +44,7 @@ export async function readEstomagoMonth(month,read,onCounts){
   }
   // The main scene can paint immediately. A month with many visible stars
   // resolves their write/open distinction with at most three reads in flight.
-  if(toCheck.length)onCounts?.({counts,writesReady,writtenDays:new Set(writtenDays),unresolved:new Set([...unresolved,...toCheck])});
+  if(toCheck.length)onCounts?.({counts,unverifiedCounts,eventsReady,writtenDays:new Set(writtenDays),unresolved:new Set([...unresolved,...toCheck])});
   async function resolveDays(){
     while(toCheck.length){
       const date=toCheck.pop();
@@ -56,5 +59,5 @@ export async function readEstomagoMonth(month,read,onCounts){
     }
   }
   await Promise.all(Array.from({length:Math.min(3,toCheck.length)},resolveDays));
-  return {counts,writtenDays,unresolved,writesReady};
+  return {counts,unverifiedCounts,writtenDays,unresolved,eventsReady};
 }
