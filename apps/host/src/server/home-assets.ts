@@ -11,7 +11,8 @@ export const HOME_STATIC_FILES: HomeFile[] = [
     const file = `home/grove/${name}.js`;
     return ['/' + file, { file, type: 'text/javascript; charset=utf-8', cache: 'no-cache' }];
   }),
-  ...['fairground-portrait', 'fairground-wide', 'first-snow-portrait', 'first-snow-wide', 'halloween-portrait', 'halloween-wide', 'watercolor-portrait', 'watercolor-wide', 'spring-bridge', 'spring-fence-5', 'spring-fence-29'].map((name): HomeFile => {
+  ...['fairground-portrait', 'fairground-wide', 'first-snow-portrait', 'first-snow-wide', 'halloween-portrait', 'halloween-wide', 'watercolor-portrait', 'watercolor-wide', 'spring-bridge', 'spring-fence-5', 'spring-fence-29',
+      'span-park-train-v2', 'span-coaster-v2', 'span-witch-broom-v2', 'span-pumpkin-walk-v2', 'span-reindeer-sleigh-v2', 'span-snow-village-v2'].map((name): HomeFile => {
     const file = `home/grove/v1/${name}.svg`;
     return ['/' + file, { file, type: 'image/svg+xml', cache: 'private, max-age=31536000, immutable' }];
   }),
