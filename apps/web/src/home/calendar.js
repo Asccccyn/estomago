@@ -130,74 +130,6 @@ const diaryNotebook = createDiaryNotebook({
   onMutated: () => { calendarDirty = true },
 })
 
-function drawDays(days) {
-  const grid = element("grid")
-  grid.replaceChildren()
-  for (const [i, day] of days.entries()) {
-    const button = document.createElement("button")
-    if (i === 0)
-      button.style.gridColumnStart = String(
-        ((new Date(day.date + "T12:00:00Z").getUTCDay() + 6) % 7) + 1,
-      )
-    const head = document.createElement("span")
-    head.className = "day-head"
-    const num = document.createElement("span")
-    num.textContent = String(Number(day.date.slice(-2)))
-    head.append(num)
-    const labels = []
-    if (day.counts?.stars || day.hidden_written_stars) {
-      const starIcon = document.createElement("span")
-      starIcon.className = "cal-icon cal-icon-star"
-      starIcon.setAttribute("aria-hidden", "true")
-      starIcon.setAttribute("title", "许愿星")
-      head.append(starIcon)
-      labels.push((day.counts?.stars || day.hidden_written_stars) + "星")
-    }
-    if (day.counts?.diary) {
-      const diaryIcon = document.createElement("span")
-      diaryIcon.className = "cal-icon cal-icon-diary"
-      diaryIcon.setAttribute("aria-hidden", "true")
-      diaryIcon.setAttribute("title", "日记")
-      head.append(diaryIcon)
-      labels.push(day.counts.diary + "日记")
-    }
-    button.append(head)
-    button.dataset.date = day.date
-    button.setAttribute("aria-pressed", String(date === day.date))
-
-    if (day.counts?.special_dates) {
-      const m = document.createElement("small")
-      m.textContent = "纪念日"
-      m.className = "tag special"
-      button.append(m)
-      labels.push("纪念日")
-    }
-    const parts = []
-    if (day.unbound_memories) parts.push(day.unbound_memories + "缺原文")
-    else if (day.counts?.memory) parts.push(day.counts.memory + "记")
-    if (day.counts?.plans) parts.push(day.counts.plans + "计")
-    for (const src of registeredSources) {
-      if (["special_dates", "memory", "diary", "plans", "stars"].includes(src.source_key)) continue
-      const c = day.counts?.[src.source_key]
-      if (c) parts.push(`${c}${src.display_name || src.source_key}`)
-    }
-    if (parts.length) {
-      const m = document.createElement("small")
-      m.textContent = parts.join(" ")
-      if (day.unbound_memories) m.className = "warn"
-      button.append(m)
-      labels.push(parts.join(" "))
-    }
-    button.setAttribute("aria-label", day.date + (labels.length ? " " + labels.join(" ") : ""))
-    button.onclick = () => {
-      date = day.date
-      drawDays(days)
-      void loadDay()
-    }
-    grid.append(button)
-  }
-}
-
 function renderPlanGapsBar(planGaps) {
   const host = element("plan-gaps")
   if (!host) return
@@ -296,7 +228,7 @@ function renderPlanGapsBar(planGaps) {
 
 async function loadMonth() {
   const epoch = ++monthLoad
-  element("month").textContent = month.replace("-", " 年 ") + " 月"
+  element("record-date").value = date
   element("month-error").textContent = ""
   element("plan-gaps").replaceChildren()
   try {
@@ -308,7 +240,6 @@ async function loadMonth() {
         display_name: s.display_name || s.source_key,
       }))
     }
-    drawDays(res.days)
     const problems = Object.entries(res.source_status || {})
       .filter(([, st]) => st !== "ready")
       .map(([k, st]) => `${k}：${res.source_errors?.[k] ?? st}`)
@@ -1265,14 +1196,18 @@ function setTab(which) {
   if (!isCal) void diaryNotebook.load()
 }
 
-function changeMonth(delta) {
-  const d = new Date(month + "-01T12:00:00Z")
-  d.setUTCMonth(d.getUTCMonth() + delta)
-  month = d.toISOString().slice(0, 7)
-  date = month === today.slice(0, 7) ? today : month + "-01"
-  element("grid").replaceChildren()
+element("record-date").onchange = () => {
+  const next = element("record-date").value
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(next)) return
+  const oldMonth = month
+  date = next
+  month = date.slice(0, 7)
+  const url = new URL(location.href)
+  url.searchParams.set("date", date)
+  url.searchParams.set("month", month)
+  history.replaceState(null, "", url)
   syncMonthLink()
-  void loadMonth()
+  if (month !== oldMonth) void loadMonth()
   void loadDay()
 }
 
@@ -1294,8 +1229,6 @@ if (typeof window !== "undefined" && window.addEventListener) {
   window.addEventListener("focus", () => refreshOnReturn())
 }
 
-element("prev").onclick = () => changeMonth(-1)
-element("next").onclick = () => changeMonth(1)
 element("refresh").onclick = () => Promise.all([loadMonth(), loadDay()])
 element("tab-calendar").onclick = () => setTab("calendar")
 element("tab-diary").onclick = () => setTab("diary")

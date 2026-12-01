@@ -156,6 +156,7 @@ function swatch(key,label,graphic,active,isCompanion){
 function edit(scroll=false){
   const d=localDay(),sw=$("swatches"),empty=$("empty"),type=d?tier(d.writes):"";
   const collection=collectionFor(month),canPair=!!d?.hasEntry;
+  $("record-link").href=recordsURL(d?{date:d.date}:{});
   if(!canPair)companionPanel=false;
   else if(!type)companionPanel=true;
   sw.replaceChildren();sw.hidden=!type&&!canPair;empty.hidden=!sw.hidden;

@@ -47,7 +47,9 @@ test('登录后四季主页直接加载全屏画布，聊天与许愿星页面�
   assert.doesNotMatch(html, /<iframe\b/);
   assert.match(html, /<nav id="cat-nav"/);
   assert.doesNotMatch(html, /position-editor/);
-  assert.match(html, /href="\/home\/heartbeat"/);
+  assert.doesNotMatch(html, /id="home-heartbeat"/);
+  const seasons = await (await fetch(base + '/home/seasons.js',{headers:{Cookie:cookie}})).text();
+  assert.match(seasons, /name: 'operation', action: 'heartbeat'/);
   const chat = await fetch(base + '/chat', { headers: { Cookie: cookie } });
   assert.equal(chat.status, 200, '/chat');
   assert.match(await chat.text(), /chat-app\.js/);
@@ -73,6 +75,8 @@ test('两条日历入口打开同一个四季画面，日记深链与日详情�
     const html = await (await fetch(base + route,{headers:{Cookie:cookie}})).text();
     assert.match(html,/id="diary-items"/);
     assert.match(html,/id="sections"/);
+    assert.match(html,/id="record-date"/);
+    assert.doesNotMatch(html,/id="grid"/);
   }
 });
 test('所有主页白名单资源可取，未知文件及目录逃逸被拒绝', async () => {

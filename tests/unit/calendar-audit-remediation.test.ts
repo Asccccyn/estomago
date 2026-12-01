@@ -106,7 +106,7 @@ class MiniElement {
 function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>) {
   const byId = new Map<string, MiniElement>();
   const ids = [
-    'back', 'month', 'month-error', 'plan-gaps', 'grid', 'day', 'feedback', 'sections',
+    'back', 'record-date', 'month-error', 'plan-gaps', 'day', 'feedback', 'sections',
     'prev', 'next', 'refresh', 'tab-calendar', 'tab-diary', 'view-calendar', 'view-diary',
     'diary-feedback', 'diary-items', 'diary-create', 'diary-editor', 'diary-pending', 'diary-pinned', 'diary-unread', 'diary-delete-requests', 'diary-refresh', 'diary-pin-summary',
   ];

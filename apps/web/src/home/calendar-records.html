@@ -10,14 +10,6 @@
     button,.btn-link{font:inherit;color:inherit;cursor:pointer;background:#fffdf6;border:1px solid #c2cbbd;border-radius:8px;padding:6px 10px;text-decoration:none;display:inline-flex;align-items:center;gap:4px}
     button:disabled{opacity:.55;cursor:wait}
     .tabs{justify-content:flex-start;margin:.5rem 0 1rem} .tabs button[aria-pressed=true]{background:#384c40;color:#fffdf6;border-color:#384c40}
-    #grid,.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}.week{margin:.8rem 0 .3rem;color:#647368;font-size:.8rem}
-    #grid button{min-height:62px;padding:4px 2px;border-color:transparent;background:transparent;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;align-items:center;justify-content:flex-start}
-    #grid button[aria-pressed=true]{outline:2px solid #657d63;background:#e2e9dc}
-    #grid .day-head{display:inline-flex;align-items:center;gap:2px;line-height:1.1}
-    #grid .cal-icon{display:inline-block;width:10px;height:10px;vertical-align:middle;background-size:contain;background-repeat:no-repeat;background-position:center;flex-shrink:0}
-    #grid .cal-icon-star{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23b5892a' d='M8 1.2l1.95 4.25 4.65.58-3.45 3.16.92 4.61L8 11.45 3.93 13.8l.92-4.61L1.4 6.03l4.65-.58z'/%3E%3C/svg%3E")}
-    #grid .cal-icon-diary{width:9px;height:9px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23536a57' stroke-width='1.5' stroke-linejoin='round' d='M3.2 2.2h6.6l3 3v8.6H3.2z'/%3E%3Cpath fill='none' stroke='%23536a57' stroke-width='1.4' d='M9.5 2.2v3.2h3.2M5.5 8h5M5.5 10.8h3.6'/%3E%3C/svg%3E")}
-    #grid small{display:block;font-size:.68rem;line-height:1.25}
     .warn{color:#913f24} .muted{color:#647368;font-size:.85rem}
     .group{margin-top:1.2rem} .group h3{margin:0 0 .4rem;font-size:1.02rem;color:#4a5e4f}
     .card{border-top:1px solid #ced5c7;padding:12px 0;align-items:flex-start} .card > div{min-width:0;flex:1;overflow-wrap:anywhere}
@@ -35,12 +27,10 @@
   </style>
 </head>
 <body><main>
-  <div class="head"><a id="back" href="/home/calendar.html">返回月历</a><div class="tabs" role="tablist"><button id="tab-calendar" aria-pressed="true">日历</button><button id="tab-diary" aria-pressed="false">日记本</button></div></div>
+  <div class="head"><a id="back" href="/home/calendar.html">返回月历</a><div class="tabs" role="tablist"><button id="tab-calendar" aria-pressed="true">当日记录</button><button id="tab-diary" aria-pressed="false">日记本</button></div></div>
   <section id="view-calendar">
-    <h1>日历</h1>
-    <nav aria-label="选择月份"><button id="prev" aria-label="上个月">‹</button><strong id="month"></strong><button id="next" aria-label="下个月">›</button></nav>
-    <div class="week" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
-    <div id="grid" aria-label="选择日期"></div>
+    <h1>当日记录</h1>
+    <label>查看日期 <input type="date" id="record-date"></label>
     <p class="warn" id="month-error" role="status"></p>
     <p class="muted" id="plan-gaps"></p>
     <div class="head"><h2 id="day"></h2><button id="refresh">刷新</button></div>
