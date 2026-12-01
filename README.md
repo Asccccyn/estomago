@@ -16,7 +16,7 @@
 
 ## 双作者日记
 
-**本地已验收，待发布。** est 实现 `e79b500f`（库 v96）配套 Mari `4b8ed8f`（schema v49）。132 项合同逐字节一致，SHA-256 前缀为 `8958002ef1871432`。2026-11-30（太平洋时间）只读核对的正式库文件为 est v95、Mari v46。
+**本地已验收，待发布。** est 实现 `f5a61bf0`（库 v96，基于 `e79b500f`）配套 Mari `7205d60`（schema v49，基于 `4b8ed8f`）。132 项合同逐字节一致，SHA-256 前缀为 `8958002ef1871432`。2026-11-30（太平洋时间）只读核对的正式库文件为 est v95、Mari v46。
 
 在升级版四季首页的秋景点「日记」，或在日历页选「日记本」。宿主用户通过网页读写，char通过按需工具 `diary_read`、`diary_write`、`diary_pin`、`diary_delete` 操作 Mari 正本（`diary_write`/`diary_delete` 含 `our_words[].text` 接入 `PROSE_FIELDS` 字面汉字守卫拦截 `\uXXXX` 防形近字）。Mari 记录作者与上海写入日，支持轻量自由心情 `mood`（≤200 字符）与「我们的话」；双方可互改（原位覆写不留旧版），写入日不可补填。[日记接口与开窗规则](docs/contracts/diary.md)
 
@@ -26,7 +26,7 @@
 
 写入或审批丢失回包时，以原决定、内容及操作键确认。正本已删时，草稿仍可复制、关闭。日历重新进入时更新 pin 和未读标记。Mari 迁移只解除旧日记的原文绑定，est 自动来源任务会跳过这些日记。普通记忆桶继续受已有删除权限和有效关联保护。[编辑器恢复测试](tests/unit/calendar-audit-remediation.test.ts)
 
-19 个定向测试文件共 263 项通过，含隔离的跨仓 HTTP、心跳交付中断恢复、朋友圈删除动作、窗口与工具目录快照。Host 和网页类型检查通过。Host 与 Content 共用已更新的心跳动作合同。[跨仓生命周期测试](tests/integration/calendar-cross-repo.test.ts) · [后台交付恢复](tests/unit/heartbeat-cards.test.ts) · [日记接口与工具目录生效规则](docs/contracts/diary.md)
+二轮复审重构（`f5a61bf0` / Mari `7205d60`）以结构化不确定码 + HTTP 状态取代前端错误码正则并统一卡片/审批幂等删除重试，加固心跳标读队列（停机中断不污染退避、并发送达同轮排空、`closeRun` 兜底送达即时唤醒）。Host 和网页类型检查通过，13 个定向测试文件共 187 项通过（含跨仓 HTTP 与后台交付中断恢复）。[跨仓生命周期测试](tests/integration/calendar-cross-repo.test.ts) · [后台交付恢复](tests/unit/heartbeat-cards.test.ts) · [日记接口与工具目录生效规则](docs/contracts/diary.md)
 
 ## 历次发布与验收
 
