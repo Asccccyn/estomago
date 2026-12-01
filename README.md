@@ -2,6 +2,8 @@
 
 当前生产基线（2026-11-30 23:42 PST 源站核验，她授权「切生产」）。**estómago Host**（PID `31997`）与 **Content**（PID `31985`）均运行 `diary-20261130-5233791e`（归档自 `5233791e`，含双作者日记审计整改与重构 `f5a61bf0`、换窗/黄金回归修复 `b9a75e01`、备份恢复修复 `48d08b26`，并完整继承四季主页 `469bce92` 与共读 `1840fda2`），配套 **Mariposa** `diary-20261130-7205d60`（归档自 `ffa1722` / 代码 `7205d60`，正式库 v49，PID `31665`）与 **Antinomy** `d990460`。两仓 132 项能力合同逐字节一致（SHA-256 前缀 `8958002ef1871432`）。
 
+**四季日历开发基线（待发布）**　`05349600` 将四季主页的日历接入已登录的网站和现有 iOS App。普通记忆取 Mariposa `f39a55e` 返回的上海实际写入日，能力合同基线为 `fcb3783`。日记和确认的写星触发单组配饰，拆星不触发。双击日期进入既有记录详情，日记本深链继续可用。四份 estómago 测试文件共 25 项、Mariposa 日历专项 11 项通过。在专用 iPhone 15 Pro Max 模拟器中用隔离会话从首页打开日历，验证了 430 × 932 点布局及 59 点顶部安全区；设备 Release 编译通过（未签名）。
+
 切前五库（Mari 正式/召回/工作区 + est 聊天/内容）`VACUUM INTO` 热备及 `quick_check` 全部通过，备份与旧启停脚本位于 `~/Backups/diary-cutover-20261130-233857`。切前在途回合/后台任务为 0；切换后聊天库自 v95 平滑迁移至 **v96**（外键检查 0 错，7,110 条消息、17,263 条修订、3,576 个回合、3,981 条模型请求计数与切前一致），活动聊天窗冷启动同步刷新（`replaced=memory_hold`，`added=diary_read,diary_write,diary_pin,diary_delete`）。Host `/health/live` 与 `/health/ready`（`disabled=["push"]`、`degraded=[]`）、`/chat-app.js`（`57d1dd306b24` / CSS `99e11f9d0212`）及认证只读实测（`/home/index.html`、`/home/calendar.html`、`/home/diary-notebook.js`、`/api/v1/calendar/diary`、`/delete-requests`、`/month` 中 `diary: ready` 与 `/api/v1/content/creations`）全部返回 200。
 
 前次生产基线（2026-11-30 20:11 PST 源站核验）。Host 运行 `reading-20261130-200028-1840fda2`，沿用四季主页 `469bce92`，配套 Antinomy `d990460`。原活动聊天窗口从 0 项增至 13 项可发现的共读工具，宿主用专用凭据读取本机书架成功。Host live/ready 均为 200，聊天库为 v95。回收站永久删书只弹一次普通确认。切前数据库与书房数据备份在 `~/Backups/antinomy-est-reading-20261130-200028/`。
