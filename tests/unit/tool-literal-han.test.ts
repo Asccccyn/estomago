@@ -125,3 +125,58 @@ test('旧调用把整个参数序列化成字符串时仍区分正文文字和�
   assert.equal(saved.ok, true, JSON.stringify(saved.output));
   assert.equal(f.calls[0]?.payload.text, literal.text);
 });
+
+test('diary_write 校验标题、正文、心情及 our_words[].text 的汉字转义，防止形近字', async t => {
+  const { db, root } = makeDb();
+  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const messages = new MessageService(db);
+  messages.ensureConversation('c1');
+  const { turnId, message } = messages.submitUserMessageWithTurn({
+    conversationId: 'c1', content: '写日记', clientMessageId: 'han-diary-input',
+  });
+  db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES('w1','c1','ACTIVE','now','now')").run();
+  const calls: Array<{ capability: string; payload: Record<string, unknown> }> = [];
+  const mariposa = new MariposaClient({ transport: async (capability, payload) => {
+    calls.push({ capability, payload });
+    return { ok: true, result: {
+      memory_id: 'd1', version: 1, author: 'jiaming', written_date: '2026-11-30',
+      original_title: payload.original_title, text: payload.text, mood: payload.mood ?? null, pinned: false,
+    } };
+  } });
+  const { tools, registry } = assembleTestTools({ db, mariposa, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db) });
+  freezeWindowTools(db, 'w1', registry.currentCatalog(), 'direct', registry.currentGroups());
+  const ctx: ToolExecContext = {
+    roomId: 'c1', windowId: 'w1', turnId, purpose: 'chat', activeReviewId: null,
+    seenSequence: message.sequence, seenMessages: [], requestId: 'req-han-diary',
+  };
+  let n = 0;
+  const activated = await tools.execute('tool_define', { name: 'diary_write' }, { ...ctx, toolCallId: 'han-def' });
+  assert.equal(activated.ok, true);
+  const invoke = (source: string) => tools.execute('diary_write', JSON.parse(source), {
+    ...ctx, toolCallId: 'han-d-' + ++n, argumentSource: source,
+  });
+  const base = {
+    action: 'create', idempotency_key: 'diary-han-1',
+    original_title: '中标题', text: '中正文', mood: '中心情',
+    our_words: [{ speaker: 'jiaming', text: '中话语' }],
+  };
+  const baseJson = JSON.stringify(base);
+  for (const [needle, expectedField] of [
+    ['中标题', 'original_title'],
+    ['中正文', 'text'],
+    ['中心情', 'mood'],
+    ['中话语', 'our_words[].text'],
+  ] as const) {
+    const escapedSource = baseJson.replace(needle, unicodeEscape + needle.slice(1));
+    const rej = await invoke(escapedSource);
+    assert.equal(rej.ok, false, `field ${expectedField} should be rejected`);
+    assert.equal(rej.output.error_code, 'TOOL_ARG_LITERAL_HAN_REQUIRED');
+    assert.equal(rej.output.field, expectedField);
+  }
+  assert.equal(calls.length, 0);
+
+  const ok = await invoke(baseJson);
+  assert.equal(ok.ok, true, JSON.stringify(ok.output));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.capability, 'memory.diary.create');
+});

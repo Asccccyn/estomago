@@ -30,9 +30,9 @@ test('CALENDAR-03：上海日半开区间精确（UTC 16:00 界）；月天数�
 test('T12-1：统一注册表顺序固定、退出来源明确返回 SOURCE_NOT_IN_CALENDAR（绝不假装 ready 零条）', async () => {
   const config = buildConfig({});
   const reg = createDefaultCalendarRegistry();
-  assert.deepEqual(reg.keys(), ['special_dates', 'memory', 'plans', 'stars']);
+  assert.deepEqual(reg.keys(), ['special_dates', 'memory', 'diary', 'plans', 'stars']);
 
-  for (const retired of ['chat', 'reminders', 'future_notes', 'creations', 'diary', 'moments', 'albums']) {
+  for (const retired of ['chat', 'reminders', 'future_notes', 'creations', 'moments', 'albums']) {
     assert.ok(EXCLUDED_CALENDAR_SOURCES[retired], `${retired} 必须在明确排除表中`);
     const res = await buildCalendarDayItems({ config }, '2026-11-27', retired);
     assert.equal(res.ok, false);

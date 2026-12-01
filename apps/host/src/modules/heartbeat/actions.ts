@@ -34,7 +34,7 @@ export function startHeartbeatAction(db: Db, ctx: ToolExecContext, kind: Heartbe
     }
   }
   if (kind === 'memory_hold') action.operationId = memoryHoldOperationId(ctx.turnId ?? ctx.requestId, call);
-  if (kind === 'diary_write' || kind === 'diary_pin') {
+  if (kind === 'diary_write' || kind === 'diary_pin' || kind === 'diary_delete') {
     action.operationId = `es-diary-${sha256Hex(`${kind}:${String(args.action ?? 'pin')}:${String(args.idempotency_key)}`).slice(0, 40)}`;
   }
   if (kind === 'wake') {
@@ -83,7 +83,8 @@ export function startHeartbeatAction(db: Db, ctx: ToolExecContext, kind: Heartbe
         case 'star_write': ref('superposition:star', result.id, result.written_at ?? result.created_at); break;
         case 'memory_hold': ref('mariposa:memory', result.memory_id, result.version); break;
         case 'diary_write':
-        case 'diary_pin': ref('mariposa:diary', result.memory_id, result.version); break;
+        case 'diary_pin':
+        case 'diary_delete': ref('mariposa:diary', result.memory_id, result.version); break;
         case 'post': ref('content:post', result.id, result.revision); break;
         case 'comment': ref('content:comment', result.id, result.revision, result.post_id); break;
         case 'album': ref('content:album', result.id ?? result.album_entry_id, result.revision); break;

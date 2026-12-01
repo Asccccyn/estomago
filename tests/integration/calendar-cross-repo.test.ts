@@ -114,6 +114,7 @@ with db.formal() as conn:
       MARIPOSA_ROOT: mRoot,
       MARIPOSA_ALLOW_CREATE: '1',
       MARIPOSA_SEMANTIC_PROVIDER: 'disabled',
+      MARIPOSA_GATE_RATE_WRITE_PER_MIN: '120',
     },
     stdio: 'ignore',
   });
@@ -277,10 +278,11 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   };
 
   const monthNov = await getJson('/api/v1/calendar/month?month=2026-11');
-  assert.deepEqual(monthNov.order, ['special_dates', 'memory', 'plans', 'stars']);
+  assert.deepEqual(monthNov.order, ['special_dates', 'memory', 'diary', 'plans', 'stars']);
   const statusMap = monthNov.source_status as Record<string, string>;
   assert.equal(statusMap.special_dates, 'ready');
   assert.equal(statusMap.memory, 'ready');
+  assert.equal(statusMap.diary, 'ready');
   assert.equal(statusMap.plans, 'ready');
   assert.equal(statusMap.stars, 'ready');
 
@@ -396,9 +398,10 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
     assert.equal(response.status, status, JSON.stringify(result));
     return result;
   };
-  const input = { original_title: '宿主用户写的日记', text: '今天回忆昨天，写入日期是今天。', our_words: [{ speaker: 'qiaosheng', text: '没有绑定聊天原文的摘录' }] };
+  const input = { original_title: '宿主用户写的日记', text: '今天回忆昨天，写入日期是今天。', mood: '轻松又想笑', our_words: [{ speaker: 'qiaosheng', text: '没有绑定聊天原文的摘录' }] };
   const q = await owner('POST', '', input, 'cross-diary-owner-create');
   assert.equal(q.author, 'qiaosheng');
+  assert.equal(q.mood, '轻松又想笑');
   assert.equal(q.pinned, false);
   assert.equal(q.our_words[0].text, input.our_words[0].text);
   const replay = await owner('POST', '', input, 'cross-diary-owner-create');
@@ -410,24 +413,56 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   const forbidden = await call('memory.diary.owner.create', { ...input, idempotency_key: 'cross-owner-cap' });
   assert.equal(forbidden.ok, false);
 
+  // 未读默认行为 + 极简 JSON 投影：模型 list 默认只给宿主用户新未读日记的标题与日期，不泄露 excerpt
+  const unreadBefore = await call('diary_read', { action: 'list' });
+  assert.ok(unreadBefore.ok, JSON.stringify(unreadBefore.output));
+  const unreadItems = unreadBefore.output.items as Array<Record<string, unknown>>;
+  assert.equal(unreadItems.length, 1);
+  assert.equal(unreadItems[0]!.memory_id, q.memory_id);
+  assert.equal(unreadItems[0]!.excerpt, undefined, '列表不得提前泄露正文摘要');
+  assert.equal(unreadBefore.output.pin_summary, undefined, '列表不得夹带冗余 pin_summary');
+
+  // 点进单篇：只返回必要内容（正文、心情、我们的话 + id/version），自动标记已读
+  const detail = await call('diary_read', { action: 'get', memory_id: q.memory_id });
+  assert.ok(detail.ok, JSON.stringify(detail.output));
+  assert.equal(detail.output.text, input.text);
+  assert.equal(detail.output.mood, '轻松又想笑');
+  assert.equal(detail.output.pin_summary, undefined);
+  assert.equal(detail.output.original_title, undefined);
+  assert.deepEqual((detail.output.our_words as Array<Record<string, unknown>>).map(word => Object.keys(word).sort()),
+    [['speaker', 'text', 'word_id']]);
+  const unreadAfter = await call('diary_read', { action: 'list' });
+  assert.equal((unreadAfter.output.items as unknown[]).length, 0, '读完后默认未读列表清空');
+
   const text = '合成日记'.repeat(1600) + '__LONG_DIARY_END__';
   const words = [{ speaker: 'jiaming', text: '长句😀'.repeat(1000) + '__LONG_WORD_END__' },
     ...Array.from({ length: 40 }, (_, i) => ({ speaker: 'jiaming', text: `同组第${i}句` + '话'.repeat(100) }))];
-  const j = await call('diary_write', { action: 'create', original_title: 'char写的日记', text, our_words: words, idempotency_key: 'cross-diary-char-create' });
+  const j = await call('diary_write', { action: 'create', original_title: 'char写的日记', text, mood: '沉静思念', our_words: words, idempotency_key: 'cross-diary-char-create' });
   assert.ok(j.ok, JSON.stringify(j.output));
   assert.equal(j.output.author, 'jiaming');
+  assert.equal(j.output.mood, '沉静思念');
+  // 查自己写的(author=jiaming)因写完即已读，默认仍给标题日期列表（不返回空）
+  const ownList = await call('diary_read', { action: 'list', author: 'jiaming' });
+  assert.ok(ownList.ok);
+  assert.equal((ownList.output.items as Array<{ memory_id: string }>)[0]!.memory_id, j.output.memory_id);
+
+  // 写了日记同步日历显示（按上海写入日）
+  const calDayRes = await fetch(`${eBase}/api/v1/calendar/day/items?date=${encodeURIComponent(String(q.written_date))}&source=diary`, { headers: { Cookie: cookie } });
+  assert.equal(calDayRes.status, 200);
+  const calDay = await calDayRes.json() as { items: Array<{ memory_id: string; mood?: string }> };
+  assert.ok(calDay.items.some(item => item.memory_id === q.memory_id && item.mood === '轻松又想笑'));
+  assert.ok(calDay.items.some(item => item.memory_id === j.output.memory_id && item.mood === '沉静思念'));
+
   const edited = await call('diary_write', { action: 'update', memory_id: q.memory_id, expected_version: q.version,
     text: 'char修订了这篇，原作者仍然是宿主用户。', idempotency_key: 'cross-diary-char-edit' });
   assert.ok(edited.ok, JSON.stringify(edited.output));
   assert.equal(edited.output.author, 'qiaosheng');
   assert.equal(edited.output.created_at, undefined, '模型包只保留日记需要的字段');
   assert.equal(edited.output.date_confidence, undefined);
-  const original = await m.diaryGet(String(q.memory_id));
+  const original = await m.diaryGet(String(q.memory_id), { markRead: false });
   assert.ok(original.ok);
   assert.equal(original.result.created_at, q.created_at);
   assert.equal(edited.output.written_date, q.written_date);
-  assert.deepEqual((edited.output.our_words as Array<Record<string, unknown>>).map(word => Object.keys(word).sort()),
-    [['speaker', 'text', 'word_id']]);
   await owner('PATCH', `/${j.output.memory_id}`, { expected_version: j.output.version, original_title: '她改过标题的日记' }, 'cross-diary-owner-edit');
   await owner('PATCH', `/${j.output.memory_id}`, { expected_version: 2, text: '不应写入' }, 'cross-diary-bad-origin', 403, 'https://untrusted.invalid');
   const stale = await owner('PATCH', `/${q.memory_id}`, { expected_version: q.version, text: '不能覆盖新版本' }, 'cross-diary-stale', 409);
@@ -451,6 +486,8 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   assert.ok(opening?.includes('char修订了这篇'));
   assert.ok(opening?.includes('没有绑定聊天原文的摘录'));
   assert.ok(opening?.includes('写入日期'));
+  assert.ok(opening?.includes('心情：轻松又想笑'), 'pin 开窗携带必须包含自由心情');
+  assert.ok(opening?.includes('心情：沉静思念'));
   for (const word of words) assert.ok(opening?.includes(word.text), '长句续段与同说话人多句必须逐字无损');
   assert.ok(!opening?.includes('日记未全载'));
   const revised = await owner('PATCH', `/${q.memory_id}`, {
@@ -459,14 +496,26 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   assert.equal(revised.author, q.author);
   assert.equal(revised.written_date, q.written_date);
   assert.equal(revised.pinned, true);
-  await owner('DELETE', `/${j.output.memory_id}`, {}, 'cross-diary-no-delete', 404);
+  // 对称删除生命周期：删对方日记不给理由被拒；给理由提交审批→原作者审批后真删
+  await owner('DELETE', `/${j.output.memory_id}`, {}, 'cross-diary-del-noreason', 403);
+  const reqDel = await owner('POST', `/${j.output.memory_id}/delete`, { reason: '测试对方删除审批' }, 'cross-diary-del-req');
+  assert.equal(reqDel.status, 'pending_approval');
+  const reqList = await call('diary_delete', { action: 'requests', status: 'pending', role: 'approver' });
+  assert.ok(reqList.ok);
+  assert.equal((reqList.output.items as Array<{ request_id: string }>)[0]!.request_id, reqDel.request_id);
+  const rejectedDel = await call('diary_delete', {
+    action: 'decide', request_id: reqDel.request_id, decision: 'reject', rejection_reason: '先留着',
+    idempotency_key: 'cross-diary-del-reject',
+  });
+  assert.ok(rejectedDel.ok);
+  assert.equal(rejectedDel.output.deleted, false);
   await owner('POST', `/${j.output.memory_id}/pin`, { pinned: false }, 'cross-diary-unpin');
   assert.equal(await machine.windowBootstrap('actual-diary-opening'), opening, '当前开窗内容冻结');
   const next = await machine.windowBootstrap('next-diary-opening');
   assert.ok(!next?.includes('__LONG_DIARY_END__'));
   assert.ok(next?.includes('下一窗可见的修订'));
   assert.ok(!next?.includes('char修订了这篇') && !next?.includes('没有绑定聊天原文的摘录'));
-  const still = await m.diaryGet(String(j.output.memory_id));
+  const still = await m.diaryGet(String(j.output.memory_id), { markRead: false });
   assert.ok(still.ok);
   assert.equal(still.result.text, text, '取消pin不删除日记');
   assert.equal(still.result.author, 'jiaming');
@@ -480,6 +529,11 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   const unpinned = await call('diary_read', { action: 'get', memory_id: q.memory_id });
   assert.ok(unpinned.ok);
   assert.equal(unpinned.output.text, revised.text);
+  // 自己写的日记可直接物理删除并同步清理 pin
+  await owner('POST', `/${q.memory_id}/pin`, { pinned: true }, 'cross-diary-repin-before-del');
+  const selfDel = await owner('DELETE', `/${q.memory_id}`, {}, 'cross-diary-self-del');
+  assert.equal(selfDel.deleted, true);
+  assert.equal(selfDel.pin_summary.total, 0);
 });
 
 test('日记首次保存的两级大小限制都返回 413，并保留同一操作键供缩短后保存', { skip: !CAN_RUN_CROSS_REPO }, async () => {

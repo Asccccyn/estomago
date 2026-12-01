@@ -608,23 +608,57 @@ export class MariposaClient {
     });
   }
 
-  async diaryList(args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; pinned?: boolean; limit?: number; cursor_date?: string | null; cursor?: { memory_date: string | null; memory_id: string } } = {}): Promise<MariposaCallResult> {
-    return this.transport('memory.diary.list', {
+  async diaryList(
+    args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; pinned?: boolean; unread_only?: boolean; limit?: number; cursor_date?: string | null; cursor?: { memory_date: string | null; memory_id: string } } = {},
+    opts: { owner?: boolean; signal?: AbortSignal } = {},
+  ): Promise<MariposaCallResult> {
+    return this.transport(opts.owner ? 'memory.diary.owner.list' : 'memory.diary.list', {
       ...(args.author ? { author: args.author } : {}),
       ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
+      ...(typeof args.unread_only === 'boolean' ? { unread_only: args.unread_only } : {}),
       ...(args.cursor_date !== undefined ? { cursor_date: args.cursor_date } : {}),
       ...(args.limit ? { limit: args.limit } : {}),
       ...(args.cursor ? { cursor: args.cursor } : {}),
+    }, opts.signal);
+  }
+
+  async diaryGet(
+    memoryId: string,
+    opts: { markRead?: boolean; owner?: boolean; signal?: AbortSignal } = {},
+  ): Promise<MariposaCallResult> {
+    return this.transport(opts.owner ? 'memory.diary.owner.get' : 'memory.diary.get', {
+      memory_id: memoryId,
+      ...(typeof opts.markRead === 'boolean' ? { mark_read: opts.markRead } : {}),
+    }, opts.signal);
+  }
+
+  async diaryCalendar(period: string, after?: string, limit?: number): Promise<MariposaCallResult> {
+    return this.transport('memory.diary.calendar', {
+      period,
+      ...(after ? { after } : {}),
+      ...(limit ? { limit } : {}),
     });
   }
 
-  async diaryGet(memoryId: string): Promise<MariposaCallResult> {
-    return this.transport('memory.diary.get', { memory_id: memoryId });
+  async diaryDeleteList(
+    args: { status?: string; memory_id?: string; role?: 'all' | 'approver' | 'requester' } = {},
+    owner = false,
+  ): Promise<MariposaCallResult> {
+    return this.transport(owner ? 'memory.diary.owner.delete.list' : 'memory.diary.delete.list', {
+      ...(args.status ? { status: args.status } : {}),
+      ...(args.memory_id ? { memory_id: args.memory_id } : {}),
+      ...(args.role ? { role: args.role } : {}),
+    });
   }
 
   /** Canonical diaries live in M. The owner branch is called only by authenticated
    * owner HTTP routes; neither model schemas nor browser payloads select identity. */
-  async diaryWrite(action: 'create' | 'update' | 'pin', payload: Record<string, unknown>, idempotencyKey: string, owner = false): Promise<MariposaCallResult> {
+  async diaryWrite(
+    action: 'create' | 'update' | 'pin' | 'delete' | 'delete.decide' | 'delete.withdraw',
+    payload: Record<string, unknown>,
+    idempotencyKey: string,
+    owner = false,
+  ): Promise<MariposaCallResult> {
     return this.transport(`memory.diary.${owner ? 'owner.' : ''}${action}`, payload, undefined,
       { idempotency_key: idempotencyKey });
   }

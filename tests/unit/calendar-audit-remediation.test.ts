@@ -618,7 +618,6 @@ test('日记真实前端：今日写入、话语、幂等重试、双方编辑�
   await button(list, '取消 pin').onclick!(); await flush();
   assert.equal(list.findAll(el => el.tagName === 'ARTICLE').length, 0);
   assert.equal(entries.length, 2, '取消 pin 不删除日记');
-  assert.ok(!list.findAll(el => el.tagName === 'BUTTON').some(el => /删除/.test(el.textContent)));
 });
 
 test('日记保存生命周期：413 可缩短草稿，丢响应后限流保留原键，STALE 读取同篇再编辑', async () => {

@@ -13,6 +13,10 @@
     #grid,.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}.week{margin:.8rem 0 .3rem;color:#647368;font-size:.8rem}
     #grid button{min-height:62px;padding:4px 2px;border-color:transparent;background:transparent;font-variant-numeric:tabular-nums;display:flex;flex-direction:column;align-items:center;justify-content:flex-start}
     #grid button[aria-pressed=true]{outline:2px solid #657d63;background:#e2e9dc}
+    #grid .day-head{display:inline-flex;align-items:center;gap:2px;line-height:1.1}
+    #grid .cal-icon{display:inline-block;width:10px;height:10px;vertical-align:middle;background-size:contain;background-repeat:no-repeat;background-position:center;flex-shrink:0}
+    #grid .cal-icon-star{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23b5892a' d='M8 1.2l1.95 4.25 4.65.58-3.45 3.16.92 4.61L8 11.45 3.93 13.8l.92-4.61L1.4 6.03l4.65-.58z'/%3E%3C/svg%3E")}
+    #grid .cal-icon-diary{width:9px;height:9px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23536a57' stroke-width='1.5' stroke-linejoin='round' d='M3.2 2.2h6.6l3 3v8.6H3.2z'/%3E%3Cpath fill='none' stroke='%23536a57' stroke-width='1.4' d='M9.5 2.2v3.2h3.2M5.5 8h5M5.5 10.8h3.6'/%3E%3C/svg%3E")}
     #grid small{display:block;font-size:.68rem;line-height:1.25}
     .warn{color:#913f24} .muted{color:#647368;font-size:.85rem}
     .group{margin-top:1.2rem} .group h3{margin:0 0 .4rem;font-size:1.02rem;color:#4a5e4f}
@@ -45,14 +49,16 @@
   </section>
   <section id="view-diary" hidden>
     <div class="head"><h1>日记本</h1><button id="diary-create">写今天的日记</button></div>
-    <p class="muted">日记可以编辑，不能删除；写入日期自动记录，不可补档。日记不参与召回，已 pin 的日记会带入下一次开窗包。</p>
+    <p class="muted">日记修改覆盖不保留旧版；自己写的日记可直接删除，删除对方的日记需对方审批。写入日期自动记录，不可补档。日记不参与召回，已 pin 的日记会带入下一次开窗包。</p>
     <p class="muted" id="diary-pin-summary">开窗日记最多 10 条，其中我的日记最多 5 条。</p>
     <p class="muted">char的日记没有单独名额限制。我们都可以选择或取消 pin；取消只移出开窗包，日记仍保留。</p>
+    <div id="diary-delete-requests"></div>
     <div id="diary-editor"></div>
     <div class="tabs">
       <button data-diary-author="" aria-pressed="true">全部日记</button>
       <button data-diary-author="qiaosheng" aria-pressed="false">我的日记</button>
       <button data-diary-author="jiaming" aria-pressed="false">char的日记</button>
+      <button id="diary-unread" aria-pressed="false">只看未读</button>
       <button id="diary-pinned" aria-pressed="false">只看已 pin</button>
       <button id="diary-refresh">刷新</button>
     </div>

@@ -61,7 +61,8 @@
     "voice_design",
     "diary_read",
     "diary_write",
-    "diary_pin"
+    "diary_pin",
+    "diary_delete"
   ],
   "deferredOrder": [
     "tool_catalog",
@@ -127,11 +128,12 @@
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
     "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78",
     "voice_design": "td_db3f3d958947fb4fe33c9e6f",
-    "diary_read": "td_2b7e82a0d40128daa51456e7",
-    "diary_write": "td_b9cf1eef6c5210ba64fd78a2",
-    "diary_pin": "td_86249c4cd8c39d0fbdaddfa3"
+    "diary_read": "td_972786dd2619948c2a674d38",
+    "diary_write": "td_070d6d718bcbe6f2ec0e74d5",
+    "diary_pin": "td_54a143f0e0417466e48a6fc7",
+    "diary_delete": "td_a421232a47eee7de8f5bf3b8"
   },
-  "toolsSha256": "9408bd0a35d16d4f7cf162d32115f722af9ae7b5523db3391814096727dbe9de",
+  "toolsSha256": "8734a8e93e86b37f42e14c28e9148c737de50f106b2bf2e26143def23d4346b3",
   "tools": [
     {
       "type": "function",
@@ -3004,7 +3006,7 @@
       "type": "function",
       "function": {
         "name": "diary_read",
-        "description": "直接翻阅两人的日记，不进行召回。action=list可按作者或pinned筛选；action=get按memory_id读全文、当前版本与原话。列表返回当前pin名额。",
+        "description": "直接翻阅日记，不进行召回。先用 action=list 只拿标题和写入日期（默认只看新未读日记；查自己写的 author=jiaming 默认给最近标题日期；传 include_read=true 可翻历史已读），挑中后再用 action=get 按 memory_id 读正文、心情与我们的话并自动标记已读。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -3061,6 +3063,10 @@
                   "minLength": 1
                 }
               }
+            },
+            "include_read": {
+              "type": "boolean",
+              "description": "可选：默认 false（只看新未读日记；查看自己写的 author=jiaming 时默认列出最近日记）。传 true 可翻阅已读历史日记。"
             },
             "memory_id": {
               "type": "string",
@@ -3132,6 +3138,10 @@
                       }
                     }
                   },
+                  "include_read": {
+                    "type": "boolean",
+                    "description": "可选：默认 false（只看新未读日记；查看自己写的 author=jiaming 时默认列出最近日记）。传 true 可翻阅已读历史日记。"
+                  },
                   "action": {
                     "const": "list"
                   }
@@ -3174,7 +3184,7 @@
       "type": "function",
       "function": {
         "name": "diary_write",
-        "description": "写或修订日记，正本保存到Mariposa。create写你自己的新日记，update可修订任一方日记并保留原作者，带memory_id和expected_version。日期自动记上海当天写入日期，不能补档或删除。our_words可选填说话人与原话，无需绑定聊天原文；编辑省略则保留，传数组则更新整组。",
+        "description": "写或修订日记，正本保存到Mariposa，直接用中文汉字撰写。create写你自己的新日记（写完对自己算已读），update原地覆盖修订（不留旧版，带memory_id和expected_version）。日期自动记上海当天写入日期，不能补档。mood为可选轻量自由心情，our_words可选填说话人与原话，无需绑定聊天原文；编辑省略则保留。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -3194,6 +3204,17 @@
             "text": {
               "type": "string",
               "minLength": 1
+            },
+            "mood": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "our_words": {
               "type": "array",
@@ -3271,6 +3292,17 @@
                     "type": "string",
                     "minLength": 1
                   },
+                  "mood": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "our_words": {
                     "type": "array",
                     "items": {
@@ -3343,6 +3375,17 @@
                     "type": "string",
                     "minLength": 1
                   },
+                  "mood": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "our_words": {
                     "type": "array",
                     "items": {
@@ -3391,7 +3434,7 @@
       "type": "function",
       "function": {
         "name": "diary_pin",
-        "description": "把任一方的日记带入下次开窗，或取消携带。设 pinned=true/false；共享最多10条，其中宿主用户写的最多5条，char写的无额外个人限额。满额时先明确取消某篇pin，再选择新的；取消pin不删除日记。",
+        "description": "把任一方的日记带入下次开窗（含标题、日期、心情、正文、我们的话），或取消携带。设 pinned=true/false；共享最多10条，其中宿主用户写的最多5条，char写的无额外个人限额。满额时先明确取消某篇pin，再选择新的；取消pin不删除日记。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -3415,6 +3458,254 @@
               "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
             }
           }
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "diary_delete",
+        "description": "管理日记删除生命周期：delete 删自己写的日记直接物理删除，删对方写的须填 reason 发起审批；requests 查删除审批列表；decide 由原作者审批对方申请（approve 物理删除 / reject 必填 rejection_reason）；withdraw 撤回自己发起的待审批申请。写动作需带 idempotency_key。",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "delete",
+                "requests",
+                "decide",
+                "withdraw"
+              ]
+            },
+            "memory_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "approved",
+                "rejected",
+                "withdrawn",
+                "superseded"
+              ]
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "all",
+                "approver",
+                "requester"
+              ]
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision": {
+              "type": "string",
+              "enum": [
+                "approve",
+                "reject"
+              ]
+            },
+            "rejection_reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "idempotency_key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "delete"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "memory_id",
+                  "action",
+                  "idempotency_key"
+                ],
+                "properties": {
+                  "memory_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "action": {
+                    "const": "delete"
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "requests"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "pending",
+                      "approved",
+                      "rejected",
+                      "withdrawn",
+                      "superseded"
+                    ]
+                  },
+                  "memory_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "all",
+                      "approver",
+                      "requester"
+                    ]
+                  },
+                  "action": {
+                    "const": "requests"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "decide"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "request_id",
+                  "decision",
+                  "action",
+                  "idempotency_key"
+                ],
+                "properties": {
+                  "request_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "reject"
+                    ]
+                  },
+                  "rejection_reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "action": {
+                    "const": "decide"
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "withdraw"
+                  }
+                },
+                "required": [
+                  "action"
+                ]
+              },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "request_id",
+                  "action",
+                  "idempotency_key"
+                ],
+                "properties": {
+                  "request_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "action": {
+                    "const": "withdraw"
+                  },
+                  "idempotency_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "此次操作的唯一键；结果未知或重试时沿用同一键及同一组内容。"
+                  }
+                }
+              }
+            }
+          ]
         }
       }
     }

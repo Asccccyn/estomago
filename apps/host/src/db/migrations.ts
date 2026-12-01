@@ -2160,4 +2160,57 @@ MIGRATIONS.push({
 );`,
 });
 
+// v96（日记审计整改 2026-11-30）：heartbeat_cards 放行独立 diary 来源（与 memory 隔离）。
+MIGRATIONS.push({
+  version: 96,
+  name: 'heartbeat-isolated-diary-source',
+  sql: `
+CREATE TABLE heartbeat_cards_v96 (
+  deck_id TEXT NOT NULL REFERENCES heartbeat_decks(id),
+  card_number INTEGER NOT NULL CHECK(card_number BETWEEN 1 AND 10),
+  source_identity TEXT NOT NULL,
+  source_kind TEXT NOT NULL CHECK(source_kind IN ('wishstar','memory','diary','archive','album','moments','reserved_note')
+    OR (source_kind GLOB 'ext:[a-z]*' AND length(source_kind) BETWEEN 5 AND 68
+       AND substr(source_kind,5) NOT GLOB '*[^a-z0-9_-]*' AND source_kind!='ext:family')),
+  source_ref_json TEXT NOT NULL,
+  first_response_replay INTEGER NOT NULL DEFAULT 0 CHECK(first_response_replay IN (0,1)),
+  invalid_reason TEXT,
+  PRIMARY KEY (deck_id, card_number),
+  UNIQUE (deck_id, source_identity)
+);
+INSERT INTO heartbeat_cards_v96 SELECT * FROM heartbeat_cards;
+CREATE TABLE heartbeat_draw_operations_v96 (
+  run_id TEXT NOT NULL REFERENCES heartbeat_runs(run_id),
+  operation_id TEXT NOT NULL,
+  selection_key TEXT NOT NULL,
+  deck_id TEXT,
+  card_number INTEGER,
+  source_identity TEXT,
+  state TEXT NOT NULL CHECK(state IN ('rejected','claimed','prepared','dispatching','delivered','not_dispatched','unknown')),
+  reason TEXT,
+  remaining_json TEXT,
+  retry_allowed INTEGER CHECK(retry_allowed IN (0,1)),
+  attempted_at TEXT,
+  delivered_at TEXT,
+  provider_request_id TEXT,
+  PRIMARY KEY (run_id, operation_id),
+  FOREIGN KEY (deck_id, card_number) REFERENCES heartbeat_cards_v96(deck_id, card_number),
+  CHECK(state != 'delivered' OR (provider_request_id IS NOT NULL AND delivered_at IS NOT NULL))
+);
+INSERT INTO heartbeat_draw_operations_v96 SELECT * FROM heartbeat_draw_operations;
+DROP TABLE heartbeat_draw_operations;
+DROP TABLE heartbeat_cards;
+ALTER TABLE heartbeat_cards_v96 RENAME TO heartbeat_cards;
+ALTER TABLE heartbeat_draw_operations_v96 RENAME TO heartbeat_draw_operations;
+CREATE INDEX idx_heartbeat_draw_source ON heartbeat_draw_operations(source_identity,state,delivered_at,attempted_at);
+CREATE INDEX idx_heartbeat_draw_card ON heartbeat_draw_operations(deck_id,card_number,state);
+CREATE UNIQUE INDEX idx_heartbeat_draw_one_per_run ON heartbeat_draw_operations(run_id)
+  WHERE state IN ('claimed','prepared','dispatching','delivered','unknown');
+CREATE UNIQUE INDEX idx_heartbeat_draw_source_in_flight ON heartbeat_draw_operations(source_identity)
+  WHERE state IN ('claimed','prepared','dispatching');
+CREATE UNIQUE INDEX idx_heartbeat_card_delivered ON heartbeat_draw_operations(deck_id,card_number)
+  WHERE state='delivered';
+`,
+});
+
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

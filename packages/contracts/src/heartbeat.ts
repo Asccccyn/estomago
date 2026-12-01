@@ -1,4 +1,4 @@
-export const HEARTBEAT_SOURCE_KINDS = ['wishstar', 'memory', 'archive', 'album', 'moments', 'reserved_note'] as const;
+export const HEARTBEAT_SOURCE_KINDS = ['wishstar', 'memory', 'diary', 'archive', 'album', 'moments', 'reserved_note'] as const;
 export type HeartbeatExtensionKind = `ext:${string}`;
 export type HeartbeatSourceKind = (typeof HEARTBEAT_SOURCE_KINDS)[number] | HeartbeatExtensionKind;
 
@@ -55,7 +55,7 @@ export type HeartbeatProjection = {
 export const HEARTBEAT_ACTION_KINDS = [
   'selection', 'star_reply', 'star_write', 'star_request', 'star_respond', 'star_offer', 'star_accept',
   'memory_hold', 'memory_update', 'relation_link', 'relation_correct',
-  'diary_write', 'diary_pin',
+  'diary_write', 'diary_pin', 'diary_delete',
   'anchor_write', 'plan_write', 'i_write', 'post', 'comment', 'album', 'creation', 'image', 'archive', 'wake', 'chat',
 ] as const;
 export type HeartbeatActionKind = (typeof HEARTBEAT_ACTION_KINDS)[number];

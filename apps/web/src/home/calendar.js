@@ -16,6 +16,7 @@ const working = new Set()
 const DEFAULT_SOURCES = [
   { source_key: "special_dates", display_name: "纪念日与特殊日期" },
   { source_key: "memory", display_name: "记忆" },
+  { source_key: "diary", display_name: "日记" },
   { source_key: "plans", display_name: "计划" },
   { source_key: "stars", display_name: "许愿星" },
 ]
@@ -108,7 +109,11 @@ async function request(url, options) {
   return data
 }
 
-const diaryNotebook = createDiaryNotebook({ request, element, fmtLocalDay, authorLabels: AUTHOR_LABELS })
+let calendarDirty = false
+const diaryNotebook = createDiaryNotebook({
+  request, element, fmtLocalDay, authorLabels: AUTHOR_LABELS,
+  onMutated: () => { calendarDirty = true },
+})
 
 function drawDays(days) {
   const grid = element("grid")
@@ -119,13 +124,32 @@ function drawDays(days) {
       button.style.gridColumnStart = String(
         ((new Date(day.date + "T12:00:00Z").getUTCDay() + 6) % 7) + 1,
       )
+    const head = document.createElement("span")
+    head.className = "day-head"
     const num = document.createElement("span")
     num.textContent = String(Number(day.date.slice(-2)))
-    button.append(num)
+    head.append(num)
+    const labels = []
+    if (day.counts?.stars || day.hidden_written_stars) {
+      const starIcon = document.createElement("span")
+      starIcon.className = "cal-icon cal-icon-star"
+      starIcon.setAttribute("aria-hidden", "true")
+      starIcon.setAttribute("title", "许愿星")
+      head.append(starIcon)
+      labels.push((day.counts?.stars || day.hidden_written_stars) + "星")
+    }
+    if (day.counts?.diary) {
+      const diaryIcon = document.createElement("span")
+      diaryIcon.className = "cal-icon cal-icon-diary"
+      diaryIcon.setAttribute("aria-hidden", "true")
+      diaryIcon.setAttribute("title", "日记")
+      head.append(diaryIcon)
+      labels.push(day.counts.diary + "日记")
+    }
+    button.append(head)
     button.dataset.date = day.date
     button.setAttribute("aria-pressed", String(date === day.date))
 
-    const labels = []
     if (day.counts?.special_dates) {
       const m = document.createElement("small")
       m.textContent = "纪念日"
@@ -137,9 +161,8 @@ function drawDays(days) {
     if (day.unbound_memories) parts.push(day.unbound_memories + "缺原文")
     else if (day.counts?.memory) parts.push(day.counts.memory + "记")
     if (day.counts?.plans) parts.push(day.counts.plans + "计")
-    if (day.counts?.stars) parts.push(day.counts.stars + "星")
     for (const src of registeredSources) {
-      if (["special_dates", "memory", "plans", "stars"].includes(src.source_key)) continue
+      if (["special_dates", "memory", "diary", "plans", "stars"].includes(src.source_key)) continue
       const c = day.counts?.[src.source_key]
       if (c) parts.push(`${c}${src.display_name || src.source_key}`)
     }
@@ -931,9 +954,88 @@ function renderGenericCard(row) {
   return card
 }
 
+function renderDiaryCalendarCard(row) {
+  const card = document.createElement("article")
+  card.className = "card diary-card"
+  const copy = document.createElement("div")
+  const tag = document.createElement("span")
+  tag.className = "tag"
+  tag.textContent = AUTHOR_LABELS[row.author] || row.author || "日记"
+  const title = document.createElement("strong")
+  title.textContent = row.title || row.memory_id || "日记"
+  copy.append(tag, title)
+  if (row.pinned) {
+    const p = document.createElement("span")
+    p.className = "tag"
+    p.textContent = "已 pin"
+    copy.append(p)
+  }
+  const unreadTag = document.createElement("span")
+  unreadTag.className = "tag special"
+  unreadTag.textContent = "未读"
+  unreadTag.hidden = !row.unread
+  copy.append(unreadTag)
+  if (row.mood) {
+    const mp = document.createElement("p")
+    mp.className = "muted"
+    mp.textContent = "心情：" + row.mood
+    copy.append(mp)
+  }
+  const detailBox = document.createElement("div")
+  detailBox.className = "detail-box"
+  detailBox.hidden = true
+  const actions = document.createElement("div")
+  actions.className = "actions"
+  let busy = false
+  const btn = document.createElement("button")
+  btn.type = "button"
+  btn.textContent = "阅读全文"
+  btn.onclick = async () => {
+    if (busy) return
+    if (!detailBox.hidden) { detailBox.hidden = true; btn.textContent = "阅读全文"; return }
+    busy = true; btn.disabled = true
+    detailBox.hidden = false; btn.textContent = "收起"; detailBox.textContent = "正在读取…"
+    try {
+      const full = await request("diary/" + encodeURIComponent(row.memory_id || row.source_ref?.id || ""))
+      unreadTag.hidden = true
+      const nodes = []
+      if (full.mood) {
+        const mp = document.createElement("p")
+        mp.className = "muted"
+        mp.textContent = "心情：" + full.mood
+        nodes.push(mp)
+      }
+      const bodyEl = document.createElement("div")
+      bodyEl.className = "body-text"
+      bodyEl.textContent = full.text || ""
+      nodes.push(bodyEl)
+      if (full.our_words?.length) {
+        const h4 = document.createElement("h4")
+        h4.textContent = "我们的话"
+        nodes.push(h4)
+        for (const w of full.our_words) {
+          const wp = document.createElement("p")
+          wp.className = "body-text"
+          wp.textContent = `${AUTHOR_LABELS[w.speaker] || w.speaker}：${w.text}`
+          nodes.push(wp)
+        }
+      }
+      detailBox.replaceChildren(...nodes)
+    } catch (err) {
+      detailBox.textContent = err.message
+    } finally {
+      busy = false; btn.disabled = false
+    }
+  }
+  actions.append(btn)
+  card.append(copy, actions, detailBox)
+  return card
+}
+
 function renderCardForSource(sourceKey, row) {
   if (sourceKey === "special_dates") return renderSpecialDateCard(row)
   if (sourceKey === "memory") return renderMemoryCard(row)
+  if (sourceKey === "diary") return renderDiaryCalendarCard(row)
   if (sourceKey === "plans") return renderPlanCard(row)
   if (sourceKey === "stars") return renderStarCard(row)
   return renderGenericCard(row)
@@ -1139,8 +1241,9 @@ function setTab(which) {
   element("view-diary").hidden = isCal
   element("tab-calendar").setAttribute("aria-pressed", String(isCal))
   element("tab-diary").setAttribute("aria-pressed", String(!isCal))
-  if (isCal && !calendarStarted) {
+  if (isCal && (!calendarStarted || calendarDirty)) {
     calendarStarted = true
+    calendarDirty = false
     void loadMonth()
     void loadDay()
   }

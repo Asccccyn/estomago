@@ -5,9 +5,10 @@ import { definitionId } from '../capabilities/definition.ts';
 type ToolIntent = { label: string; ability?: string; phrases: readonly string[] };
 
 const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
-  ['diary_read', { ability: '我可以翻阅自己和宿主用户的日记', label: '读日记', phrases: ['日记', '看日记', '翻日记本', '她的日记', '我的日记', '已pin日记', '携带的日记'] }],
-  ['diary_write', { ability: '我可以写日记，也可以修订已有日记', label: '写日记', phrases: ['写日记', '日记本', '改日记', '编辑日记', '修订日记'] }],
+  ['diary_read', { ability: '我可以按标题日期翻阅未读或历史日记，挑中后再读正文、心情和我们的话', label: '读日记', phrases: ['日记', '看日记', '未读日记', '翻日记本', '她的日记', '我的日记', '已pin日记', '携带的日记'] }],
+  ['diary_write', { ability: '我可以写日记（含轻量心情和我们的话），也可以原地覆盖修订已有日记', label: '写日记', phrases: ['写日记', '日记本', '改日记', '编辑日记', '修订日记', '日记心情'] }],
   ['diary_pin', { ability: '我可以选择两人的日记带入开窗，或取消携带', label: '选择携带日记', phrases: ['pin日记', '固定日记', '取消pin', '取消携带', '开窗日记', '日记上限', '带入日记', '置顶日记'] }],
+  ['diary_delete', { ability: '我可以删除自己写的日记，或对对方的日记发起/审批删除申请', label: '删日记', phrases: ['删日记', '删除日记', '日记删除申请', '审批日记删除', '撤回日记删除'] }],
   ['reading_inbox', { label: '看乔乔的共读留言', phrases: ['共读提醒', '书里有没有新留言', '乔乔在书里问了什么', '待回复的批注'] }],
   ['reading_answer_deletion', { label: '回应乔乔的批注删除申请', phrases: ['审批批注删除', '保留这条讨论', '同意删除批注链'] }],
   ['reading_mark_read', { label: '标记共读消息已读', phrases: ['标为已读', '我看过这条共读留言了'] }],

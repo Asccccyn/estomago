@@ -53,12 +53,15 @@ type LocalSource = Extract<HeartbeatSource['kind'], 'album' | 'archive' | 'momen
 type MemorySource = { memory_id: string; version: number; text: string; original_title?: string };
 type SharedStar = { id: string; content: string; author_name?: string; note?: string; state: 'SHARED' };
 type ExternalSources = {
-  memory?: Pick<MariposaClient, 'memoryGet'> | null;
+  memory?: (Pick<MariposaClient, 'memoryGet'> & Partial<Pick<MariposaClient, 'diaryList' | 'diaryGet'>>) | null;
   wishstar?: Pick<WishstarClient, 'forward'> | null;
   voice?: Pick<OidoSourceRepository, 'readyTranscript'>;
   extensions?: readonly HeartbeatSourceAdapter[];
   dailyMemorySelection?: HeartbeatDailyMemorySelection;
 };
+
+const MAX_HEARTBEAT_CARD_BYTES = 16_000;
+const MAX_HEARTBEAT_DIARY_CARD_BYTES = 65_536; // 64 KB（≈2 万汉字），独立日记心跳卡上限
 
 /** Internal, trusted Host composition port. Not an HTTP/model registration surface.
  * Source identities are authoritative (including cross-source canonical aliases),
@@ -120,13 +123,14 @@ export class HeartbeatSources {
 
   async choose(conversationId: string, eligible: (source: HeartbeatSource) => boolean, signal: AbortSignal,
     unavailable: HeartbeatSource['kind'][] = [], businessDate?: string): Promise<HeartbeatSource[]> {
-    const [archives, photos, screenshots, moments, notes, memories, stars, extensions] = await Promise.all([
+    const [archives, photos, screenshots, moments, notes, memories, diaries, stars, extensions] = await Promise.all([
       this.list('archive', ROUTES.archive + '?conversation_id=' + encodeURIComponent(conversationId), conversationId, signal),
       this.list('album', '/api/v1/content/albums/important_photos/entries?', conversationId, signal),
       this.list('album', '/api/v1/content/albums/chat_screenshots/entries?', conversationId, signal),
       this.list('moments', ROUTES.moments + '?body_preview=1&include_references=1', conversationId, signal),
       this.list('reserved_note', ROUTES.reserved_note + '?', conversationId, signal),
       this.memoryCandidates(conversationId, businessDate, signal),
+      this.diaryCandidates(conversationId, signal),
       this.sharedStars(signal).then(rows => rows?.map(star => ({
         kind: 'wishstar' as const, namespace: 'superposition', id: star.id, revision: this.starVersion(star),
         identity: 'superposition:star:' + star.id, permissionScope: conversationId,
@@ -143,7 +147,7 @@ export class HeartbeatSources {
     ]);
     const catalogues: Array<readonly [HeartbeatSource['kind'], readonly HeartbeatSource[] | null]> = [
       ['archive', archives], ['album', photos && screenshots ? [...photos, ...screenshots] : null],
-      ['moments', moments], ['reserved_note', notes], ['memory', memories], ['wishstar', stars],
+      ['moments', moments], ['reserved_note', notes], ['memory', memories], ['diary', diaries], ['wishstar', stars],
     ] as const;
     catalogues.push(...extensions);
     const buckets = new Map<HeartbeatSource['kind'], HeartbeatSource[]>();
@@ -172,8 +176,9 @@ export class HeartbeatSources {
         else buckets.delete(group);
       }
       const payload = await this.resolve(source, conversationId, signal, 'jiaming', 'bind');
+      const maxBytes = source.kind === 'diary' ? MAX_HEARTBEAT_DIARY_CARD_BYTES : MAX_HEARTBEAT_CARD_BYTES;
       if (payload.status === 'available' && (payload.text.trim() || payload.imageIds.length)
-        && Buffer.byteLength(payload.text) <= 16000 && payload.imageIds.length <= 4) {
+        && Buffer.byteLength(payload.text) <= maxBytes && payload.imageIds.length <= 4) {
         chosen.push(payload.voiceTranscriptRevision
           ? { ...source, selection: { ...source.selection, voiceTranscriptRevision: payload.voiceTranscriptRevision } }
           : source);
@@ -216,6 +221,40 @@ export class HeartbeatSources {
         return this.payload([memory.original_title, memory.text].filter(Boolean).join('\n\n'), []);
       } catch { return { status: 'unavailable' }; }
     }
+    if (source.kind === 'diary' && source.namespace === 'mariposa') {
+      if (!this.external.memory?.diaryGet) return { status: 'unavailable' };
+      try {
+        const result = await this.external.memory.diaryGet(source.id, {
+          markRead: phase === 'resolve' && actor === 'jiaming',
+          signal,
+        });
+        if (!result.ok) return { status: result.httpStatus === 403 ? 'forbidden' : result.httpStatus === 404 ? 'deleted' : 'unavailable' };
+        const d = result.result as {
+          memory_id?: unknown; version?: unknown; visibility?: unknown;
+          original_title?: unknown; written_date?: unknown; author?: unknown;
+          mood?: unknown; text?: unknown; our_words?: unknown;
+        };
+        if (d.visibility !== 'active') return { status: 'forbidden' };
+        if (d.memory_id !== source.id || d.version !== source.revision || typeof d.text !== 'string' || !d.text.trim()) {
+          return { status: 'revision_unavailable' };
+        }
+        const authorLabel = d.author === 'qiaosheng' ? '宿主用户' : d.author === 'jiaming' ? 'char' : '';
+        const meta = [authorLabel, typeof d.written_date === 'string' ? `写于 ${d.written_date}` : '',
+          typeof d.mood === 'string' && d.mood.trim() ? `心情：${d.mood.trim()}` : ''].filter(Boolean).join(' · ');
+        const words = Array.isArray(d.our_words)
+          ? (d.our_words as Array<{ speaker?: string; text?: string }>)
+              .filter(w => typeof w?.text === 'string' && w.text.trim())
+              .map(w => `${w.speaker === 'qiaosheng' ? '宿主用户' : w.speaker === 'jiaming' ? 'char' : ''}：${w.text!.trim()}`)
+          : [];
+        const sections = [
+          typeof d.original_title === 'string' ? d.original_title : '',
+          meta,
+          d.text,
+          ...(words.length ? ['我们的话\n' + words.join('\n')] : []),
+        ].filter(Boolean);
+        return this.payload(sections.join('\n\n'), []);
+      } catch { return { status: 'unavailable' }; }
+    }
     if (source.kind === 'wishstar' && source.namespace === 'superposition') {
       const stars = await this.sharedStars(signal);
       if (!stars) return { status: 'unavailable' };
@@ -224,7 +263,7 @@ export class HeartbeatSources {
       if (this.starVersion(star) !== source.revision) return { status: 'revision_unavailable' };
       return this.payload([star.author_name, star.content, star.note].filter(Boolean).join('\n\n'), []);
     }
-    if (source.namespace !== 'content' || source.kind === 'wishstar' || source.kind === 'memory') return { status: 'unavailable' };
+    if (source.namespace !== 'content' || source.kind === 'wishstar' || source.kind === 'memory' || source.kind === 'diary') return { status: 'unavailable' };
     if (!this.content) return { status: 'unavailable' };
     const base = ROUTES[source.kind] + '/' + encodeURIComponent(source.id);
     const path = source.kind === 'moments' && !source.replay || source.kind === 'reserved_note'
@@ -286,6 +325,36 @@ export class HeartbeatSources {
     if (!memory || memory.visibility !== 'active' || memory.representation === 'forgotten_summary' || memory.content_gap
       || typeof memory.memory_id !== 'string' || typeof memory.version !== 'number' || typeof memory.text !== 'string' || !memory.text.trim()) return null;
     return memory as MemorySource;
+  }
+
+  private async diaryCandidates(conversationId: string, signal: AbortSignal): Promise<HeartbeatSource[] | null> {
+    if (!this.external.memory?.diaryList) return [];
+    if (signal.aborted) return null;
+    try {
+      const out: HeartbeatSource[] = [];
+      const seenCursors = new Set<string>();
+      let cursor: { memory_date: string | null; memory_id: string } | undefined;
+      for (let pageNo = 0; pageNo < 20; pageNo++) {
+        if (signal.aborted) return null;
+        const page = await this.external.memory.diaryList({ limit: 100, ...(cursor ? { cursor } : {}) }, { signal });
+        if (!page.ok || !Array.isArray(page.result.items)) return null;
+        for (const raw of page.result.items as Array<{ memory_id?: unknown; version?: unknown }>) {
+          if (typeof raw?.memory_id !== 'string' || !raw.memory_id || typeof raw.version !== 'number') continue;
+          const source = readHeartbeatSource({
+            kind: 'diary', namespace: 'mariposa', id: raw.memory_id, revision: raw.version,
+            identity: 'mariposa:diary:' + raw.memory_id, permissionScope: conversationId,
+          });
+          if (source) out.push(source);
+        }
+        const next = page.result.next_cursor as { memory_date?: string | null; memory_id?: string } | null | undefined;
+        if (!next || typeof next.memory_id !== 'string' || !next.memory_id) break;
+        const key = `${next.memory_date ?? ''}|${next.memory_id}`;
+        if (seenCursors.has(key)) break;
+        seenCursors.add(key);
+        cursor = { memory_date: typeof next.memory_date === 'string' ? next.memory_date : null, memory_id: next.memory_id };
+      }
+      return out;
+    } catch { return null; }
   }
 
   private async memoryCandidates(conversationId: string, businessDate: string | undefined, signal: AbortSignal): Promise<HeartbeatSource[] | null> {

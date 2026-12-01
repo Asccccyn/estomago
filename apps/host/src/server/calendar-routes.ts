@@ -10,11 +10,11 @@ import type { MariposaClient } from '../integrations/mariposa/client.ts';
 import type { WishstarClient } from '../integrations/wishstar/client.ts';
 import type { SourceBindingService } from '../modules/sourcebinding/service.ts';
 
-export type BuiltinCalendarSource = 'special_dates' | 'memory' | 'plans' | 'stars';
+export type BuiltinCalendarSource = 'special_dates' | 'memory' | 'diary' | 'plans' | 'stars';
 export type CalendarSource = BuiltinCalendarSource | (string & {});
 export type SourceStatus = 'ready' | 'unavailable' | 'not_configured';
 export type OriginGroup = 'normal' | 'unverified';
-export type OccurrenceKind = 'special_date' | 'memory_event' | 'plan_due' | 'star_written' | 'star_opened' | (string & {});
+export type OccurrenceKind = 'special_date' | 'memory_event' | 'diary_written' | 'plan_due' | 'star_written' | 'star_opened' | (string & {});
 
 /** 明确移出日历的来源：旧调用方请求时必须得到明确拒绝，绝不假装 ready 零条（§3.4）。 */
 export const EXCLUDED_CALENDAR_SOURCES: Readonly<Record<string, string>> = Object.freeze({
@@ -22,7 +22,6 @@ export const EXCLUDED_CALENDAR_SOURCES: Readonly<Record<string, string>> = Objec
   reminders: '日历未收录该来源（reminders）：通用提醒继续由调度器执行，不在日历铺开。',
   future_notes: '日历未收录该来源（future_notes）：未来留言继续按原投递调度执行，不在日历铺开。',
   creations: '日历未收录该来源（creations）：纪念作品归属各自专项入口，不在日历铺开。',
-  diary: '日历未收录该来源（diary）：日记请使用独立日记入口按作者翻阅。',
   moments: '日历未收录该来源（moments）：朋友圈归属专项入口，不在日历铺开。',
   albums: '日历未收录该来源（albums）：相册归属专项入口，不在日历铺开。',
 });
@@ -553,10 +552,87 @@ const starsAdapter: CalendarSourceAdapter = {
   },
 };
 
+const diaryAdapter: CalendarSourceAdapter = {
+  source_key: 'diary',
+  display_name: '日记',
+  authority: 'mariposa',
+  included: true,
+  occurrence_kinds: ['diary_written'],
+  actions: ['open_detail'],
+  refresh_policy: '写/改/删日记后刷新对应上海写入日所在月份',
+  async fetchMonth(deps, month) {
+    if (!deps.mariposa?.isConfigured()) {
+      return { status: mariposaStatusWhenMissing(deps), error: 'MARIPOSA_NOT_CONFIGURED', days: [] };
+    }
+    try {
+      const r = await deps.mariposa.withSignal(timeoutSignal(deps)).diaryCalendar(month);
+      if (!r.ok) return { status: 'unavailable', error: r.code, days: [] };
+      const rawDays = Array.isArray(r.result.days)
+        ? r.result.days as Array<{ date: string; total?: number }>
+        : [];
+      return {
+        status: 'ready',
+        days: rawDays.map((row) => ({ date: row.date, count: Number(row.total ?? 0) })),
+      };
+    } catch {
+      return { status: 'unavailable', error: 'MARIPOSA_UNREACHABLE', days: [] };
+    }
+  },
+  async fetchDay(deps, date, opts) {
+    const base: CalendarDaySourceResult = {
+      date, source: 'diary', origin_group: opts.originGroup,
+      status: 'ready', items: [], next_cursor: null, has_more: false,
+    };
+    if (opts.originGroup === 'unverified') return base;
+    if (!deps.mariposa?.isConfigured()) {
+      base.status = mariposaStatusWhenMissing(deps);
+      base.error = 'MARIPOSA_NOT_CONFIGURED';
+      return base;
+    }
+    try {
+      const r = await deps.mariposa
+        .withSignal(timeoutSignal(deps))
+        .diaryCalendar(date, opts.cursor ?? undefined, opts.limit);
+      if (!r.ok) {
+        base.status = 'unavailable';
+        base.error = r.code;
+        return base;
+      }
+      const rows = Array.isArray(r.result.items)
+        ? r.result.items as Array<Record<string, unknown>>
+        : [];
+      base.items = rows.map((row) => {
+        const id = String(row.memory_id ?? '');
+        return {
+          source_ref: { service: 'mariposa', kind: 'diary', id },
+          target: { kind: 'diary_detail', id },
+          memory_id: id,
+          title: String(row.original_title ?? id),
+          detail: typeof row.mood === 'string' && row.mood.trim() ? row.mood.trim() : null,
+          author: String(row.author ?? 'unknown'),
+          written_date: String(row.written_date ?? date),
+          mood: typeof row.mood === 'string' ? row.mood : null,
+          pinned: Boolean(row.pinned),
+          unread: Boolean(row.unread),
+          version: row.version,
+        };
+      });
+      base.next_cursor = typeof r.result.next_cursor === 'string' ? r.result.next_cursor : null;
+      base.has_more = Boolean(r.result.has_more ?? base.next_cursor);
+      return base;
+    } catch {
+      base.status = 'unavailable';
+      base.error = 'MARIPOSA_UNREACHABLE';
+      return base;
+    }
+  },
+};
+
 export function createDefaultCalendarRegistry(): CalendarSourceRegistry {
   return new CalendarSourceRegistry()
     .register(specialDatesAdapter)
     .register(memoryAdapter)
+    .register(diaryAdapter)
     .register(plansAdapter)
     .register(starsAdapter);
 }
