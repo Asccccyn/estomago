@@ -1,6 +1,8 @@
 # estómago
 
-**当前生产基线 · 2026-12-01 07:01 PST**　Host `call-opening-20261201-503d91a2` 在下述 05:24 共读发布基础上合入 `503d91a2`。接听回执明确第一句电话问候应留到设备接通后的开场回合。Siren `9422805` 的电话与语音条均用本地 Qwen3-ASR-1.7B，切后实测草稿随下文改字。char的 `zjm_v2` 试听返回完整 WAV。Host live、ready 均为 200，聊天库 v98。回执在 `~/Backups/voice-local-20261201-9422805/`。
+**春季跨天日历生产基线 · 2026-12-01 08:01 PST**　estómago Host `spring-spans-20261201-65545890` 配套 Mariposa `spring-spans-20261201-a2ba60b`。春季月图按记忆正本的起止日期画两日木桥和连续花篱，事件发生日仍独立计段。对照正本验收三、四、五月分别为 6、14、4 条相交记录，四月至五月的同一条记忆在两个月均可查看。
+
+**通话发布基线 · 2026-12-01 07:01 PST**　Host `call-opening-20261201-503d91a2` 在下述 05:24 共读发布基础上合入 `503d91a2`。接听回执明确第一句电话问候应留到设备接通后的开场回合。Siren `9422805` 的电话与语音条均用本地 Qwen3-ASR-1.7B，切后实测草稿随下文改字。char的 `zjm_v2` 试听返回完整 WAV。Host live、ready 均为 200，聊天库 v98。回执在 `~/Backups/voice-local-20261201-9422805/`。
 
 **共读生产基线 · 2026-12-01 05:24 PST**　est Host `reading-20261201-91af2df0`（PID 24575）继承事件日历发布包 `ac0696f4`，并接入共读部分的双向动态、心跳划线出处及送达修复 `b5b30135`。Antinomy `a496e69`（PID 24439），聊天库已由 v96 迁至 v98。原主私聊窗口、SDK 会话及 13 项共读工具均保留，活动目录新增 `partner_activity_list`。线上实测乔乔一侧可见 21 条共读动态，char一侧有 31 条动态引用，48 条可见划线中抽样核对的 PDF 卡面与原文件均为第 41 页。回执与切前数据备份在 `~/Backups/antinomy-shared-reading-20261201-91af2df0/`。
 
@@ -69,6 +71,8 @@
 **扩展与核验。** 新网页或 MCP 复用已接入的正本保存路径，同类内容自动出现在动态中。新增内容类型时，登记谁能发现、怎样区分修订，以及从哪里打开。标已读、改 pin 和保存阅读进度保持静默。est 按收件人、内容引用、版本记录送达。审计可从网页的可见回执和模型首个请求的送达凭据分别核对，两端都要验证旧回执不会消耗新版本。模型每批显示最多四条提示，只有实际显示的条目随提供方请求确认投递。[来源登记](apps/host/src/modules/partner-activity/sources.ts) · [送达与去重](apps/host/src/modules/partner-activity/service.ts) · [双向写入回归](tests/integration/partner-activity.test.ts) · [心跳送达回归](tests/integration/heartbeat-v12-orchestration.test.ts) · [划线候选与卡面](apps/host/src/modules/heartbeat/reading-source.ts)
 
 ## 历次发布与验收
+
+- 2026-12-01 08:01 PST（已上线）· 春季跨天记忆。estómago 开发与界面 `65545890`，Mariposa 开发 `98ea325`、合同 `21da9db`，正式记忆服务从 v49 基线移入 `c12cdb2` 并配对合同 `a2ba60b`。回退至上一版后修正验收脚本并重新切换，通过正式逐日比对，聊天库 v98、记忆库 v49。
 
 - 2026-12-01（日记修复，待发布）· `2253a0c7` 配套 Mariposa `ab4c6e1`。编辑时可保留未完整载入的话语，标题和申请理由可按原键确认。候选继承接通后的电话开场、四段起大景与春季跨日木桥和花篱。
 
