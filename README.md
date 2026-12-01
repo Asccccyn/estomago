@@ -16,17 +16,17 @@
 
 ## 双作者日记
 
-**本地已验收，待发布。** 本仓基线 `583542d1`（库 v96，132 项能力合同）配套 Mariposa `d90acb3`（schema v48）。截至 2026-11-30（太平洋时间），线上生产尚未切入本批，仍维持只读列表与详情能力。
+**本地已验收，待发布。** est 实现 `e79b500f`（库 v96）配套 Mari `4b8ed8f`（schema v49）。132 项合同逐字节一致，SHA-256 前缀为 `8958002ef1871432`。2026-11-30（太平洋时间）只读核对的正式库文件为 est v95、Mari v46。
 
 在升级版四季首页的秋景点「日记」，或在日历页选「日记本」。宿主用户通过网页读写，char通过按需工具 `diary_read`、`diary_write`、`diary_pin`、`diary_delete` 操作 Mari 正本（`diary_write`/`diary_delete` 含 `our_words[].text` 接入 `PROSE_FIELDS` 字面汉字守卫拦截 `\uXXXX` 防形近字）。Mari 记录作者与上海写入日，支持轻量自由心情 `mood`（≤200 字符）与「我们的话」；双方可互改（原位覆写不留旧版），写入日不可补填。[日记接口与开窗规则](docs/contracts/diary.md)
 
-已读/未读双向对称按阅读者记录：写完与修改对本人算已读、对另一方初始未读，修改不重置对方已读。模型调用 `diary_read(list)` 默认只看新未读标题与写入日（查自己 `author=jiaming` 或 `pinned=true` 给目录，移除 `excerpt` 等冗余字段），选定后 `get` 聚焦正文/心情/我们的话并自动标已读；网页通过 `owner.list/get` 隔离读取身份。日记不参与记忆召回或普通 `memory` 心跳，改为独立的 `diary` 心跳源（从全部日记抽卡、64 KB 上限、绑定不标已读），并按上海写入日同步到日历（含心跳写入；月视图为许愿星与日记挂紧凑小图标）。
+模型通过 `diary_read(list)` 取得未读标题、作者、写入日和标识，通过 `get` 读取正文并记char已读。查自己所写和已 pin 的目录时默认包含已读。网页以宿主用户身份独立统计。普通召回与普通记忆心跳排除日记。独立 `diary` 心跳从全日记池抽卡，上限 64 KiB，同时受本轮剩余预算限制。提供方确认收到后才标记char已读。Mari 暂不可用时，est 依靠已落盘的交付凭据恢复。日历按上海写入日聚合，包括心跳写入。
 
 双方都能选中或取消任一作者的日记，下一窗共享 10 个名额（携带完整标题、日期、心情、正文、我们的话），其中宿主用户写的最多 5 篇，char写的只受总额限制；已开窗口冻结原内容，新窗口读取最新选择。删除采用对称生命周期：删自己写的直接物理删除（连带清理 pin/已读/心情），删对方写的须填理由并由原作者审批（支持同意、拒绝与撤回），取消 pin 不删除日记。
 
-保存回包丢失时，点「重试确认」会沿用原操作键；确认遇限流可稍后再试；首次保存收到 `413` 时可缩短草稿后提交；前端遵循输入法组合态与 `Cmd/Ctrl+Enter` 提交约束。[编辑器恢复测试](tests/unit/calendar-audit-remediation.test.ts) · [字面汉字守卫测试](tests/unit/tool-literal-han.test.ts)
+写入或审批丢失回包时，以原决定、内容及操作键确认。正本已删时，草稿仍可复制、关闭。日历重新进入时更新 pin 和未读标记。Mari 迁移只解除旧日记的原文绑定，est 自动来源任务会跳过这些日记。普通记忆桶继续受已有删除权限和有效关联保护。[编辑器恢复测试](tests/unit/calendar-audit-remediation.test.ts)
 
-定向验证涵盖 Host `tsc --noEmit` 零错与 11 个测试文件共 158 项用例（含 E+M+S 真实隔离联调）：双方写入/心情/未读隔离/互 pin 携带心情、对称删除审批与撤回、独立日记心跳源与普通心跳排除、日历注册及建窗失败重试。[跨仓生命周期测试](tests/integration/calendar-cross-repo.test.ts) · [心跳隔离测试](tests/unit/heartbeat-diary-exclusion.test.ts) · [建窗重试测试](tests/unit/carry-assembly.test.ts)
+19 个定向测试文件共 263 项通过，含隔离的跨仓 HTTP、心跳交付中断恢复、朋友圈删除动作、窗口与工具目录快照。Host 和网页类型检查通过。Host 与 Content 共用已更新的心跳动作合同。[跨仓生命周期测试](tests/integration/calendar-cross-repo.test.ts) · [后台交付恢复](tests/unit/heartbeat-cards.test.ts) · [日记接口与工具目录生效规则](docs/contracts/diary.md)
 
 ## 历次发布与验收
 

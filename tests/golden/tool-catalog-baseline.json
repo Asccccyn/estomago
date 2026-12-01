@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "67fe571de69a22cff5b011c4601a998b88c4e01c",
+  "baselineCommit": "e79b500fbec2e9f7556431be56a6b1c46ca56bc7",
   "order": [
     "memory_hold",
     "memory_recall",
@@ -128,12 +128,12 @@
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
     "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78",
     "voice_design": "td_db3f3d958947fb4fe33c9e6f",
-    "diary_read": "td_972786dd2619948c2a674d38",
+    "diary_read": "td_390c21b86fb73e0d87f614a8",
     "diary_write": "td_070d6d718bcbe6f2ec0e74d5",
     "diary_pin": "td_54a143f0e0417466e48a6fc7",
     "diary_delete": "td_a421232a47eee7de8f5bf3b8"
   },
-  "toolsSha256": "8734a8e93e86b37f42e14c28e9148c737de50f106b2bf2e26143def23d4346b3",
+  "toolsSha256": "8be9a047d6de46c9cf5f36006f06b3329e026fd9ff6884dabc06b1bd1385f453",
   "tools": [
     {
       "type": "function",
@@ -3058,6 +3058,10 @@
                     }
                   ]
                 },
+                "created_at": {
+                  "type": "string",
+                  "minLength": 1
+                },
                 "memory_id": {
                   "type": "string",
                   "minLength": 1
@@ -3131,6 +3135,10 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "created_at": {
+                        "type": "string",
+                        "minLength": 1
                       },
                       "memory_id": {
                         "type": "string",
