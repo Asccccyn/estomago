@@ -126,7 +126,7 @@ async function request(url, options) {
 
 let calendarDirty = false
 const diaryNotebook = createDiaryNotebook({
-  request, element, fmtLocalDay, authorLabels: AUTHOR_LABELS,
+  request, element, authorLabels: AUTHOR_LABELS,
   onMutated: () => { calendarDirty = true },
 })
 

@@ -73,7 +73,7 @@ export function classifyBackgroundOutcome(input: BackgroundOutcomeInput): { outc
   // Only the current heartbeat's unobserved card payload can be withheld. Its
   // actual tool call and a protocol-valid same-ID receipt remain in the history.
   if (heartbeat) {
-    heartbeat.runtime.closeProtocol(runId, heldBackReply && sent ? sent : finalMessages ?? [], sent ?? null);
+    heartbeat.runtime.closeProtocol(runId, heldBackReply && sent ? sent : finalMessages ?? []);
   }
 
   const published = (conn: Db) => conn.prepare(`

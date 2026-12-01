@@ -314,7 +314,8 @@ export class HeartbeatRuntime {
       // window, rest and the heartbeat switch only gate automatic wakes.
       if (!canStartChatDraw(this.db, ctx)) return { ok: false, output: { error_code: 'HEARTBEAT_DRAW_NOT_ACTIVE' } };
       const turnId = ctx.turnId!;
-      const round = this.cards.getRun(turnId)?.origin === 'chat' ? this.cards.getRun(turnId) : await this.openChatRound(ctx);
+      const existing = this.cards.getRun(turnId);
+      const round = existing?.origin === 'chat' ? existing : await this.openChatRound(ctx);
       if (!round) return { ok: false, output: { error_code: 'HEARTBEAT_DRAW_NOT_ACTIVE' } };
       if (round.mode !== 'draw') {
         const exhausted = round.mode === 'exhausted_keepwarm';
@@ -599,7 +600,7 @@ export class HeartbeatRuntime {
     return { manifest, eventRows };
   }
 
-  closeProtocol(runId: string, messages: OrMessage[], _sentMessages: OrMessage[] | null): void {
+  closeProtocol(runId: string, messages: OrMessage[]): void {
     this.liveImages.delete(runId);
     // Media projection can replace the original card result with an error.
     // The draw ledger, not the presence of card text in the final packet, owns settlement.

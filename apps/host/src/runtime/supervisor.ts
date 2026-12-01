@@ -3652,7 +3652,7 @@ export class TurnSupervisor {
       orLastSentMessages = loop.lastSentMessages;
       orToolSeen = loop.toolSeen;
       orPendingToolSeen = loop.pendingToolSeen;
-      if (orFinalMessages) d.heartbeat?.closeProtocol(turnId, orFinalMessages, orLastSentMessages);
+      if (orFinalMessages) d.heartbeat?.closeProtocol(turnId, orFinalMessages);
       }
     }
     this.active.delete(turnId);

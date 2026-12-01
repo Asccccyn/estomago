@@ -9,7 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
 import { auditAndBackfillOriginTriggers } from '../../scripts/backfill-origin-trigger.ts';
-import { createDiaryOperations, diaryWriteRejected } from '../../apps/web/src/home/diary-operation.js';
+import { createCalendarDiaryOperations } from '../../apps/web/src/home/diary-operation.js';
+import { diaryWriteRejected } from '../../packages/contracts/src/diary-operations.mjs';
 
 /** 极简 DOM 桩，用于直接运行仓内原始 apps/web/src/home/calendar.js 验证前端交互与合并逻辑。 */
 class MiniElement {
@@ -149,12 +150,12 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
     Error,
     encodeURIComponent,
     crypto: webcrypto,
-    createDiaryOperations,
+    createCalendarDiaryOperations,
     diaryWriteRejected,
     fetch: fetchImpl,
   };
   const diarySrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/diary-notebook.js'), 'utf8')
-    .replace(/^import .+from "\.\/diary-operation\.js"\n/m, '')
+    .replace(/^import .+from "(?:\.\/diary-operation\.js|[.\/]+packages\/contracts\/src\/diary-operations\.mjs)"\n/gm, '')
     .replace('export function createDiaryNotebook', 'function createDiaryNotebook');
   vm.runInNewContext(diarySrc, sandbox, { filename: 'diary-notebook.js' });
   const src = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/calendar.js'), 'utf8')

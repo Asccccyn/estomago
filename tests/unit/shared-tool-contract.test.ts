@@ -13,7 +13,8 @@ test('共享制品过期可检出；生成副本不能靠改 golden 通过',t=>{
  const source=new URL('../../apps/host/src/integrations/mariposa/contracts/capabilities.v1.json',import.meta.url);
  const root=tempRoot('contract-stale-');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const text=fs.readFileSync(source,'utf8');fs.writeFileSync(path.join(root,'capabilities.v1.json'),text);
- for(const ext of ['json','mjs','d.mts']) fs.copyFileSync(new URL('../../packages/contracts/src/diary-receipts.'+ext,import.meta.url),path.join(root,'diary-receipts.'+ext));
+ for(const name of ['diary-receipts.json','diary-receipts.mjs','diary-receipts.d.mts','diary-operations.mjs','diary-operations.d.mts'])
+   fs.copyFileSync(new URL('../../packages/contracts/src/'+name,import.meta.url),path.join(root,name));
  const check=()=>spawnSync(process.execPath,['scripts/sync-mariposa-contract.mjs',root,'--check'],{encoding:'utf8'});
  assert.equal(check().status,0);
  const stale=JSON.parse(text);stale.capabilities.find((c:any)=>c.canonical_name==='memory.hold').input_schema.properties.original_title.maxLength=31;

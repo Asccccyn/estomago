@@ -7,6 +7,8 @@ import { originTriggerFromContext } from '../../runtime/origin-trigger.ts';
 import { validDiaryReceipt } from '../../../../../packages/contracts/src/diary-receipts.mjs';
 import { diaryCoverage } from '../../memory-surfacing/window-coverage.ts';
 
+const deletionCapabilities = { delete: 'delete', requests: 'delete.list', decide: 'delete.decide', withdraw: 'delete.withdraw' } as const;
+
 type DiaryToolName = 'diary_read' | 'diary_write' | 'diary_pin' | 'diary_delete';
 type Schema = { properties: Record<string, unknown>; required?: string[]; [key: string]: unknown };
 
@@ -29,8 +31,7 @@ export function diaryDefinition(name: DiaryToolName): HostToolSpec {
   }
   if (name === 'diary_delete') {
     const actions = ['delete', 'requests', 'decide', 'withdraw'] as const;
-    const capMap = { delete: 'delete', requests: 'delete.list', decide: 'delete.decide', withdraw: 'delete.withdraw' } as const;
-    const inputs = actions.map(action => schema(capMap[action]));
+    const inputs = actions.map(action => schema(deletionCapabilities[action]));
     const properties = Object.assign({}, ...inputs.map(input => input.properties), { idempotency_key: keySchema });
     return { type: 'function', function: { name,
       description: '管理日记删除生命周期：delete 删自己写的日记直接物理删除，删对方写的须填 reason 发起审批；requests 查删除审批列表；decide 由原作者审批对方申请（approve 物理删除 / reject 必填 rejection_reason）；withdraw 撤回自己发起的待审批申请。写动作需带 idempotency_key。',
@@ -89,29 +90,22 @@ async function executeDiary(client: MariposaClient | null, name: DiaryToolName, 
   const signal = ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000);
   const m = client.withSignal(signal).withOriginTrigger(originTriggerFromContext(ctx));
   const { action, idempotency_key, include_read, ...payload } = input;
-  const write = name === 'diary_write' || name === 'diary_pin' || (name === 'diary_delete' && action !== 'requests');
+  const capability = name === 'diary_pin' ? 'pin'
+    : name === 'diary_delete' ? deletionCapabilities[action as keyof typeof deletionCapabilities]
+    : action as 'create' | 'update' | 'list' | 'get';
+  const write = capability !== 'list' && capability !== 'get' && capability !== 'delete.list';
   try {
     let result;
-    if (name === 'diary_read') {
-      if (action === 'get') {
-        result = await m.diaryGet(String(payload.memory_id), { markRead: true });
-      } else {
-        const author = typeof payload.author === 'string' ? payload.author : undefined;
-        // 默认只看新未读日记；查自己写的(author=jiaming)或查已 pin(pinned=true) 时默认给标题日期列表（不返回空）
-        const unreadOnly = typeof include_read === 'boolean'
-          ? !include_read
-          : author !== 'jiaming' && payload.pinned !== true;
-        result = await m.diaryList({ ...payload, unread_only: unreadOnly });
-      }
-    } else if (name === 'diary_delete') {
-      if (action === 'requests') {
-        result = await m.diaryDeleteList(payload as { status?: string; memory_id?: string; role?: 'all' | 'approver' | 'requester' });
-      } else {
-        const capAction = action === 'decide' ? 'delete.decide' : action === 'withdraw' ? 'delete.withdraw' : 'delete';
-        result = await m.diaryWrite(capAction, payload, String(idempotency_key));
-      }
+    if (write) {
+      result = await m.diaryWrite(capability, payload, String(idempotency_key));
+    } else if (capability === 'get') {
+      result = await m.diaryGet(String(payload.memory_id), { markRead: true });
+    } else if (capability === 'delete.list') {
+      result = await m.diaryDeleteList(payload as { status?: string; memory_id?: string; role?: 'all' | 'approver' | 'requester' });
     } else {
-      result = await m.diaryWrite(name === 'diary_pin' ? 'pin' : action as 'create' | 'update', payload, String(idempotency_key));
+      const author = typeof payload.author === 'string' ? payload.author : undefined;
+      const unreadOnly = typeof include_read === 'boolean' ? !include_read : author !== 'jiaming' && payload.pinned !== true;
+      result = await m.diaryList({ ...payload, unread_only: unreadOnly });
     }
     if (!result.ok) {
       const unknown = write && (result.httpStatus >= 500
@@ -123,11 +117,7 @@ async function executeDiary(client: MariposaClient | null, name: DiaryToolName, 
       } };
     }
     const output = result.result;
-    if (write) {
-      const receiptAction = name === 'diary_pin' ? 'pin' : name === 'diary_delete' && action !== 'delete'
-        ? 'delete.' + action : String(action);
-      if (!validDiaryReceipt(receiptAction, payload, 'jiaming', output)) throw Error('DIARY_RECEIPT_INVALID');
-    }
+    if (write && !validDiaryReceipt(capability, payload, 'jiaming', output)) throw Error('DIARY_RECEIPT_INVALID');
     let coverageAdditions: ReturnType<typeof diaryCoverage> = [];
     if (name === 'diary_read' && action === 'get' && output.memory_id === payload.memory_id) {
       coverageAdditions = diaryCoverage('read', output.memory_id, output.version, output.text);

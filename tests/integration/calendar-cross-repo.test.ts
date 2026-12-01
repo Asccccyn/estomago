@@ -803,8 +803,8 @@ test('实际提供方续请求按同窗写入、已载 pin 与主动读过滤日
 
 });
 
-test('原生 Claude SDK 同批抽卡与主动读在实际第二次模型请求中只携带合格正文',
-  {skip:!CAN_RUN_CROSS_REPO || process.platform!=='darwin',timeout:30_000}, async () => {
+test('原生 Claude SDK 同批抽卡与主动读在实际续请求中只携带合格正文',
+  {skip:!CAN_RUN_CROSS_REPO || process.platform!=='darwin',timeout:40_000}, async t => {
   const client=new MariposaClient({baseUrl:mBase,credentialEnv:'CROSS_M_TOKEN'});
   const sources:HeartbeatSource[]=[];
   const texts=['第一篇原生验收正文','另一篇原生验收正文'];
@@ -814,7 +814,9 @@ test('原生 Claude SDK 同批抽卡与主动读在实际第二次模型请求�
     const id=String(item.result.memory_id);
     sources.push({kind:'diary',namespace:'mariposa',permissionScope:'primary',identity:'mariposa:diary:'+id,id,revision:1});
   }
-  for(const same of [true,false]) await verifyNativeDiaryBatch(mBase,sources,same,texts[0]!,texts[1]!);
+  // Check the failed read while the newly created target is still unread in Mari.
+  for (const scenario of ['read-fails','same','read-first','different'] as const)
+    await t.test(scenario,() => verifyNativeDiaryBatch(mBase,sources,scenario,texts[0]!,texts[1]!));
 });
 
 test('日记首次保存的两级大小限制都返回 413，拒绝不会伪造原保存回执', { skip: !CAN_RUN_CROSS_REPO }, async () => {

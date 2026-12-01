@@ -10,7 +10,8 @@ if (!data.source_commit || !data.source_files || !data.capabilities.every(c => c
 
 const files = [
   ['capabilities.v1.json', '../apps/host/src/integrations/mariposa/contracts/capabilities.v1.json'],
-  ...['json','mjs','d.mts'].map(ext => [`diary-receipts.${ext}`,`../packages/contracts/src/diary-receipts.${ext}`]),
+  ...['diary-receipts.json','diary-receipts.mjs','diary-receipts.d.mts','diary-operations.mjs','diary-operations.d.mts']
+    .map(name => [name,`../packages/contracts/src/${name}`]),
 ];
 for (const [name,destination] of files) {
   const bytes = fs.readFileSync(path.join(source,name));

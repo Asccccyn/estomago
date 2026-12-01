@@ -13,7 +13,7 @@ import { searchToolCatalog, toolCatalogIntent } from '../runtime/tool-catalog-se
 import { DISCOVERY_NAMES, effectiveToolName } from '../runtime/tool-discovery.ts';
 import { canDiscoverTurnCompletion, readTurnCompletion, TURN_COMPLETION_TOOL } from '../runtime/turn-completion.ts';
 import { quoteBackgroundTool } from '../runtime/background-tool-cost.ts';
-import type { HostToolSpec, SeenRef, ToolExecContext, ToolExecResult } from './contracts.ts';
+import type { HostToolSpec, ToolExecContext, ToolExecResult } from './contracts.ts';
 import type { CapabilityRegistry } from './registry.ts';
 import { executeRegisteredCapability } from './executor.ts';
 import { validateArgsAgainstSchema } from './validation.ts';

@@ -195,7 +195,7 @@ export function recoverInterruptedHeartbeats(
       heartbeat.observeDelivery(row.runId,latest.id,sent,proof.heartbeatHostText);
       // Withhold an unconfirmed card before optional capacity compaction
       // could replace its recognizable delivery receipt.
-      heartbeat.closeProtocol(row.runId,finalMessages,sent);
+      heartbeat.closeProtocol(row.runId,finalMessages);
       if (JSON.stringify(finalMessages.slice(0,sent.length)) !== JSON.stringify(sent)) {
         throw new Error('HEARTBEAT_RECOVERY_CONFIRMED_PREFIX_CHANGED');
       }

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
+import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client.ts';
 import { Host } from '../../apps/host/src/app-context.ts';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { HeartbeatCards, heartbeatBusinessDate, type HeartbeatSource } from '../../apps/host/src/modules/heartbeat/service.ts';
@@ -34,8 +35,13 @@ function respond(res: http.ServerResponse, model: string, blocks: Array<Text|Cal
 }
 
 /** Real native binary and Host. Only the Anthropic endpoint and subscription check are synthetic. */
-export async function verifyNativeDiaryBatch(mariBase: string, sources: HeartbeatSource[], sameDiary: boolean,
+export async function verifyNativeDiaryBatch(mariBase: string, sources: HeartbeatSource[],
+  scenario: 'same' | 'different' | 'read-first' | 'read-fails',
   targetBody: string, otherBody: string): Promise<void> {
+  assert.equal(new URL(mariBase).hostname,'127.0.0.1');
+  const sameDiary=scenario!=='different', retry=scenario==='read-fails';
+  const reader=new MariposaClient({baseUrl:mariBase,credentialEnv:'CROSS_M_TOKEN'});
+  let injectedFailures=0;
   const root=tempRoot('est-diary-native-');
   const originalHome=process.env.ESTOMAGO_HOME, originalConfig=process.env.CLAUDE_CONFIG_DIR;
   const privateConfig=path.join(root,'sdk-config');
@@ -50,11 +56,26 @@ export async function verifyNativeDiaryBatch(mariBase: string, sources: Heartbea
       const chunks:Buffer[]=[];
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const route=new URL(req.url!,'http://127.0.0.1').pathname;
+      const rawBody=Buffer.concat(chunks).toString();
+      if (retry && route.startsWith('/mari/api/capability/')) {
+        const args=JSON.parse(rawBody).arguments;
+        if (!injectedFailures && route.endsWith('/memory.diary.get') && args.memory_id===sources[0]!.id && args.mark_read===true) {
+          injectedFailures++;
+          res.writeHead(503,{'Content-Type':'application/json'}).end('{"error":{"code":"TEMPORARY"}}');
+          return;
+        }
+        const upstream=await fetch(mariBase+req.url!.slice('/mari'.length),{
+          method:'POST',headers:{Authorization:req.headers.authorization ?? '', 'Content-Type':'application/json'},
+          body:rawBody,signal:AbortSignal.timeout(5000),
+        });
+        res.writeHead(upstream.status,{'Content-Type':'application/json'}).end(Buffer.from(await upstream.arrayBuffer()));
+        return;
+      }
       if (route!=='/v1/messages') {
         res.writeHead(200,{'Content-Type':'application/json'}).end(route.endsWith('/count_tokens')?'{"input_tokens":100}':'{}');
         return;
       }
-      const body:Request=JSON.parse(Buffer.concat(chunks).toString());
+      const body:Request=JSON.parse(rawBody);
       const names=body.tools?.map(tool=>tool.name) ?? [];
       if (!names.includes('mcp__est__heartbeat_draw') || !names.includes('mcp__est__diary_read')) {
         respond(res,body.model,[{type:'text',text:'合成回复'}]); return;
@@ -64,10 +85,18 @@ export async function verifyNativeDiaryBatch(mariBase: string, sources: Heartbea
         const turn=host!.db.prepare("SELECT id FROM turns WHERE state='running' ORDER BY rowid DESC LIMIT 1").get();
         const deck=new HeartbeatCards(host!.db).beginChat({turnId:String(turn!.id),conversationId:'primary',businessDate:heartbeatBusinessDate(),candidates:sources});
         assert.equal(deck?.mode,'draw');
-        respond(res,body.model,[
+        const calls:Call[]=[
           {type:'tool_use',id:'toolu_draw',name:'mcp__est__heartbeat_draw',input:{card_number:1}},
           {type:'tool_use',id:'toolu_read',name:'mcp__est__diary_read',input:{action:'get',memory_id:sources[sameDiary?0:1]!.id}},
-        ]);
+        ];
+        respond(res,body.model,scenario==='read-first'?calls.reverse():calls);
+      } else if (retry && batches.length===2) {
+        const cards=new HeartbeatCards(host!.db);
+        assert.ok(cards.getDeck('primary',heartbeatBusinessDate())?.availableNumbers.includes(1));
+        assert.ok(cards.isSourceEligible(sources[0]!));
+        const beforeRetry=await reader.diaryGet(sources[0]!.id,{markRead:false});
+        assert.ok(beforeRetry.ok && beforeRetry.result.unread===true);
+        respond(res,body.model,[{type:'tool_use',id:'toolu_retry',name:'mcp__est__heartbeat_draw',input:{card_number:1}}]);
       } else respond(res,body.model,[{type:'text',text:'合成续答'}]);
     } catch(error) { serverError=error; if(!res.headersSent) res.writeHead(500); res.end(); }
   });
@@ -87,18 +116,27 @@ export async function verifyNativeDiaryBatch(mariBase: string, sources: Heartbea
     const ready=readyRuntimePatch();
     host=await Host.create({stateRoot:root,logDir:null,bind:'127.0.0.1',port:0,runnerOverride:runner,config:buildConfig({
       ...ready,runtime:{...(ready.runtime as object),provider:'mock',model:'claude-sonnet-4-6',tool_schema_mode:'direct',subscription_proxy_url:endpoint},
-      integrations:{mariposa:{base_url:mariBase,credential_ref:'CROSS_M_TOKEN',archive_credential_ref:null,contract_version:null}}
+      integrations:{mariposa:{base_url:retry?endpoint+'/mari':mariBase,credential_ref:'CROSS_M_TOKEN',archive_credential_ref:null,contract_version:null}}
     })});
     makeFixtureToolsResident(host.db,['diary_read','heartbeat_draw']);
     const turn=host.messages.submitUserMessageWithTurn({conversationId:'primary',clientMessageId:randomUUID(),content:'合成日记回合'});
     host.supervisor.enqueue(turn.turnId);await host.supervisor.waitIdle();
     assert.ifError(serverError);
     assert.equal(host.db.prepare('SELECT state FROM turns WHERE id=?').get(turn.turnId)?.state,'completed');
-    assert.equal(batches.length,2);
-    const bodyFor=(id:string)=>JSON.stringify(batches[1]!.find(b=>b.tool_use_id===id)?.content);
-    assert.ok(bodyFor('toolu_read')?.includes(sameDiary?targetBody:otherBody));
-    assert.equal(bodyFor('toolu_draw')?.includes(targetBody),!sameDiary);
-    assert.equal(bodyFor('toolu_draw')?.includes('heartbeat_card'),!sameDiary);
+    assert.equal(batches.length,retry?3:2);
+    const bodyFor=(batch:number,id:string) => {
+      const results=batches[batch]!.filter(block=>block.tool_use_id===id);
+      assert.equal(results.length,1);
+      return JSON.stringify(results[0]!.content);
+    };
+    assert.equal(bodyFor(1,'toolu_read').includes(sameDiary?targetBody:otherBody),!retry);
+    assert.equal(bodyFor(1,'toolu_draw').includes(targetBody),!sameDiary);
+    assert.equal(bodyFor(1,'toolu_draw').includes('heartbeat_card'),!sameDiary);
+    if (retry) {
+      assert.equal(injectedFailures,1);
+      assert.ok(bodyFor(2,'toolu_retry').includes(targetBody));
+      assert.equal(host.db.prepare("SELECT state FROM heartbeat_draw_operations WHERE operation_id='toolu_retry'").get()?.state,'delivered');
+    }
     const draw=host.db.prepare("SELECT state,delivered_at FROM heartbeat_draw_operations WHERE operation_id='toolu_draw'").get();
     assert.equal(draw?.state,sameDiary?'not_dispatched':'delivered');
     assert.equal(Boolean(draw?.delivered_at),!sameDiary);

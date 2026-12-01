@@ -1,6 +1,7 @@
-import { createDiaryOperations, diaryWriteRejected } from "./diary-operation.js"
+import { createCalendarDiaryOperations } from "./diary-operation.js"
+import { diaryWriteRejected } from "../../../../packages/contracts/src/diary-operations.mjs"
 
-export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabels, onMutated }) {
+export function createDiaryNotebook({ request, element, authorLabels, onMutated }) {
   let author = ""
   let cursor = null
   let pinnedOnly = false
@@ -8,7 +9,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
   let loadEpoch = 0
   let approvalEpoch = 0
   let loadingMore = false
-  const operations = createDiaryOperations(request)
+  const operations = createCalendarDiaryOperations(request)
   const entryPath = id => "diary/" + encodeURIComponent(id)
 
   const make = (tag, text, className) => {
@@ -34,8 +35,8 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       : "开窗日记最多 10 条，其中我的日记最多 5 条。"
   }
   const entryIntent = (action, item, args, suffix = "", method = "POST") => ({
-    action, args, method, path: item ? entryPath(item.memory_id) + suffix : "diary",
-    targetFields: item ? {memory_id:item.memory_id} : {}, target:item,
+    action, args: item ? {...args,memory_id:item.memory_id} : args, body: JSON.stringify(args),
+    method, path: item ? entryPath(item.memory_id) + suffix : "diary", target:item,
   })
   const deleteMessage = (status) => ({
     pending_approval:"删除申请已提交，等待char审批。", approved:"删除申请已批准，日记已删除。",
@@ -206,7 +207,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     actions.append(save, cancel)
     form.append(
       make("h3", entry ? "编辑日记" : "写今天的日记"),
-      make("p", entry ? `最初写于 ${entry.written_date || fmtLocalDay(entry.created_at)}。` : "首次保存时按上海时间记录写入日期。", "muted"),
+      make("p", entry ? `最初写于 ${entry.written_date || "日期待核实"}。` : "首次保存时按上海时间记录写入日期。", "muted"),
       titleLabel, moodLabel, bodyLabel, make("h4", "我们的话（可选，不需要绑定原文）"), wordBox, add, status, reload, comparison, actions,
     )
     syncControls()
@@ -225,8 +226,8 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     if (epoch !== approvalEpoch) return
     const approvals = new Map(items.map(item => [item.request_id, item]))
     for (const attempt of operations.entries()) {
-      if (attempt.targetFields.request_id && !approvals.has(attempt.targetFields.request_id)) {
-        approvals.set(attempt.targetFields.request_id, attempt.target)
+      if (attempt.args.request_id && !approvals.has(attempt.args.request_id)) {
+        approvals.set(attempt.args.request_id, attempt.target)
       }
     }
     box.replaceChildren()
@@ -257,11 +258,11 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
         }
         if (!pending && decision === "approve" && !window.confirm("确认彻底删除这篇日记？")) return
         const withdraw = decision === "withdraw"
+        const body = withdraw ? {} : {decision,...(decision === "reject" ? {rejection_reason:rejection} : {})}
         const command = operations.run(slot, pending ?? {
           action: withdraw ? "delete.withdraw" : "delete.decide", method:"POST",
           path:"diary/delete-requests/" + encodeURIComponent(req.request_id) + (withdraw ? "/withdraw" : "/decide"),
-          args: withdraw ? {} : {decision,...(decision === "reject" ? {rejection_reason:rejection} : {})},
-          targetFields:{request_id:req.request_id}, target:req,
+          args: {...body, request_id:req.request_id}, body: JSON.stringify(body), target:req,
         })
         renderActions()
         try {
@@ -308,7 +309,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     unreadTag.hidden = !item.unread
     copy.append(tag, make("strong", item.original_title), pinTag, unreadTag)
     const metaText = [
-      `写于 ${item.written_date || fmtLocalDay(item.created_at) || "日期待核实"}${item.updated_at && item.updated_at !== item.created_at ? " · 已编辑" : ""}`,
+      `写于 ${item.written_date || "日期待核实"}${item.updated_at && item.updated_at !== item.created_at ? " · 已编辑" : ""}`,
       item.mood ? `心情：${item.mood}` : "",
     ].filter(Boolean).join(" · ")
     copy.append(make("p", metaText, "muted"), make("p", item.excerpt || ""))

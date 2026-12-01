@@ -65,11 +65,18 @@ export function PartnerActivityButton() {
     } catch { if (request === generation.current) setStatus('动态暂时无法载入') }
   }, [])
   useEffect(() => {
-    const refresh = () => { if (document.visibilityState === 'visible') { void confirm(); void load() } }
+    let active = true
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return
+      const hadPendingDetail = displayedDetails.current.size > 0
+      void confirm().then(() => {
+        if (active && document.visibilityState === 'visible' && (!dialog.current?.open || (hadPendingDetail && displayedDetails.current.size === 0))) void load()
+      })
+    }
     refresh()
-    const timer = window.setInterval(() => { if (!dialog.current?.open) refresh() }, 60000)
+    const timer = window.setInterval(refresh, 60000)
     document.addEventListener('visibilitychange',refresh)
-    return () => { ++generation.current; clearInterval(timer); document.removeEventListener('visibilitychange',refresh) }
+    return () => { active = false; ++generation.current; clearInterval(timer); document.removeEventListener('visibilitychange',refresh) }
   },[load,confirm])
   const viewed = useCallback((item: Hint) => {
     shown.current.add(item.receipt); unconfirmed.current.add(item.receipt)
