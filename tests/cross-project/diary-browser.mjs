@@ -210,7 +210,48 @@ with db.formal_write() as conn:
   assert.equal(await detail.isVisible(),true);
   assert.ok(attempts >= 2); assert.equal(proofs.size,1);
   assert.equal((await cap(owner,'get',{memory_id:diary.memory_id,mark_read:false})).unread,true);
-  console.log('Both pages confirmed the normalized title by its original key, preserved both word IDs on unrelated edits, and cleared words only on explicit removal. Visible activity detail retried its acknowledgement.');
+  await detail.getByRole('button',{name:'关闭新动态'}).click();
+  await page.unroute(feed+'/opened');
+  const nextDiary=await cap(peer,'create',{original_title:'跨页面确认',text:'随后打开的正文'},'web-navigation');
+  const readFeed=async()=> (await (await context.request.get(feed)).json()).items;
+  const item=(await readFeed()).find(row=>row.key==='diary:'+nextDiary.memory_id);
+  const navigationProofs=new Set(); let failures=0, recovered=0, restore=false;
+  await page.route(feed+'/opened',route=>{
+    const payload=route.request().postDataJSON();
+    if (payload.receipt!==item.receipt) return route.continue();
+    navigationProofs.add(route.request().postData());
+    if (restore) { recovered++; return route.continue(); }
+    failures++; return route.fulfill({status:503,json:{error:{code:'TEMPORARY'}}});
+  });
+  await click('新动态');
+  const updated=await readFeed();
+  await until(async()=>await detail.getByRole('listitem').count()===updated.length);
+  const index=updated.findIndex(row=>row.receipt===item.receipt);
+  await detail.getByRole('listitem').nth(index).getByRole('button').click();
+  await until(()=>failures>0);
+  await detail.getByRole('link',{name:'查看相关内容'}).click();
+  await until(async()=>!(await cap(owner,'get',{memory_id:nextDiary.memory_id,mark_read:false})).unread);
+  restore=true;
+  await page.goto(estUrl+'/chat');
+  await until(async()=>!(await readFeed()).find(row=>row.receipt===item.receipt).pending);
+  assert.ok(recovered>0); assert.equal(navigationProofs.size,1);
+  const proof=JSON.parse([...navigationProofs][0]);
+  assert.ok(proof.receipt_scope);
+  const otherSession=await context.request.post(feed+'/opened',{headers:{Origin:estUrl},data:{...proof,receipt_scope:'another-session'}});
+  assert.equal(otherSession.status(),409);
+
+  const target=await cap(owner,'delete',{memory_id:nextDiary.memory_id,reason:'终态深链'},'link-application');
+  await cap(peer,'delete.decide',{request_id:target.request_id,decision:'reject',rejection_reason:'保留正本'},'link-decision');
+  const unrelated=await cap(owner,'create',{original_title:'另一份待办',text:'合成正文'},'link-other');
+  await cap(peer,'delete',{memory_id:unrelated.memory_id,reason:'无关申请'},'link-other-application');
+  const decision=(await readFeed()).find(row=>row.key==='diary-decision:'+target.request_id);
+  const actual=await context.request.post(feed+'/open',{headers:{Origin:estUrl},data:{receipt:decision.receipt}});
+  await page.goto(estUrl+(await actual.json()).href);
+  const panel=page.locator('#diary-delete-requests');
+  await panel.getByText('删除申请已拒绝。',{exact:true}).waitFor();
+  assert.ok((await panel.innerText()).includes('保留正本'));
+  assert.equal(await panel.getByRole('button',{name:'同意删除'}).count(),0);
+  console.log('Verified original keys, unchanged words, scoped display acknowledgements across navigation, and the exact terminal application.');
 } finally {
   await browser?.close();
   await host?.stop();

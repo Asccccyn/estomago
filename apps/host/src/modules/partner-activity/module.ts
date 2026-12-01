@@ -1,7 +1,7 @@
 import { toolCapability } from '../../capabilities/domain-factory.ts';
 import type { CapabilityRegistry } from '../../capabilities/registry.ts';
 import { PRIMARY_CONVERSATION } from '../../messages/constants.ts';
-import { activityOpenTool, type PartnerActivity } from './service.ts';
+import { activityOpenTool, ActivitySourceUnavailable, type PartnerActivity } from './service.ts';
 
 export function registerActivity(registry: CapabilityRegistry, feed: PartnerActivity | null): void {
   registry.register(toolCapability({
@@ -14,7 +14,12 @@ export function registerActivity(registry: CapabilityRegistry, feed: PartnerActi
     async run(input, ctx) {
       if (!feed || ctx.roomId !== PRIMARY_CONVERSATION) return {ok:false,output:{error_code:'PARTNER_ACTIVITY_UNAVAILABLE'}};
       if (typeof input.receipt === 'string') {
-        const item = await feed.open('jiaming', input.receipt);
+        let item;
+        try { item = await feed.open('jiaming', input.receipt); }
+        catch (error) {
+          if (error instanceof ActivitySourceUnavailable) return {ok:false,output:{error_code:'ACTIVITY_SOURCE_UNAVAILABLE',retryable:true}};
+          throw error;
+        }
         if (!item) return {ok:false,output:{error_code:'ACTIVITY_NOT_FOUND'}};
         return {ok:true,output:{label:item.label, detail_receipt:item.detailReceipt, at:item.at,
           detail:item.detail ?? null, related_content:item.open}};

@@ -279,6 +279,28 @@ test('cooldown follows source identity and only the original reserved-note respo
   assert.equal(cards.isSourceEligible({ ...replay, identity: note.identity }), false);
 });
 
+test('HTTP 续包中的同篇失败只释放本批抽卡，下一批可重选原号', async t=>{
+  const {db,cards,run,prepare}=fixture(t);
+  const diary:HeartbeatSource={kind:'diary',namespace:'mariposa',id:'d',identity:'mariposa:diary:d',revision:1,permissionScope:'primary'};
+  run('wake');cards.begin({runId:'wake',businessDate:DAY,candidates:[diary,...SOURCES.slice(1)]});
+  const first=prepare('wake',1);
+  const runtime=new HeartbeatRuntime(db,null,null as never,null as never,null as never,null as never);
+  const call=(id:string,name:string,args:object)=>({id,type:'function',function:{name,arguments:JSON.stringify(args)}});
+  const face=(id:string)=>({role:'tool',tool_call_id:id,content:JSON.stringify({heartbeat_card:{operation_id:id}})});
+  const messages=[
+    {role:'assistant',content:'',tool_calls:[call(first.operationId,'heartbeat_draw',{card_number:1}),call('read','diary_read',{action:'get',memory_id:'d'})]},
+    face(first.operationId),{role:'tool',tool_call_id:'read',content:'{"error_code":"HTTP_503"}'},
+  ];
+  await runtime.omitSeenDiaryCards('wake','window',messages,0);
+  assert.equal(JSON.parse(messages[1]!.content).error_code,'HEARTBEAT_DIARY_READ_NOT_DELIVERED');
+  assert.equal(cards.getDraw(first)?.status,'not_dispatched');
+  prepare('wake',1,'again');
+  const offset=messages.length;
+  messages.push({role:'assistant',content:'',tool_calls:[call('again','heartbeat_draw',{card_number:1})]},face('again'));
+  await runtime.omitSeenDiaryCards('wake','window',messages,offset);
+  assert.equal(JSON.parse(messages.at(-1)!.content).heartbeat_card.operation_id,'again');
+});
+
 test('后台日记在发送后中断，从实际发送凭据恢复标读和 30 天冷静期', t => {
   const { db, cards, run, end, prepare, request, advanceDays } = fixture(t);
   const diary: HeartbeatSource = { kind: 'diary', namespace: 'mariposa', id: 'synthetic',

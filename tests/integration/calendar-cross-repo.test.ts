@@ -123,7 +123,10 @@ with db.formal() as conn:
       MARIPOSA_ROOT: mRoot,
       MARIPOSA_ALLOW_CREATE: '1',
       MARIPOSA_SEMANTIC_PROVIDER: 'disabled',
-      MARIPOSA_GATE_RATE_WRITE_PER_MIN: '120',
+      // This bounded file exercises both providers and independent native diary fixtures
+      // back-to-back against one local service/principal.
+      MARIPOSA_GATE_RATE_WRITE_PER_MIN: '240',
+      MARIPOSA_GATE_RATE_READ_PER_MIN: '600',
     },
     stdio: 'ignore',
   });
@@ -806,20 +809,57 @@ test('实际提供方续请求按同窗写入、已载 pin 与主动读过滤日
 
 });
 
+test('审批来源跨页保留原 receipt，迟来的决定可按申请精确打开', {skip:!CAN_RUN_CROSS_REPO},async t=>{
+  const {PartnerActivity}=await import('../../apps/host/src/modules/partner-activity/service.ts');
+  const {activitySources}=await import('../../apps/host/src/modules/partner-activity/sources.ts');
+  const {db,root}=makeDb(); t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  const client=new MariposaClient({baseUrl:mBase,credentialEnv:'CROSS_M_TOKEN'});
+  // Page at one row to reach the same cursor boundary with two real applications.
+  const writer=client.withSignal.bind(client);
+  t.mock.method(client,'withSignal',(signal:AbortSignal)=>{
+    const view=writer(signal);
+    const list=view.diaryDeleteList.bind(view);
+    view.diaryDeleteList=(query={},owner=false)=>list({...query,limit:1},owner);
+    return view;
+  });
+  const store=new PartnerActivity(db,activitySources(db,{diary:client}));
+  const makeRequest=async(key:string)=>{
+    const entry=await client.diaryWrite('create',{original_title:key,text:'合成正文'},key+'-new',true);
+    assert.ok(entry.ok);
+    const request=await client.diaryWrite('delete',{memory_id:entry.result.memory_id,reason:key},key+'-request');
+    assert.ok(request.ok);
+    return String(request.result.request_id);
+  };
+  const older=await makeRequest('page-old');
+  const original=(await store.read('qiaosheng')).rows.find(row=>row.key==='diary-request:'+older)!;
+  const newer=await makeRequest('page-new');
+  assert.ok((await client.diaryWrite('delete.withdraw',{request_id:newer},'page-withdraw')).ok);
+  assert.ok((await store.read('qiaosheng')).rows.some(row=>row.receipt===original.receipt));
+  assert.equal((await store.open('qiaosheng',original.receipt))?.open.arguments.request_id,older);
+  assert.ok((await client.diaryWrite('delete.decide',{request_id:older,decision:'approve'},'page-approve',true)).ok);
+  const decision=(await store.read('jiaming')).rows.find(row=>row.key==='diary-decision:'+older)!;
+  assert.ok(decision.pending);
+  assert.equal((await store.open('jiaming',decision.receipt))?.open.arguments.request_id,older);
+});
+
 test('原生 Claude SDK 同批抽卡与主动读在实际续请求中只携带合格正文',
   {skip:!CAN_RUN_CROSS_REPO || process.platform!=='darwin',timeout:40_000}, async t => {
   const client=new MariposaClient({baseUrl:mBase,credentialEnv:'CROSS_M_TOKEN'});
-  const sources:HeartbeatSource[]=[];
-  const texts=['第一篇原生验收正文','另一篇原生验收正文'];
-  for(let i=0;i<10;i++){
-    const item=await client.diaryWrite('create',{original_title:'原生验收'+i,text:texts[i]??'候选正文'+i},'sdk-audit-'+i,true);
+  const createSource = async (key:string,text:string):Promise<HeartbeatSource> => {
+    const item=await client.diaryWrite('create',{original_title:key,text},'sdk-'+key,true);
     assert.ok(item.ok);
     const id=String(item.result.memory_id);
-    sources.push({kind:'diary',namespace:'mariposa',permissionScope:'primary',identity:'mariposa:diary:'+id,id,revision:1});
+    return {kind:'diary',namespace:'mariposa',permissionScope:'primary',identity:'mariposa:diary:'+id,id,revision:1};
+  };
+  const fillers:HeartbeatSource[]=[];
+  for(let i=0;i<8;i++) fillers.push(await createSource('filler-'+i,'合成候选 '+i));
+  for (const scenario of ['read-fails','read-first-fails','same','read-first','different'] as const) {
+    await t.test(scenario, async () => {
+      const d='合成目标D-'+scenario,e='合成对照E-'+scenario;
+      const sources=[await createSource(scenario+'-D',d),await createSource(scenario+'-E',e),...fillers];
+      await verifyNativeDiaryBatch(mBase,sources,scenario,d,e);
+    });
   }
-  // Check the failed read while the newly created target is still unread in Mari.
-  for (const scenario of ['read-fails','same','read-first','different'] as const)
-    await t.test(scenario,() => verifyNativeDiaryBatch(mBase,sources,scenario,texts[0]!,texts[1]!));
 });
 
 test('日记首次保存的两级大小限制都返回 413，拒绝不会伪造原保存回执', { skip: !CAN_RUN_CROSS_REPO }, async () => {

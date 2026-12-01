@@ -59,6 +59,11 @@ export class AuthService {
     return this.webLogin ? createHmac('sha256', this.token).update(JSON.stringify(this.webLogin)).digest('hex') : this.token;
   }
 
+  /** Public binding for acknowledgements restored by the same browser tab. */
+  activityReceiptScope(): string {
+    return createHmac('sha256', this.sessionToken()).update('estomago/activity-open/v1').digest('hex');
+  }
+
   async verifyPassword(username: string, password: string): Promise<boolean> {
     if (!this.webLogin) return this.verifyToken(password.trim());
     const hash = await derivePassword(password, this.webLogin.salt, 64) as Buffer;

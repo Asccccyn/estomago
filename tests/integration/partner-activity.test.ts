@@ -12,7 +12,7 @@ import {readyRuntimePatch,tempRoot,writeApprovedIdentity} from '../helpers.ts';
 import {openDatabase} from '../../apps/host/src/db/connection.ts';
 import {migrate} from '../../apps/host/src/db/migrations.ts';
 import {sha256Hex} from '../../apps/host/src/util/id.ts';
-import {PartnerActivity} from '../../apps/host/src/modules/partner-activity/service.ts';
+import {ActivitySourceUnavailable,PartnerActivity} from '../../apps/host/src/modules/partner-activity/service.ts';
 
 test('双方从原保存入口写入，网页展示与模型的首次实际投递各自确认，旧回执不消耗新修改',async t => {
   const root=tempRoot('partner-activity-');
@@ -97,6 +97,7 @@ test('v97 提醒回执和扫描水位随升级保留，超过提示上限的提�
   migrate(db,sha256Hex,97);
   db.prepare('UPDATE partner_activity_start SET started_at=?').run('2000-12-01T03:00:00Z');
   const seed=db.prepare('INSERT INTO partner_activity_delivery(viewer,item_key,revision,receipt,delivered) VALUES(?,?,?,?,?)');
+  seed.run('jiaming','diary:scanned','1','baseline-receipt',1);
   seed.run('jiaming','diary:seen','3','seen-receipt',1);
   seed.run('jiaming','diary:pending','1','pending-receipt',0);
   seed.run('jiaming','diary:early-edit','2','early-edit-receipt',0);
@@ -110,13 +111,15 @@ test('v97 提醒回执和扫描水位随升级保留，超过提示上限的提�
   db.prepare(`INSERT INTO provider_requests(id,window_id,purpose,payload_json,seen_manifest_json,context_fingerprint_json,created_at,sent_at)
     VALUES('pr','w','chat',?,'[]','{"round_no":0}','2000-12-01T04:00:00Z','2000-12-01T04:00:00Z')`).run(JSON.stringify(packet));
   migrate(db,sha256Hex);
-  const keys=['shown-before-edit','seen','pending','historic','early-edit','late-edit','new-1','new-2','new-3','new-4','new-5'];
-  const store=new PartnerActivity(db,[{name:'diary',async list() {
+  const keys=['scanned','shown-before-edit','seen','pending','historic','early-edit','late-edit','new-1','new-2','new-3','new-4','new-5'];
+  const store=new PartnerActivity(db,[{name:'diary',namespaces:['diary'],async list() {
     return keys.map(key=>({key:'diary:'+key,revision:'created',label:key,href:'/',
-      at:key==='historic'||key==='early-edit'?'2000-11-30T00:00:00Z':'2000-12-01T04:00:00Z',
+      at:['scanned','historic','early-edit'].includes(key)?'2000-11-30T00:00:00Z':'2000-12-01T04:00:00Z',
       open:{name:'diary_read',arguments:{action:'get',memory_id:key}}}));
   }}]);
   const first=await store.read('jiaming');
+  assert.deepEqual({...db.prepare("SELECT notice_policy,delivered,opened FROM partner_activity_delivery WHERE receipt='baseline-receipt'").get()},
+    {notice_policy:'historical',delivered:0,opened:0});
   assert.equal(first.rows.find(row=>row.key==='diary:seen')?.receipt,'seen-receipt');
   assert.equal(first.rows.find(row=>row.key==='diary:seen')?.pending,false);
   assert.equal(first.rows.find(row=>row.key==='diary:pending')?.receipt,'pending-receipt');
@@ -152,10 +155,54 @@ test('已安装 v98 的库保留其新建回执，只对无法还原旧修订的
     insert.run('diary:'+key,'activity_'+issued.toString(36)+'a'.repeat(16));
   }
   migrate(db,sha256Hex);
-  const feed=new PartnerActivity(db,[{name:'日记',async list() {
+  const feed=new PartnerActivity(db,[{name:'日记',namespaces:['diary'],async list() {
     return keys.map(key=>({key:'diary:'+key,revision:'created',at:'2000-01-02T00:00:00Z',label:key,href:'/',open:{name:'diary_read',arguments:{}}}));
   }}]);
   const {rows}=await feed.read('jiaming');
   assert.deepEqual(rows.map(r=>[r.key,r.pending,r.hintPending]).sort(),[['diary:fresh',true,true],['diary:legacy',true,false]]);
   assert.equal(db.prepare('SELECT SUM(delivered+opened) n FROM partner_activity_delivery').get()?.n,0);
+});
+
+test('已安装 v99 的历史完成位只保留可证实的显示，旧页面确认可跨升级抵达', async t => {
+  const root=tempRoot('activity-v100-');
+  const db=openDatabase(root);
+  t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  migrate(db,sha256Hex,99);
+  db.prepare("UPDATE partner_activity_start SET started_at='2001-01-01T00:00:00Z'").run();
+  const keys=['silent','shown','restored'];
+  const insert=db.prepare(`INSERT INTO partner_activity_delivery(viewer,item_key,revision,receipt,delivered,opened,detail_receipt)
+    VALUES('jiaming',?,'created',?,1,1,?)`);
+  for(const key of keys) insert.run('diary:'+key,key,key+'-detail');
+  db.exec("INSERT INTO conversations(id,created_at) VALUES('primary','2001-01-01'); INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES('w','primary','ACTIVE','2001-01-01','2001-01-01')");
+  const packet={messages:[{role:'assistant',tool_calls:[{id:'call',function:{name:'partner_activity_list',arguments:'{\"receipt\":\"shown\"}'}}]},
+    {role:'tool',tool_call_id:'call',content:JSON.stringify({label:'日记',detail_receipt:'shown-detail',related_content:{name:'diary_read',arguments:{action:'get',memory_id:'shown'}}})}]};
+  db.prepare(`INSERT INTO provider_requests(id,window_id,purpose,payload_json,seen_manifest_json,created_at,sent_at)
+    VALUES('pr','w','chat',?,'[]','2001-01-02','2001-01-02')`).run(JSON.stringify(packet));
+  migrate(db,sha256Hex);
+  const store=new PartnerActivity(db,[{name:'日记',namespaces:['diary'],async list(){
+    return keys.map(key=>({key:'diary:'+key,revision:'created',at:'2000-01-01',label:key,href:'/',open:{name:'diary_read',arguments:{}}}));
+  }}]);
+  assert.ok(store.confirmOpen('jiaming','restored','restored-detail'));
+  await store.read('jiaming'); migrate(db,sha256Hex);
+  const values=db.prepare('SELECT receipt,notice_policy,delivered,opened FROM partner_activity_delivery ORDER BY receipt').all();
+  assert.deepEqual(values.map(r=>[r.receipt,r.notice_policy,r.delivered,r.opened]),[
+    ['restored','historical',0,1],['shown','historical',0,1],['silent','historical',0,0],
+  ]);
+});
+
+test('已签发的提醒归来源解析，来源暂时失败不等于记录消失', async t => {
+  const root=tempRoot('activity-source-');
+  const db=openDatabase(root); t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  migrate(db,sha256Hex);
+  let online=true;
+  const store=new PartnerActivity(db,[{name:'日记',namespaces:['diary'],async list(){
+    if (!online) throw Error('TEMPORARY');
+    return [{key:'diary:d',revision:'created',at:null,label:'日记',href:'/',open:{name:'diary_read',arguments:{}}}];
+  }}]);
+  const item=(await store.read('qiaosheng')).rows[0]!;
+  online=false;
+  await assert.rejects(store.open('qiaosheng',item.receipt),ActivitySourceUnavailable);
+  assert.equal(await store.open('jiaming',item.receipt),null);
+  online=true;
+  assert.equal((await store.open('qiaosheng',item.receipt))?.receipt,item.receipt);
 });

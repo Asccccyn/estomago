@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RequestDeps } from '../http.ts';
+import { ActivitySourceUnavailable } from '../../modules/partner-activity/service.ts';
 import { json, readJson } from '../http-leaf.ts';
 
 export async function handlePartnerActivity(req: IncomingMessage, res: ServerResponse, d: RequestDeps, url: URL) {
@@ -8,17 +9,24 @@ export async function handlePartnerActivity(req: IncomingMessage, res: ServerRes
   if (!feed) return json(res,503,{error:{code:'activity_unavailable'}});
   if (req.method === 'POST') {
     if (url.pathname.endsWith('/open') || url.pathname.endsWith('/opened')) {
-      const body = await readJson(req,d,1024) as {receipt?:unknown; detail_receipt?:unknown} | null;
+      const body = await readJson(req,d,1024) as {receipt?:unknown; detail_receipt?:unknown; receipt_scope?:unknown} | null;
       if (typeof body?.receipt !== 'string' || !body.receipt || body.receipt.length > 128)
         return json(res,400,{error:{code:'invalid_receipt'}});
       if (url.pathname.endsWith('/opened')) {
+        if (body.receipt_scope !== undefined && body.receipt_scope !== d.auth.activityReceiptScope())
+          return json(res,409,{error:{code:'activity_session_changed'}});
         if (typeof body.detail_receipt !== 'string' || !body.detail_receipt || body.detail_receipt.length > 128)
           return json(res,400,{error:{code:'invalid_detail_receipt'}});
         return feed.confirmOpen('qiaosheng',body.receipt,body.detail_receipt)
           ? json(res,200,{ok:true}) : json(res,404,{error:{code:'activity_not_found'}});
       }
-      const row = await feed.open('qiaosheng',body.receipt);
-      return row ? json(res,200,{key:row.key,label:row.label,href:row.href,at:row.at,receipt:row.receipt,detail_receipt:row.detailReceipt,
+      let row;
+      try { row = await feed.open('qiaosheng',body.receipt); }
+      catch (error) {
+        if (error instanceof ActivitySourceUnavailable) return json(res,503,{error:{code:'activity_source_unavailable',retryable:true}});
+        throw error;
+      }
+      return row ? json(res,200,{key:row.key,label:row.label,href:row.href,at:row.at,receipt:row.receipt,detail_receipt:row.detailReceipt,receipt_scope:d.auth.activityReceiptScope(),
         detail:row.detail ?? null})
         : json(res,404,{error:{code:'activity_not_found'}});
     }

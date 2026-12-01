@@ -2,7 +2,7 @@
 import type { Db } from './connection.ts';
 import { validateAbsoluteIso } from '../util/time.ts';
 import { tx } from './connection.ts';
-import { v97PendingDiaryEdits, reconcileLegacyDiaryReceipts } from './legacy-diary-hints.ts';
+import { v97PendingDiaryEdits, reconcileLegacyDiaryReceipts, preserveLegacyDiaryDisplays } from './legacy-diary-hints.ts';
 
 export const MIGRATIONS: Array<{ version: number; name: string; sql: string; preSql?: string; postSql?: string; repair?: (db: Db) => number }> = [
   {
@@ -2247,6 +2247,14 @@ MIGRATIONS.push({
   sql: `ALTER TABLE partner_activity_delivery ADD COLUMN detail_receipt TEXT;
         ALTER TABLE partner_activity_delivery ADD COLUMN notice_policy TEXT NOT NULL DEFAULT 'normal'
           CHECK(notice_policy IN ('normal','historical','list_only'));`,
+});
+
+MIGRATIONS.push({
+  version: 100, name: 'distinguish-historical-diary-displays',
+  sql: `UPDATE partner_activity_delivery SET revision='legacy-completed',opened=0,delivered=0
+    WHERE item_key LIKE 'diary:%' AND revision='created' AND notice_policy='normal'
+      AND delivered=1 AND opened=1;`,
+  repair: preserveLegacyDiaryDisplays,
 });
 
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

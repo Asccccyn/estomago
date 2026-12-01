@@ -36,10 +36,10 @@ function respond(res: http.ServerResponse, model: string, blocks: Array<Text|Cal
 
 /** Real native binary and Host. Only the Anthropic endpoint and subscription check are synthetic. */
 export async function verifyNativeDiaryBatch(mariBase: string, sources: HeartbeatSource[],
-  scenario: 'same' | 'different' | 'read-first' | 'read-fails',
+  scenario: 'same' | 'different' | 'read-first' | 'read-fails' | 'read-first-fails',
   targetBody: string, otherBody: string): Promise<void> {
   assert.equal(new URL(mariBase).hostname,'127.0.0.1');
-  const sameDiary=scenario!=='different', retry=scenario==='read-fails';
+  const sameDiary=scenario!=='different', retry=scenario==='read-fails'||scenario==='read-first-fails';
   const reader=new MariposaClient({baseUrl:mariBase,credentialEnv:'CROSS_M_TOKEN'});
   let injectedFailures=0;
   const root=tempRoot('est-diary-native-');
@@ -50,6 +50,7 @@ export async function verifyNativeDiaryBatch(mariBase: string, sources: Heartbea
   writeApprovedIdentity(root);
   let host:Host|undefined;
   const batches:ResultBlock[][]=[];
+  const bodyCounts:Array<[number,number]>=[];
   let serverError:unknown;
   const server=http.createServer(async(req,res)=>{
     try {
@@ -80,6 +81,8 @@ export async function verifyNativeDiaryBatch(mariBase: string, sources: Heartbea
       if (!names.includes('mcp__est__heartbeat_draw') || !names.includes('mcp__est__diary_read')) {
         respond(res,body.model,[{type:'text',text:'合成回复'}]); return;
       }
+      const contents=JSON.stringify(body.messages);
+      bodyCounts.push([contents.split(targetBody).length-1,contents.split(otherBody).length-1]);
       batches.push(body.messages.flatMap(message=>Array.isArray(message.content)?message.content.filter(b=>b.type==='tool_result'):[]));
       if (batches.length===1) {
         const turn=host!.db.prepare("SELECT id FROM turns WHERE state='running' ORDER BY rowid DESC LIMIT 1").get();
@@ -89,11 +92,12 @@ export async function verifyNativeDiaryBatch(mariBase: string, sources: Heartbea
           {type:'tool_use',id:'toolu_draw',name:'mcp__est__heartbeat_draw',input:{card_number:1}},
           {type:'tool_use',id:'toolu_read',name:'mcp__est__diary_read',input:{action:'get',memory_id:sources[sameDiary?0:1]!.id}},
         ];
-        respond(res,body.model,scenario==='read-first'?calls.reverse():calls);
+        respond(res,body.model,scenario==='read-first'||scenario==='read-first-fails'?calls.reverse():calls);
       } else if (retry && batches.length===2) {
         const cards=new HeartbeatCards(host!.db);
         assert.ok(cards.getDeck('primary',heartbeatBusinessDate())?.availableNumbers.includes(1));
         assert.ok(cards.isSourceEligible(sources[0]!));
+        assert.equal(host!.db.prepare("SELECT count(*) n FROM outbox WHERE target='mariposa.heartbeat_diary_read'").get()?.n,0);
         const beforeRetry=await reader.diaryGet(sources[0]!.id,{markRead:false});
         assert.ok(beforeRetry.ok && beforeRetry.result.unread===true);
         respond(res,body.model,[{type:'tool_use',id:'toolu_retry',name:'mcp__est__heartbeat_draw',input:{card_number:1}}]);
@@ -124,6 +128,8 @@ export async function verifyNativeDiaryBatch(mariBase: string, sources: Heartbea
     assert.ifError(serverError);
     assert.equal(host.db.prepare('SELECT state FROM turns WHERE id=?').get(turn.turnId)?.state,'completed');
     assert.equal(batches.length,retry?3:2);
+    assert.deepEqual(bodyCounts[1],[retry?0:1,sameDiary?0:1]);
+    if (retry) assert.deepEqual(bodyCounts[2],[1,0]);
     const bodyFor=(batch:number,id:string) => {
       const results=batches[batch]!.filter(block=>block.tool_use_id===id);
       assert.equal(results.length,1);
@@ -140,6 +146,15 @@ export async function verifyNativeDiaryBatch(mariBase: string, sources: Heartbea
     const draw=host.db.prepare("SELECT state,delivered_at FROM heartbeat_draw_operations WHERE operation_id='toolu_draw'").get();
     assert.equal(draw?.state,sameDiary?'not_dispatched':'delivered');
     assert.equal(Boolean(draw?.delivered_at),!sameDiary);
+    const delivered=host.db.prepare(`SELECT o.card_number,o.delivered_at,p.sent_at FROM heartbeat_draw_operations o
+      JOIN provider_requests p ON p.id=o.provider_request_id WHERE o.state='delivered'`).all();
+    const marks=host.db.prepare("SELECT payload_ref FROM outbox WHERE target='mariposa.heartbeat_diary_read'").all();
+    assert.equal(delivered.length,retry||!sameDiary?1:0);
+    assert.deepEqual(marks.map(row=>row.payload_ref),delivered.length?[sources[0]!.id]:[]);
+    if (delivered.length) {
+      assert.equal(delivered[0]!.card_number,1);
+      assert.equal(delivered[0]!.delivered_at,delivered[0]!.sent_at);
+    }
   } finally {
     await host?.stop();
     server.closeAllConnections(); await new Promise<void>(resolve=>server.close(()=>resolve()));

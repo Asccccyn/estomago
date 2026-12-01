@@ -1,5 +1,5 @@
 import { createCalendarDiaryOperations } from "./diary-operation.js"
-import { diaryWordsPatch, diaryWriteRejected, storedDiaryWords } from "../../../../packages/contracts/src/diary-operations.mjs"
+import { collectDiaryRequests, diaryFieldPatch, diaryFormFields, rebaseDiaryFields, diaryWordsPatch, diaryWriteRejected, storedDiaryWords } from "../../../../packages/contracts/src/diary-operations.mjs"
 
 export function createDiaryNotebook({ request, element, authorLabels, onMutated }) {
   let author = ""
@@ -47,15 +47,16 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
   function editor(entry, onSaved, onCancel) {
     let slot = entry ? "edit:" + entry.memory_id : "create"
     const draft = operations.get(slot)?.draft
+    const initial = draft ?? diaryFormFields(entry)
     const form = make("form", undefined, "diary-editor")
     const title = make("input")
-    title.type = "text"; title.maxLength = 30; title.value = draft?.title ?? entry?.original_title ?? ""
+    title.type = "text"; title.maxLength = 30; title.value = initial.title
     title.required = true; title.setAttribute("aria-label", "日记标题")
     const mood = make("input")
-    mood.type = "text"; mood.maxLength = 200; mood.value = draft?.mood ?? entry?.mood ?? ""
+    mood.type = "text"; mood.maxLength = 200; mood.value = initial.mood
     mood.setAttribute("aria-label", "日记心情")
     const body = make("textarea")
-    body.rows = 8; body.value = draft?.text ?? entry?.text ?? ""; body.required = true
+    body.rows = 8; body.value = initial.text; body.required = true
     body.setAttribute("aria-label", "日记正文")
     const titleLabel = make("label", "标题")
     const moodLabel = make("label", "心情（可选，自由填写）")
@@ -94,6 +95,7 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       wordRecord.remove = remove
       row.append(speaker, text, remove); wordBox.append(row); wordFields.push(wordRecord)
     }
+    const currentFields = () => ({ title: title.value, text: body.value, mood: mood.value })
     function currentWords() {
       return wordFields.map(({ word_id, speaker, text }) => ({ word_id, speaker: speaker.value, text: text.value }))
     }
@@ -121,6 +123,8 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
           for (const word of freshWords ?? []) addWord(word)
         }
         originalWords = freshWords
+        const rebased = rebaseDiaryFields(record, currentFields(), latest)
+        title.value = rebased.title; body.value = rebased.text; mood.value = rebased.mood
         record = latest
         slot = "edit:" + latest.memory_id
         expectedVersion = latest.version; conflict = false
@@ -148,23 +152,16 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       const words = currentWords()
       const wordPatch = diaryWordsPatch(originalWords, words)
       if (!prior && wordPatch.our_words?.some(word => !word.text.trim())) { status.textContent = "请填写每句话，或移除空白行。"; return }
-      const trimmedMood = mood.value.trim()
-      const origMood = (record?.mood || "").trim()
-      const moodPatch = record
-        ? (trimmedMood !== origMood ? { mood: trimmedMood || null } : {})
-        : (trimmedMood ? { mood: trimmedMood } : {})
-      const args = {
-        ...(record ? { expected_version: expectedVersion } : {}),
-        original_title: title.value.trim(), text: body.value.trim(),
-        ...moodPatch,
-        ...wordPatch,
-      }
+      const fields = currentFields()
+      const changes = { ...diaryFieldPatch(record, fields), ...wordPatch }
+      if (record && !prior && !Object.keys(changes).length) { onSaved(record); return }
+      const args = { ...(record ? { expected_version: expectedVersion } : {}), ...changes }
       busy = true; syncControls()
       status.textContent = "正在保存…"
       try {
         const saved = await operations.run(slot, {
           ...entryIntent(record ? "update" : "create", record, args, "", record ? "PATCH" : "POST"),
-          draft:{title:title.value,text:body.value,mood:mood.value,words},
+          draft:{...fields,words},
         })
         showSummary(saved.pin_summary)
         onMutated?.()
@@ -240,31 +237,42 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
     const box = element("diary-delete-requests")
     if (!box) return
     const epoch = ++approvalEpoch
-    let items = []
+    const target = new URLSearchParams(location.search).get("approval")
+    let items = [], unavailable = false
     try {
-      const response = await request("diary/delete-requests?status=pending")
-      items = response.items || []
-    } catch { /* Still show any locally pending approvals. */ }
+      items = await collectDiaryRequests(cursor => {
+        const query = new URLSearchParams(target ? {request_id:target} : {status:"pending"})
+        if (cursor) { query.set("cursor_created_at",cursor.created_at); query.set("cursor_id",cursor.request_id) }
+        return request("diary/delete-requests?" + query)
+      })
+    } catch { unavailable = true }
     if (epoch !== approvalEpoch) return
     const approvals = new Map(items.map(item => [item.request_id, item]))
     for (const attempt of operations.entries()) {
-      if (attempt.args.request_id && !approvals.has(attempt.args.request_id)) {
-        approvals.set(attempt.args.request_id, attempt.target)
-      }
+      const id = attempt.args.request_id
+      if (id && (!target || id === target) && !approvals.has(id)) approvals.set(id, attempt.target)
     }
     box.replaceChildren()
-    if (!approvals.size) return
+    if (!approvals.size) {
+      if (unavailable || target) box.append(make("p", unavailable ? "删除申请暂时无法读取，请刷新重试。" : "未找到这份删除申请。"))
+      return
+    }
     const wrap = make("div", undefined, "diary-editor")
-    wrap.append(make("h3", "待处理的日记删除申请"))
-    const target = new URLSearchParams(location.search).get("approval")
-    const ordered = [...approvals.values()]
-    if (target) ordered.sort((a, b) => Number(b.request_id === target) - Number(a.request_id === target))
-    for (const req of ordered) {
+    wrap.append(make("h3", target ? "日记删除申请" : "待处理的日记删除申请"))
+    for (const req of approvals.values()) {
       const slot = "request:" + req.request_id
       const card = make("div", undefined, "diary-word-row")
       const isApprover = req.approver_principal === "qiaosheng"
       card.append(make("strong", req.original_title || req.memory_id),
         make("p", (isApprover ? "char申请删除你的日记" : "你申请删除char的日记") + " · 理由：" + req.reason, "muted"))
+      if (req.status && req.status !== "pending" && !operations.get(slot)) {
+        const state = deleteMessage(req.status) ?? req.status
+        card.append(make("p", state, "warn"))
+        if (req.rejection_reason) card.append(make("p", "拒绝理由：" + req.rejection_reason))
+        if (req.deleted && req.status !== "approved") card.append(make("p", "这篇日记已删除。"))
+        wrap.append(card)
+        continue
+      }
       const status = make("p", "", "warn")
       status.setAttribute("role", "status")
       const acts = make("div", undefined, "actions")

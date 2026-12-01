@@ -60,7 +60,11 @@ export async function handleDiaryRoutes(req: IncomingMessage, res: ServerRespons
         return json(res, 400, { error: { code: 'bad_request', message: 'role 必须是 all/approver/requester' } });
       }
       const mid = url.searchParams.get('memory_id') || undefined;
-      result = await m.diaryDeleteList({ status, memory_id: mid, role }, true);
+      const requestId = url.searchParams.get('request_id') || undefined;
+      const afterId = url.searchParams.get('cursor_id'), afterTime = url.searchParams.get('cursor_created_at');
+      if ((afterId === null) !== (afterTime === null)) return json(res,400,{error:{code:'invalid_cursor'}});
+      result = await m.diaryDeleteList({ status, memory_id: mid, role, request_id: requestId,
+        ...(afterId !== null && afterTime !== null ? {cursor:{created_at:afterTime,request_id:afterId}} : {}) }, true);
     } else if (route === 'POST /api/v1/calendar/diary/operation') {
       const key = req.headers['idempotency-key'];
       const body = await readJson(req, d, 1024) as { action?: unknown };

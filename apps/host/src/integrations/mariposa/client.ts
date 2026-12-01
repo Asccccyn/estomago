@@ -26,6 +26,8 @@ export type MariposaTransport = (capability: string, payload: Record<string, unk
 export type BootstrapSection = 'memory_days' | 'diaries' | 'plans' | 'plan_content' | 'i' | 'memory_item';
 /** Text offsets are Unicode code points, not JavaScript UTF-16 indices. */
 export type DiaryCursor = { memory_id: string; memory_date?: string | null; created_at?: string };
+export type DiaryRequestQuery = { request_id?: string; memory_id?: string; status?: string;
+  role?: 'all' | 'approver' | 'requester'; limit?: number; cursor?: { created_at: string; request_id: string } };
 export type MoodTextCursor = { memory_id: string; field: 'mood_text'; offset: number };
 export type BootstrapPageMetadata = {
   snapshot_id: string;
@@ -644,15 +646,8 @@ export class MariposaClient {
     });
   }
 
-  async diaryDeleteList(
-    args: { status?: string; memory_id?: string; role?: 'all' | 'approver' | 'requester' } = {},
-    owner = false,
-  ): Promise<MariposaCallResult> {
-    return this.transport(owner ? 'memory.diary.owner.delete.list' : 'memory.diary.delete.list', {
-      ...(args.status ? { status: args.status } : {}),
-      ...(args.memory_id ? { memory_id: args.memory_id } : {}),
-      ...(args.role ? { role: args.role } : {}),
-    });
+  async diaryDeleteList(args: DiaryRequestQuery = {}, owner = false): Promise<MariposaCallResult> {
+    return this.transport(owner ? 'memory.diary.owner.delete.list' : 'memory.diary.delete.list', { ...args });
   }
 
   /** Canonical diaries live in M. The owner branch is called only by authenticated

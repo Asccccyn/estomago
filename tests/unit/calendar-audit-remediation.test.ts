@@ -10,7 +10,7 @@ import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
 import { auditAndBackfillOriginTriggers } from '../../scripts/backfill-origin-trigger.ts';
 import { createCalendarDiaryOperations } from '../../apps/web/src/home/diary-operation.js';
-import { diaryWordsPatch, diaryWriteRejected, storedDiaryWords } from '../../packages/contracts/src/diary-operations.mjs';
+import * as diaryOperations from '../../packages/contracts/src/diary-operations.mjs';
 
 /** 极简 DOM 桩，用于直接运行仓内原始 apps/web/src/home/calendar.js 验证前端交互与合并逻辑。 */
 class MiniElement {
@@ -151,9 +151,7 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
     encodeURIComponent,
     crypto: webcrypto,
     createCalendarDiaryOperations,
-    diaryWordsPatch,
-    diaryWriteRejected,
-    storedDiaryWords,
+    ...diaryOperations,
     fetch: fetchImpl,
   };
   const diarySrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/diary-notebook.js'), 'utf8')

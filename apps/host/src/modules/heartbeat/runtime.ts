@@ -364,47 +364,51 @@ export class HeartbeatRuntime {
     return { ok: false, output: { error_code: 'HEARTBEAT_DRAW_' + result.status.toUpperCase() } };
   }
 
-  /** Common admission for the last mutable copy of a diary result. Native MCP
-   * freezes individual replies before PostToolBatch. An outstanding explicit read
-   * may defer this selection; it never creates a seen fact or consumes the number. */
+  /** Both transports supply just the tool declarations/results appended since their last send.
+   * A failed explicit read still owns its batch; retrying the number in the next batch is allowed. */
+  private async diaryBatchConflict(id: string, messages: OrMessage[], complete: boolean, signal?: AbortSignal): Promise<string | null> {
+    if (!complete) return 'HEARTBEAT_TOOL_BATCH_UNCONFIRMED';
+    const answered = new Set(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id));
+    for (const message of messages) {
+      if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) continue;
+      for (const call of message.tool_calls) {
+        let action, args;
+        try {
+          action = unwrapToolInvocation(call.function.name.replace(/^mcp__est__/,''), JSON.parse(call.function.arguments));
+          args = typeof action.arguments === 'string' ? JSON.parse(action.arguments) : action.arguments;
+        } catch { continue; }
+        if (action.name === 'diary_read' && args?.action === 'get' && args.memory_id === id) {
+          return answered.has(call.id) ? 'HEARTBEAT_DIARY_READ_NOT_DELIVERED' : 'HEARTBEAT_DIARY_TOOL_PENDING';
+        }
+        if (action.name !== 'diary_write' || answered.has(call.id)) continue;
+        if (args?.action === 'update' && args.memory_id === id) return 'HEARTBEAT_DIARY_TOOL_PENDING';
+        if (args?.action === 'create' && typeof args.idempotency_key === 'string') {
+          const deadline = AbortSignal.timeout(1500);
+          if (await this.sources.creationMayReplayDiary(args.idempotency_key,id,signal ? AbortSignal.any([deadline,signal]) : deadline))
+            return 'HEARTBEAT_DIARY_TOOL_PENDING';
+        }
+      }
+    }
+    return null;
+  }
+
   async diaryDrawReceipt(runId: string, windowId: string, operationId: string, messages: OrMessage[],
-    nativeBatch?: {start: number; complete: boolean}, signal?: AbortSignal): Promise<ToolExecResult | null> {
+    batch: {start: number; complete: boolean}, signal?: AbortSignal): Promise<ToolExecResult | null> {
     const operation = {runId, operationId};
     const draw = this.cards.getDraw(operation);
     if (draw?.status !== 'prepared' || draw.source.kind !== 'diary') return null;
     const seen = windowDiaryIds(this.db,windowId,{nextMessages:messages}).has(draw.source.id);
-    let reason = seen ? 'HEARTBEAT_DIARY_ALREADY_IN_WINDOW' : '';
-    if (!reason && nativeBatch) {
-      const tail = messages.slice(nativeBatch.start);
-      const answered = new Set(tail.filter(m => m.role === 'tool').map(m => m.tool_call_id));
-      if (!nativeBatch.complete) reason = 'HEARTBEAT_TOOL_BATCH_UNCONFIRMED';
-      const deadline = AbortSignal.timeout(1500);
-      const lookupSignal = signal ? AbortSignal.any([deadline,signal]) : deadline;
-      if (nativeBatch.complete) for (const message of tail) {
-        if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) continue;
-        for (const call of message.tool_calls) {
-          if (answered.has(call.id)) continue;
-          try {
-            const action = unwrapToolInvocation(call.function.name.replace(/^mcp__est__/,''),JSON.parse(call.function.arguments));
-            const args = typeof action.arguments === 'string' ? JSON.parse(action.arguments) : action.arguments;
-            if (action.name === 'diary_write' && args?.action === 'create' && typeof args.idempotency_key === 'string'
-                && await this.sources.creationMayReplayDiary(args.idempotency_key,draw.source.id,lookupSignal))
-              reason = 'HEARTBEAT_DIARY_TOOL_PENDING';
-            if (args?.memory_id === draw.source.id && (action.name === 'diary_read' && args.action === 'get'
-                || action.name === 'diary_write' && args.action === 'update')) reason = 'HEARTBEAT_DIARY_TOOL_PENDING';
-          } catch { /* Invalid arguments do not reserve a diary. */ }
-        }
-      }
-    }
+    const reason = seen ? 'HEARTBEAT_DIARY_ALREADY_IN_WINDOW'
+      : await this.diaryBatchConflict(draw.source.id,messages.slice(batch.start),batch.complete,signal);
     if (!reason) return null;
     this.cards.recordDelivery({...operation,outcome:'not_dispatched'});
     return {ok:false,output:{error_code:reason,retry_allowed:!seen,
-      ...(!seen ? {detail:'本批日记工具尚待完成。如仍需抽卡，可在取得工具结果后再选同一号码。'} : {})}};
+      ...(!seen ? {detail:'本批未交付这张日记牌。如仍需抽卡，可在下一批再选同一号码。'} : {})}};
   }
 
   async omitSeenDiaryCards(runId: string, windowId: string, messages: OrMessage[], sentCount: number): Promise<void> {
     for (const operationId of cardOperations(messages.slice(sentCount))) {
-      const receipt = await this.diaryDrawReceipt(runId,windowId,operationId,messages);
+      const receipt = await this.diaryDrawReceipt(runId,windowId,operationId,messages,{start:sentCount,complete:true});
       if (!receipt) continue;
       const index = messages.findIndex((message,index) => index >= sentCount && message.role === 'tool' && message.tool_call_id === operationId);
       messages[index] = {...messages[index]!,content:JSON.stringify(receipt.output)};

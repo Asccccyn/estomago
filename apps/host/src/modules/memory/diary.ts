@@ -1,5 +1,5 @@
 import contract from '../../integrations/mariposa/contracts/capabilities.v1.json' with { type: 'json' };
-import type { MariposaClient } from '../../integrations/mariposa/client.ts';
+import type { DiaryRequestQuery, MariposaClient } from '../../integrations/mariposa/client.ts';
 import type { HostToolSpec, ToolExecContext, ToolExecResult } from '../../capabilities/contracts.ts';
 import type { CapabilityDescriptor } from '../../capabilities/registry.ts';
 import { toolCapability } from '../../capabilities/domain-factory.ts';
@@ -101,7 +101,7 @@ async function executeDiary(client: MariposaClient | null, name: DiaryToolName, 
     } else if (capability === 'get') {
       result = await m.diaryGet(String(payload.memory_id), { markRead: true });
     } else if (capability === 'delete.list') {
-      result = await m.diaryDeleteList(payload as { status?: string; memory_id?: string; role?: 'all' | 'approver' | 'requester' });
+      result = await m.diaryDeleteList(payload as DiaryRequestQuery);
     } else {
       const author = typeof payload.author === 'string' ? payload.author : undefined;
       const unreadOnly = typeof include_read === 'boolean' ? !include_read : author !== 'jiaming' && payload.pinned !== true;
@@ -140,7 +140,7 @@ function projectWords(raw: unknown): Array<Record<string, unknown>> | undefined 
 
 function projectDeleteRequest(req: Record<string, unknown>): Record<string, unknown> {
   const keys = ['request_id', 'memory_id', 'original_title', 'written_date', 'author',
-    'requester_principal', 'approver_principal', 'reason', 'status', 'rejection_reason'];
+    'requester_principal', 'approver_principal', 'reason', 'status', 'rejection_reason', 'deleted'];
   return Object.fromEntries(keys.filter(k => req[k] !== undefined && req[k] !== null).map(k => [k, req[k]]));
 }
 
@@ -185,7 +185,7 @@ function diaryToModel(name: DiaryToolName, value: Record<string, unknown>, input
       const items = Array.isArray(value.items)
         ? value.items.map((r: Record<string, unknown>) => projectDeleteRequest(r))
         : [];
-      return { items };
+      return { items, ...(value.next_cursor ? { next_cursor: value.next_cursor } : {}) };
     }
     const out: Record<string, unknown> = {};
     for (const k of ['memory_id', 'request_id', 'status', 'deleted']) {

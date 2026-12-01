@@ -2,12 +2,42 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Inbox, X } from 'lucide-react'
 
 type OpenedEntry = {key: string; label: string; href: string; at: string | null; detail?: string | null}
-type Detail = OpenedEntry & {receipt: string; detail_receipt: string}
+type OpenProof = {receipt: string; detail_receipt: string; receipt_scope?: string}
+type Detail = OpenedEntry & OpenProof
 type Entry = OpenedEntry & {receipt: string; pending: boolean}
 type Hint = {receipt: string; label: string}
 type Page = {items: Entry[]; hints: Hint[]; pending_count: number; next_cursor: string | null; unavailable: string[]}
 const endpoint = '/api/v1/partner-activity'
 const formatTime = new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'})
+
+const proofPrefix = 'estomago.activity.opened.'
+
+function restoreProofs(): Map<string,OpenProof> {
+  const entries = new Map<string,OpenProof>()
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (!key.startsWith(proofPrefix)) continue
+      const raw = sessionStorage.getItem(key)
+      if (!raw) continue
+      let proof
+      try { proof = JSON.parse(raw) } catch { continue }
+      if (typeof proof?.receipt === 'string' && key === proofPrefix + proof.receipt &&
+          typeof proof.detail_receipt === 'string' && typeof proof.receipt_scope === 'string')
+        entries.set(proof.receipt,proof)
+    }
+  } catch { /* The in-memory queue remains usable if storage is unavailable. */ }
+  return entries
+}
+
+function persistProof(proof: OpenProof, pending: boolean) {
+  if (!proof.receipt_scope) return
+  const key = proofPrefix + proof.receipt
+  try {
+    const value = JSON.stringify(proof)
+    if (pending) sessionStorage.setItem(key,value)
+    else if (sessionStorage.getItem(key) === value) sessionStorage.removeItem(key)
+  } catch { /* Keep the live confirmation attempt. */ }
+}
 
 export function PartnerActivityButton() {
   const [open, setOpen] = useState(false)
@@ -21,17 +51,21 @@ export function PartnerActivityButton() {
   const [loaded, setLoaded] = useState(false)
   const shown = useRef(new Set<string>())
   const unconfirmed = useRef(new Set<string>())
-  const displayedDetails = useRef(new Map<string,string>())
+  const [displayedDetails] = useState(restoreProofs)
+  const lastDisplay = useRef<Detail | undefined>(undefined)
   const generation = useRef(0)
   const anchor = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
 
   const confirm = useCallback(async () => {
-    for (const [receipt, detail_receipt] of displayedDetails.current) {
+    for (const [receipt, proof] of displayedDetails) {
       try {
         const response = await fetch(endpoint+'/opened', {method:'POST',keepalive:true,
-          headers:{'Content-Type':'application/json'},body:JSON.stringify({receipt,detail_receipt})})
-        if (response.ok || response.status === 404) displayedDetails.current.delete(receipt)
+          headers:{'Content-Type':'application/json'},body:JSON.stringify(proof)})
+        if (response.ok || [401,404,409].includes(response.status)) {
+          if (displayedDetails.get(receipt) === proof) displayedDetails.delete(receipt)
+          persistProof(proof,false)
+        }
         if (response.ok) setEntries(previous => previous.map(item => item.receipt === receipt ? {...item,pending:false} : item))
       } catch { /* Retry the same detail receipt on refresh. */ }
     }
@@ -45,7 +79,7 @@ export function PartnerActivityButton() {
         for (const id of receipts) unconfirmed.current.delete(id)
       } catch { return }
     }
-  }, [])
+  }, [displayedDetails])
   const load = useCallback(async (after: string | null = null) => {
     const request = ++generation.current
     try {
@@ -68,16 +102,16 @@ export function PartnerActivityButton() {
     let active = true
     const refresh = () => {
       if (document.visibilityState !== 'visible') return
-      const hadPendingDetail = displayedDetails.current.size > 0
+      const hadPendingDetail = displayedDetails.size > 0
       void confirm().then(() => {
-        if (active && document.visibilityState === 'visible' && (!dialog.current?.open || (hadPendingDetail && displayedDetails.current.size === 0))) void load()
+        if (active && document.visibilityState === 'visible' && (!dialog.current?.open || (hadPendingDetail && displayedDetails.size === 0))) void load()
       })
     }
     refresh()
     const timer = window.setInterval(refresh, 60000)
     document.addEventListener('visibilitychange',refresh)
     return () => { active = false; ++generation.current; clearInterval(timer); document.removeEventListener('visibilitychange',refresh) }
-  },[load,confirm])
+  },[load,confirm,displayedDetails])
   const viewed = useCallback((item: Hint) => {
     shown.current.add(item.receipt); unconfirmed.current.add(item.receipt)
     void confirm()
@@ -94,22 +128,28 @@ export function PartnerActivityButton() {
     if (open) dialog.current?.showModal()
     else if (dialog.current?.open) dialog.current.close()
   },[open])
+  const recordDisplay = useCallback((detail: Detail) => {
+    if (lastDisplay.current === detail || !dialog.current?.open || document.visibilityState !== 'visible') return
+    lastDisplay.current = detail
+    const {receipt,detail_receipt,receipt_scope} = detail
+    const proof = {receipt,detail_receipt,receipt_scope}
+    displayedDetails.set(receipt,proof)
+    persistProof(proof,true)
+    void confirm().then(() => load())
+  },[displayedDetails,confirm,load])
   useEffect(() => {
     if (!open || !selected) return
     let first = 0, second = 0
     const schedule = () => {
       cancelAnimationFrame(first); cancelAnimationFrame(second)
       first = requestAnimationFrame(() => { second = requestAnimationFrame(() => {
-        if (dialog.current?.open && document.visibilityState === 'visible') {
-          displayedDetails.current.set(selected.receipt, selected.detail_receipt)
-          void confirm().then(() => load())
-        }
+        recordDisplay(selected)
       }) })
     }
     schedule()
     document.addEventListener('visibilitychange',schedule)
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); document.removeEventListener('visibilitychange',schedule) }
-  },[open,selected,confirm,load])
+  },[open,selected,recordDisplay])
   function openList() {
     setSelected(undefined); setHint(undefined); setOpen(true); void load()
   }
@@ -151,7 +191,7 @@ export function PartnerActivityButton() {
         <p>{selected.label}</p>
         {selected.detail && <p className="whitespace-pre-wrap">{selected.detail}</p>}
         {selected.at && <time dateTime={selected.at} className="block text-xs text-[#786f66]">{formatTime.format(new Date(selected.at))}</time>}
-        <a className="inline-block text-sm underline" href={selected.href}>查看相关内容</a>
+        <a className="inline-block text-sm underline" href={selected.href} onClick={() => recordDisplay(selected)}>查看相关内容</a>
       </section> : <>
         {!entries.length && !status && <p className="text-sm text-[#786f66]">{loaded ? '还没有新动态' : '正在读取…'}</p>}
         <ul>{entries.map(item => <li key={item.key} className="border-b border-black/5">

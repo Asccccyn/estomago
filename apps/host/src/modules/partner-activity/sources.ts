@@ -1,3 +1,4 @@
+import { collectDiaryRequests, type DiaryRequestCursor } from '../../../../../packages/contracts/src/diary-operations.mjs';
 import type { Db } from '../../db/connection.ts';
 import type { DiaryCursor, MariposaClient } from '../../integrations/mariposa/client.ts';
 import type { WishstarClient } from '../../integrations/wishstar/client.ts';
@@ -29,11 +30,26 @@ async function pages(signal: AbortSignal, read: (cursor: any) => Promise<Page>):
   return all;
 }
 
+function deletionActivity(viewer: Viewer, item: Item): Activity[] {
+  const {request_id, memory_id, status} = item;
+  if (typeof request_id !== 'string' || typeof memory_id !== 'string') return [];
+  const href = '/home/feature.html?feature=calendar&tab=diary&approval=' + enc(request_id);
+  if (item.approver_principal === viewer) return [{
+    key:'diary-request:'+request_id, revision:'created', at:item.created_at, label:author(viewer)+'申请删除一篇日记',
+    detail:item.reason, href, open:tool('diary_delete',{action:'requests',role:'approver',memory_id,request_id}),
+  }];
+  if (item.requester_principal !== viewer || !['approved','rejected'].includes(status) || !item.decided_at) return [];
+  return [{key:'diary-decision:'+request_id, revision:status, at:item.decided_at,
+    label:author(viewer)+(status==='approved'?'批准了你的日记删除申请':'拒绝了你的日记删除申请'),
+    detail:item.rejection_reason ?? undefined, href, open:tool('diary_delete',{action:'requests',role:'requester',memory_id,request_id}),
+  }];
+}
+
 export function activitySources(db: Db, deps: {diary?: MariposaClient | null; stars?: WishstarClient | null;
   content?: ContentClient | null; reading?: AntinomyClient | null; readingUrl?: string | null}): ActivitySource[] {
   const sources: ActivitySource[] = [];
   const {diary, stars, content, reading} = deps;
-  if (diary?.isConfigured()) sources.push({name: '日记', async list(viewer, signal) {
+  if (diary?.isConfigured()) sources.push({name: '日记', namespaces:['diary'], async list(viewer, signal) {
     const items = await pages(signal, async (cursor: DiaryCursor | null) => {
       const res = await diary.diaryList({author: other(viewer), unread_only: false, references_only: true, limit: 200, ...(cursor ? {cursor} : {})},
         {owner: viewer === 'qiaosheng', signal});
@@ -46,28 +62,25 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
       open: tool('diary_read', {action:'get', memory_id:i.memory_id}),
     }));
   }});
-  if (diary?.isConfigured()) sources.push({name: '日记删除申请', async list(viewer, signal) {
-    const result = await diary.withSignal(signal).diaryDeleteList({}, viewer === 'qiaosheng');
-    if (!result.ok || !Array.isArray(result.result.items)) throw Error('DIARY_REQUESTS_UNAVAILABLE');
-    const rows: Activity[] = [];
-    for (const item of result.result.items as Item[]) {
-      const requestId = item.request_id;
-      if (typeof requestId !== 'string' || typeof item.memory_id !== 'string') continue;
-      const href = '/home/feature.html?feature=calendar&tab=diary&approval=' + enc(requestId);
-      if (item.approver_principal === viewer) {
-        rows.push({key:'diary-request:' + requestId,revision:'created',at:item.created_at,
-          label:author(viewer) + '申请删除一篇日记',detail:item.reason,href,
-          open:tool('diary_delete',{action:'requests',role:'approver',memory_id:item.memory_id})});
-      } else if (item.requester_principal === viewer && ['approved','rejected'].includes(item.status) && item.decided_at) {
-        rows.push({key:'diary-decision:' + requestId,revision:item.status,at:item.decided_at,
-          label:author(viewer) + (item.status === 'approved' ? '批准了你的日记删除申请' : '拒绝了你的日记删除申请'),
-          ...(item.rejection_reason ? {detail:item.rejection_reason} : {}),href,
-          open:tool('diary_delete',{action:'requests',role:'requester',memory_id:item.memory_id})});
-      }
-    }
-    return rows;
-  }});
-  if (stars) sources.push({name: '许愿星', async list(viewer, signal) {
+  if (diary?.isConfigured()) sources.push({
+    name:'日记删除申请', namespaces:['diary-request','diary-decision'],
+    async list(viewer, signal) {
+      const client = diary.withSignal(signal);
+      const items = await collectDiaryRequests<Item>(async cursor => {
+        const result = await client.diaryDeleteList({cursor}, viewer === 'qiaosheng');
+        if (!result.ok) throw Error(result.code);
+        return result.result as {items:Item[]; next_cursor?:DiaryRequestCursor};
+      });
+      return items.flatMap(item => deletionActivity(viewer,item));
+    },
+    async find(viewer, key, signal) {
+      const requestId = key.slice(key.indexOf(':') + 1);
+      const result = await diary.withSignal(signal).diaryDeleteList({request_id:requestId},viewer === 'qiaosheng');
+      if (!result.ok || !Array.isArray(result.result.items)) throw Error('DIARY_REQUESTS_UNAVAILABLE');
+      return result.result.items.flatMap((item:Item) => deletionActivity(viewer,item)).find((row:Activity) => row.key === key);
+    },
+  });
+  if (stars) sources.push({name: '许愿星', namespaces:['star'], async list(viewer, signal) {
     const items = await pages(signal, async before => {
       const res = await stars.partnerActivity(viewer === 'qiaosheng', before, signal);
       if (res.status !== 200) throw Error('STAR_ACTIVITY_UNAVAILABLE');
@@ -85,7 +98,7 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
         href:url('view=flows'), open:tool('wishstar_read',{what:i.kind === 'offer' ? 'offers' : 'requests'})};
     });
   }});
-  if (reading && deps.readingUrl) sources.push({name:'共读', async list(viewer, signal) {
+  if (reading && deps.readingUrl) sources.push({name:'共读', namespaces:['reading'], async list(viewer, signal) {
     let webOrigin = deps.readingUrl!;
     const items = await pages(signal, async after => {
       const res = await reading.call('shared_reading_activity', {view:'notices',
@@ -111,7 +124,7 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
         href:new URL(path,webOrigin).href,open:tool('reading_get_thread',{thread_id:i.thread_id})};
     });
   }});
-  if (content) sources.push({name:'相册与作品', async list(viewer, signal) {
+  if (content) sources.push({name:'相册与作品', namespaces:['content'], async list(viewer, signal) {
     const items = await pages(signal, async cursor => {
       const res = await contentForward(content,{method:'GET',actor:viewer,signal,
         path:'/internal/partner-activity' + (cursor ? '?cursor='+enc(cursor) : '')});
@@ -129,7 +142,7 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
         open:tool('content_posts_list',{post_id:i.target,...(i.kind === 'comment' ? {comment_id:i.id} : {})})};
     });
   }});
-  sources.push({name:'聊天图片',async list(viewer) {
+  sources.push({name:'聊天图片', namespaces:['chat-image'],async list(viewer) {
     const rows = db.prepare(`SELECT a.id, MIN(m.created_at) at FROM messages m
       JOIN message_attachments ma ON ma.message_id=m.id AND ma.revision=m.current_revision
       JOIN media_assets a ON a.id=ma.asset_id
