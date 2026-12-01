@@ -7,11 +7,11 @@ function versionedHomeImage(name: string, type: string): HomeFile {
 }
 
 export const HOME_STATIC_FILES: HomeFile[] = [
-  ...['accessories', 'april-design', 'arrangement', 'art', 'calendar', 'calendar-entries', 'date-ink', 'date-outlines', 'grove', 'halloween', 'halloween-plates', 'main', 'miniature-layout', 'miniatures', 'painted-relief', 'paper', 'park', 'park-plates', 'reindeer-relief', 'seasonal-accents', 'seasons', 'snowfield', 'winter', 'winter-plates', 'woodland'].map((name): HomeFile => {
+  ...['accessories', 'april-design', 'arrangement', 'art', 'calendar', 'calendar-entries', 'date-ink', 'date-outlines', 'grove', 'halloween', 'halloween-plates', 'main', 'miniature-layout', 'miniatures', 'painted-relief', 'paper', 'park', 'park-plates', 'reindeer-relief', 'seasonal-accents', 'seasons', 'snowfield', 'spring-spans', 'winter', 'winter-plates', 'woodland'].map((name): HomeFile => {
     const file = `home/grove/${name}.js`;
     return ['/' + file, { file, type: 'text/javascript; charset=utf-8', cache: 'no-cache' }];
   }),
-  ...['fairground-portrait', 'fairground-wide', 'first-snow-portrait', 'first-snow-wide', 'halloween-portrait', 'halloween-wide', 'watercolor-portrait', 'watercolor-wide'].map((name): HomeFile => {
+  ...['fairground-portrait', 'fairground-wide', 'first-snow-portrait', 'first-snow-wide', 'halloween-portrait', 'halloween-wide', 'watercolor-portrait', 'watercolor-wide', 'spring-bridge', 'spring-fence-5', 'spring-fence-29'].map((name): HomeFile => {
     const file = `home/grove/v1/${name}.svg`;
     return ['/' + file, { file, type: 'image/svg+xml', cache: 'private, max-age=31536000, immutable' }];
   }),

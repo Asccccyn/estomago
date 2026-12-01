@@ -215,6 +215,7 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
     holdPayload: {
       original_title: '秋日看银杏', text: '11月20日去看银杏', categories: ['daily'],
       creation_mode: 'retrospective', memory_date: '2026-11-20',
+      occurred_start: '2026-11-19', occurred_end: '2026-11-21',
     },
   });
   assert.equal(memNormal.ok, true);
@@ -290,6 +291,8 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   const {readEstomagoMonth} = await import(sceneModule.href);
   const eventScene = await readEstomagoMonth('2026-11',getJson);
   assert.equal(eventScene.counts.get('2026-11-20'),1);
+  assert.deepEqual(eventScene.spans, [{memory_id:normalMemId,anchor:'2026-11-20',
+    start:'2026-11-19',end:'2026-11-21',origin_group:'normal'}]);
   const writingScene = await readEstomagoMonth(writtenDay.slice(0,7),getJson);
   assert.ok(writingScene.writtenDays.has(writtenDay), 'diary/star decoration still uses the writing day');
   assert.deepEqual(monthNov.order, ['special_dates', 'memory', 'diary', 'plans', 'stars']);

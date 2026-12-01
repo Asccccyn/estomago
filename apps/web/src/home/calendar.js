@@ -8,6 +8,7 @@ let date = today
 let month = date.slice(0, 7)
 let dayLoad = 0
 let monthLoad = 0
+let spanMonth = null
 let activeTab = "calendar"
 let calendarStarted = false
 let lastRefreshAt = Date.now()
@@ -226,6 +227,36 @@ function renderPlanGapsBar(planGaps) {
   host.append(det)
 }
 
+function showSpanningRecords() {
+  const host = element("span-records")
+  host.replaceChildren()
+  if (spanMonth?.month !== date.slice(0, 7) || date > today) return
+  // Anchored records already have their usual card (including origin grouping).
+  const rows = spanMonth.rows.filter(s => s.anchor !== date && s.start <= date && date <= s.end)
+  if (!rows.length) return
+  const group = makeGroup("这天延续的记忆")
+  for (const span of rows) {
+    const card = document.createElement("article")
+    card.className = "card"
+    const label = document.createElement("span")
+    label.textContent = span.start + " 至 " + span.end + (span.origin_group === "unverified" ? " · 来源待核实" : "")
+    const button = document.createElement("button")
+    button.textContent = "查看记忆"
+    const box = document.createElement("div")
+    box.className = "detail-box"
+    box.hidden = true
+    button.onclick = () => {
+      if (!box.hidden) { box.hidden = true; button.textContent = "查看记忆"; return }
+      button.textContent = "收起"
+      void openMemoryDetail(span.memory_id, box)
+    }
+    card.append(label, button, box)
+    group.append(card)
+  }
+  host.append(group)
+  if (element("feedback").textContent === "当天暂无记录。") element("feedback").textContent = ""
+}
+
 async function loadMonth() {
   const epoch = ++monthLoad
   element("record-date").value = date
@@ -246,6 +277,8 @@ async function loadMonth() {
     if (problems.length) {
       element("month-error").textContent = "部分来源暂不可用或未配置：" + problems.join("；")
     }
+    spanMonth = { month, rows: /^\d{4}-0[345]$/.test(month) && Array.isArray(res.jiaming_spans) ? res.jiaming_spans : [] }
+    showSpanningRecords()
     renderPlanGapsBar(res.plan_gaps)
   } catch (err) {
     if (epoch === monthLoad) element("month-error").textContent = err.message
@@ -1052,6 +1085,7 @@ function attachLoadMoreButton(groupEl, sourceKey, originGroup, initialCursor, ta
 async function loadDay() {
   const epoch = ++dayLoad
   const targetDate = date
+  showSpanningRecords()
   element("day").textContent = targetDate
   element("feedback").textContent = "正在读取…"
   element("sections").replaceChildren()
@@ -1175,7 +1209,7 @@ async function loadDay() {
     sections.append(det)
   }
 
-  element("feedback").textContent = sections.children.length ? "" : "当天暂无记录。"
+  element("feedback").textContent = (sections.children.length || element("span-records").children.length) ? "" : "当天暂无记录。"
   lastRefreshAt = Date.now()
 }
 

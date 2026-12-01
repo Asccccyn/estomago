@@ -30,6 +30,7 @@ export async function readEstomagoMonth(month,read,onCounts){
       if(unverified)unverifiedCounts.set(date,unverified);
     }
   }
+  const spans=eventsReady&&Array.isArray(summary.jiaming_spans)?summary.jiaming_spans:[];
   const diaryStatus=summary.source_status?.diary,starStatus=summary.source_status?.stars;
   const known=["ready","not_configured","unavailable"];
   if(!known.includes(diaryStatus)||!known.includes(starStatus))throw new Error("月历来源状态无效");
@@ -44,7 +45,7 @@ export async function readEstomagoMonth(month,read,onCounts){
   }
   // The main scene can paint immediately. A month with many visible stars
   // resolves their write/open distinction with at most three reads in flight.
-  if(toCheck.length)onCounts?.({counts,unverifiedCounts,eventsReady,writtenDays:new Set(writtenDays),unresolved:new Set([...unresolved,...toCheck])});
+  if(toCheck.length)onCounts?.({counts,unverifiedCounts,spans,eventsReady,writtenDays:new Set(writtenDays),unresolved:new Set([...unresolved,...toCheck])});
   async function resolveDays(){
     while(toCheck.length){
       const date=toCheck.pop();
@@ -59,5 +60,5 @@ export async function readEstomagoMonth(month,read,onCounts){
     }
   }
   await Promise.all(Array.from({length:Math.min(3,toCheck.length)},resolveDays));
-  return {counts,unverifiedCounts,writtenDays,unresolved,eventsReady};
+  return {counts,unverifiedCounts,spans,writtenDays,unresolved,eventsReady};
 }

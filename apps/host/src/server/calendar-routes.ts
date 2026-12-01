@@ -54,8 +54,13 @@ export type MonthSourceDayPatch = {
 
 export type CalendarEventDay = { date: string; confirmed: number; unverified: number };
 
+export type CalendarEventSpan = {
+  memory_id: string; anchor: string | null; start: string; end: string; origin_group: OriginGroup;
+};
+
 export type MonthSourceFetchResult = {
   jiaming_events?: CalendarEventDay[];
+  jiaming_spans?: CalendarEventSpan[];
   status: SourceStatus;
   error?: string;
   days: MonthSourceDayPatch[];
@@ -104,6 +109,7 @@ export type MonthDaySummary = {
 
 export type CalendarMonthResult = {
   jiaming_events?: CalendarEventDay[];
+  jiaming_spans?: CalendarEventSpan[];
   month: string;
   timezone: 'Asia/Shanghai';
   order: string[];
@@ -309,6 +315,8 @@ const memoryAdapter: CalendarSourceAdapter = {
         : [];
       return {
         status: 'ready',
+        ...(Array.isArray(r.result.jiaming_spans)
+          ? { jiaming_spans: r.result.jiaming_spans as CalendarEventSpan[] } : {}),
         ...(Array.isArray(r.result.jiaming_events)
           ? { jiaming_events: r.result.jiaming_events as CalendarEventDay[] } : {}),
         days: rawDays.map((row) => ({
@@ -664,6 +672,7 @@ export async function buildCalendarMonth(
 
   const sourceStatus: Record<string, SourceStatus> = {};
   const sourceErrors: Record<string, string> = {};
+  let jiamingSpans: CalendarEventSpan[] | undefined;
   let jiamingEvents: CalendarEventDay[] | undefined;
   let planGaps: { missing_due_count: number; unlinked_plan_buckets_count: number } | undefined;
 
@@ -700,7 +709,10 @@ export async function buildCalendarMonth(
           slot.hidden_written_stars = patch.hidden_written;
         }
       }
-      if (adapter.source_key === 'memory') jiamingEvents = res.jiaming_events;
+      if (adapter.source_key === 'memory') {
+        jiamingEvents = res.jiaming_events;
+        jiamingSpans = res.jiaming_spans;
+      }
       if (adapter.source_key === 'plans' && res.extra) {
         planGaps = {
           missing_due_count: Number(res.extra.missing_due_count ?? 0),
@@ -716,6 +728,7 @@ export async function buildCalendarMonth(
     order: registry.keys(),
     sources: registry.metadata(),
     days: daySummaries,
+    ...(jiamingSpans ? { jiaming_spans: jiamingSpans } : {}),
     ...(jiamingEvents ? { jiaming_events: jiamingEvents } : {}),
     source_status: sourceStatus,
     source_errors: sourceErrors,

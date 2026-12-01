@@ -1,6 +1,7 @@
 import {snowWashes} from "./snowfield.js";
 import {collectionFor,companionIndex} from "./seasons.js";
 import {weekdayDateGap,aprilIncline,aprilPose} from "./april-design.js";
+import {spanArt,springPlacement} from "./spring-spans.js";
 import {weekdays,tier} from "./calendar.js";
 import {specimen,companionBeds} from "./art.js";
 const f=n=>Number(n.toFixed(2));
@@ -25,7 +26,7 @@ function weekdayWash(left,right,y,h){
 export function renderGrid(base,board,world,layout,ids,selected,mobile,companions,period){
   const {width:w,height:h,pitch,depth}=world;
   for(const svg of [base,board])svg.setAttribute("viewBox",`0 0 ${w} ${h}`);
-  const strokes=[],washes=[],buttons=[],figures=[];
+  const strokes=[],washes=[],buttons=[],figures=[],crossings=[];
   // Use each column's first legal date, including partial opening weeks.
   // Put the weekday directly above the numeral using a stable screen-space gap.
   buttons.push(`<defs><linearGradient id="weekday-pigment"><stop stop-color="#f4e4b1" stop-opacity=".22"/><stop offset=".09" stop-color="#f8e8bc" stop-opacity=".64"/><stop offset=".62" stop-color="#f4e5b5" stop-opacity=".57"/><stop offset=".93" stop-color="#f7e9c4" stop-opacity=".61"/><stop offset="1" stop-color="#f4e4b1" stop-opacity=".19"/></linearGradient></defs>`);
@@ -55,11 +56,16 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
     const outline=world.points(d,0,.016),[a,b,c,e]=outline;
     strokes.push(`<path d="${poly(outline)}" class="bare-plot" fill="#edf0cb" fill-opacity=".63" stroke="#a8b99c" stroke-opacity=".73" stroke-width=".9"/><path d="M${xy(e)}L${xy(a)}L${xy(b)}" fill="none" class="bare-highlight" stroke="#f2f2d7" stroke-opacity=".77" stroke-width="1.12"/>`);
     const hit=world.points(d),pos=world.dateAnchor(d);
-    const is3d=!!world.renderer,art=ids.get(d.date),offset=art&&is3d?f(world.offsetY()):0;
+    const is3d=!!world.renderer,art=ids.get(d.date),offset=(art||d.spans)&&is3d?f(world.offsetY()):0;
     const cellWidth=Math.hypot(b[0]-a[0],b[1]-a[1]),size=cellWidth*.83;
     const center=world.cell(d.col,d.row),anchor=world.project(center[0]+pitch*.05,0,center[1]+depth*.16);
     const bedIndex=d.hasEntry?companionIndex(d.date,art,companions,collection):-1;
     let fallback="";
+    if(d.spans){
+      const scene=spanArt(world,d);
+      washes.push(`<g id="wash-${d.date}" class="wash" data-span-ground="${d.date}">${scene.ground}</g>`);
+      if(scene.front)crossings.push(`<g id="span-front-${d.date}" pointer-events="none" aria-hidden="true">${scene.front}</g>`);
+    }
     if((art||d.hasEntry)&&!is3d){
       let drawing,ground="";
       if(collection){
@@ -77,7 +83,12 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
         drawing=art?`<g data-model="main">${specimen(art,anchor[0]-size/2,anchor[1]-size*.87,size)}</g>`:"";
         if(bed)drawing+=`<g data-model="companion">${specimen(bed.left,anchor[0]-size*.44,anchor[1]-size*.16,size*.30)}${specimen(bed.right,anchor[0]+size*.17,anchor[1]-size*.10,size*.23)}</g>`;
       }
-      if(art)washes.push(`<g id="wash-${d.date}" class="wash"><path d="${poly(outline)}" fill="${collection?collection.paving(d.date):'#b1c88a'}"/>${ground}</g>`);
+      if(d.spans){
+        const {dx,dz,scale}=springPlacement(d,pitch,depth);
+        const [x,z]=center,[ox,oy]=world.project(x,0,z),[nx,ny]=world.project(x+dx,art?0:.174,z+dz);
+        drawing=`<g transform="translate(${nx} ${ny}) scale(${scale}) translate(${-ox} ${-oy})">${drawing}</g>`;
+      }
+      if(art&&!d.spans)washes.push(`<g id="wash-${d.date}" class="wash"><path d="${poly(outline)}" fill="${collection?collection.paving(d.date):'#b1c88a'}"/>${ground}</g>`);
       fallback=`<defs><g class="growth" id="artwork-${d.date}">${drawing}</g></defs>`;
       figures.push(`<g id="figure-${d.date}" data-figure="${d.date}" aria-hidden="true"><use href="#artwork-${d.date}"/></g>`);
     }
@@ -86,12 +97,12 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
       const toward=q=>p.map((v,k)=>v+(q[k]-v)*.16);
       return "M"+xy(toward(before))+"L"+xy(p)+"L"+xy(toward(after));
     }).join("");
-    buttons.push(`<g class="cell" role="button" tabindex="0" data-date="${d.date}" data-tier="${tier(d.memoryCount)}" data-material="${art||""}" data-bed="${bedIndex}" aria-label="${d.date} 星期${weekdays[d.col]}，普通记忆 ${d.memoryCount} 段${d.unverifiedCount?"，其中 "+d.unverifiedCount+" 段来源待核实":""}${d.hasEntry?"，有许愿星或日记写入":""}" aria-pressed="${d.date===selected}">
+    buttons.push(`<g class="cell" role="button" tabindex="0" data-date="${d.date}" data-tier="${art?tier(d.memoryCount):""}" ${d.spans?'data-span="'+d.spans.length+'"':""} data-material="${art||""}" data-bed="${bedIndex}" aria-label="${d.date} 星期${weekdays[d.col]}，普通记忆 ${d.memoryCount} 段${d.spans?"，跨天记忆 "+d.spans.length+" 段":""}${d.unverifiedCount?"，其中 "+d.unverifiedCount+" 段来源待核实":""}${d.hasEntry?"，有许愿星或日记写入":""}" aria-pressed="${d.date===selected}">
       <path class="hit" d="${poly(hit)}" fill="transparent"/>${fallback}
       <path d="${corners}" class="selection" style="transform:translateY(${offset}px)" fill="none" stroke="#476a4e" stroke-width="2"/>
       <text class="day-number" data-col="${d.col}" text-anchor="middle" dominant-baseline="central" x="${f(pos[0])}" y="${f(pos[1])}">${d.number}</text></g>`);
   }
   base.innerHTML=strokes.join("")+washes.join("");
-  board.innerHTML=buttons.join("")+figures.join("");
+  board.innerHTML=crossings.join("")+buttons.join("")+figures.join("");
   world.syncInk(board);
 }

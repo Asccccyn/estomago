@@ -10,6 +10,7 @@ import {
   BufferAttribute, ReplaceStencilOp, Float32BufferAttribute, Vector3, BoxGeometry, CylinderGeometry, IcosahedronGeometry,
   DodecahedronGeometry, Color, Euler, Matrix4, Matrix3, Quaternion, Raycaster, Vector2
 } from "./v1/three.module.min.js";
+import {springPlacement} from "./spring-spans.js";
 import {seedOf,seeded,tier,firstTreeCount} from "./calendar.js";
 import {companionBeds} from "./art.js";
 
@@ -156,13 +157,13 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
   const choose=items=>items[Math.floor(rand()*items.length)];
   const grass=turfs[seedOf(d.date)%turfs.length];
   const x=.14, z=depth*.025;
-  if(id){
+  if(id&&!d.spans){
     b.base=0;b.kind=0;
     b.part("cube",0,.060,0,width-.067,.118,depth-.067,"#b29b75");
     b.part("cube",0,.123,0,width-.040,.037,depth-.040,"#a5b474");
     b.part("cube",0,.153,0,width-.031,.042,depth-.031,grass);
   }
-  b.base=id?top:0;b.kind=id?1:3;
+  b.base=id||d.spans?top:0;b.kind=id||d.spans?1:3;
   function tuft(px,pz,s){
     for(let j=0;j<5;j++){
       const dir=j*1.27+.14;
@@ -509,15 +510,29 @@ export class Grove {
   rebuild(layout,ids,companions){
     const active=new Set(),geos=[];
     for(const day of layout.days){
-      if(!day.memoryCount&&!day.hasEntry)continue;
-      const id=ids.get(day.date),bed=day.hasEntry?companionIndex(day.date,id,companions,this.collection):-1;
+      const id=ids.get(day.date);
+      if(!id&&!day.hasEntry)continue;
+      const bed=day.hasEntry?companionIndex(day.date,id,companions,this.collection):-1;
       const pose=this.collection?this.miniaturePose(day,id,bed):null;
       const placement=this.dateObstacles?pose.parts.map(p=>[p.x,p.z,p.scale].join(",")).join(";"):"";
-      const key=[day.date,day.memoryCount,id,bed,this.pitch,this.rows,this.depth,placement].join("/");
+      const key=[day.date,day.memoryCount,id,bed,this.pitch,this.rows,this.depth,placement,day.spans?(day.bridges.length?"bridge":"fence"):""].join("/");
       active.add(key);
       if(!this.cache.has(key)){
         const b=new PlotMesh(),[x,z]=this.cell(day.col,day.row);
-        b.plot(day.number-1,x,z);field(b,day,this.depth-.018,this.pitch-.018,id,bed,this.collection,pose);this.cache.set(key,b.geometry());
+        b.plot(day.number-1,x,z);field(b,day,this.depth-.018,this.pitch-.018,id,bed,this.collection,pose);
+        if(day.spans){
+          const {dx,dz,scale}=springPlacement(day,this.pitch,this.depth);
+          for(let i=0;i<b.position.length;i+=3){
+            b.position[i]=x+(b.position[i]-x)*scale+dx;
+            b.position[i+1]=top+(b.position[i+1]-top)*scale;
+            b.position[i+2]=z+(b.position[i+2]-z)*scale+dz;
+          }
+          for(let i=0;i<b.center.length;i+=2){
+            b.center[i]=x+(b.center[i]-x)*scale+dx;
+            b.center[i+1]=z+(b.center[i+1]-z)*scale+dz;
+          }
+        }
+        this.cache.set(key,b.geometry());
       }
       const part=this.cache.get(key);
       geos.push(part);

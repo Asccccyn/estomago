@@ -8,6 +8,7 @@ import {readEstomagoMonth} from "./calendar-entries.js";
 import {dateInkBounds} from "./date-ink.js";
 import {renderGrid} from "./paper.js";
 import {setupArrangement} from "./arrangement.js";
+import {arrangeSpringSpans} from "./spring-spans.js";
 import {Grove} from "./grove.js";
 
 const $=id=>document.getElementById(id), board=$("board");
@@ -55,7 +56,7 @@ function assignArt(){
   // One default Ferris wheel is the park's landmark. The user may choose more.
   let landmarkPlaced=false;
   for(const d of layout.days){
-    const type=tier(d.memoryCount);if(!type)continue;
+    const type=tier(d.memoryCount);if(!type||d.spanOnly)continue;
     const options=orders[type];
     let fallback;
     if(collection?.landmark&&type==="trees"&&!landmarkPlaced){fallback=collection.landmark;landmarkPlaced=true;}
@@ -89,13 +90,14 @@ function grow(el,delay=0){
 function animateMonth(){
   stopAnimation();lastTap=null;
   if(reduced.matches||document.hidden)return;
-  const cells=shuffle([...board.querySelectorAll('.cell')].filter(el=>el.dataset.tier||Number(el.dataset.bed)>=0));
+  const cells=shuffle([...board.querySelectorAll('.cell')].filter(el=>el.dataset.tier||el.dataset.span||Number(el.dataset.bed)>=0));
   const delays=new Map();
   cells.forEach((el,i)=>{
     const delay=280+i*70;delays.set(el.dataset.date,delay);
     if(world.renderer&&el.dataset.tier)run(el.querySelector(".selection"),[{transform:"translateY(0px)"},{transform:"translateY("+world.offsetY()+"px)"}],{delay,duration:360,fill:"backwards",easing:"ease-in-out"});
     run($("wash-"+el.dataset.date),[{opacity:0},{opacity:1}],{delay,duration:360,fill:"backwards",easing:"ease-out"});
     grow($("figure-"+el.dataset.date),delay+140);
+    if(el.dataset.span)run($("span-front-"+el.dataset.date),[{opacity:0},{opacity:1}],{delay,duration:360,fill:"backwards"});
   });
   world.play(delays);
 }
@@ -155,7 +157,7 @@ function swatch(key,label,graphic,active,isCompanion){
   return button;
 }
 function edit(scroll=false){
-  const d=localDay(),sw=$("swatches"),empty=$("empty"),type=d?tier(d.memoryCount):"";
+  const d=localDay(),sw=$("swatches"),empty=$("empty"),type=d&&!d.spanOnly?tier(d.memoryCount):"";
   const collection=collectionFor(month),canPair=!!d?.hasEntry;
   $("record-link").href=recordsURL(d?{date:d.date}:{});
   if(!canPair)companionPanel=false;
@@ -173,7 +175,13 @@ function edit(scroll=false){
     const note=document.createElement("small");note.className="event-origin";
     note.textContent="含 "+d.unverifiedCount+" 段来源待核实";$("edit-date").append(note);
   }
+  if(d?.spans){
+    const note=document.createElement("small");note.className="event-origin";
+    note.textContent="跨天记忆 · "+[...new Set(d.spans.map(s=>s.start.slice(5).replace("-","/")+"–"+s.end.slice(5).replace("-","/")))].join("、");
+    $("edit-date").append(note);
+  }
   if(!type&&!canPair){
+    if(d?.spans){empty.hidden=true;return;}
     if(d)empty.textContent=snapshots.get(month)?.unresolved?.has(d.date)?"当天的配饰记录暂未确认":"这天没有记忆或配饰记录";
     else if(!snapshots.has(month))empty.textContent=sourceFailures.has(month)?"本月记录暂时未能读取":"等待本月记录";
     else empty.textContent="这个月还未到来";
@@ -199,7 +207,7 @@ function edit(scroll=false){
   if(item){const a=item.getBoundingClientRect(),r=sw.getBoundingClientRect();if(a.right>r.right||a.left<r.left)sw.scrollTo({left:sw.scrollLeft+a.left-r.left-(r.width-a.width)/2,behavior:scroll&&!reduced.matches?"smooth":"auto"});}
 }
 function swap(id){
-  const d=localDay();if(!d||!catalog()[tier(d.memoryCount)]?.some(([value])=>value===id)||artByDate.get(d.date)===id)return;
+  const d=localDay();if(!d||d.spanOnly||!catalog()[tier(d.memoryCount)]?.some(([value])=>value===id)||artByDate.get(d.date)===id)return;
   overrides[d.date]=id;try{localStorage.setItem(storageKey,JSON.stringify(overrides));}catch{}
   artByDate.set(d.date,id);
   stopAnimation();
@@ -235,6 +243,7 @@ function render(animate=true){
   stopAnimation();lastTap=null;monthDate=todayInChina();nav();
   const snapshot=snapshots.get(month);
   layout=monthLayout(month,snapshot?.counts??new Map(),snapshot?monthDate:"",snapshot?.writtenDays,snapshot?.unverifiedCounts);
+  if(!collectionFor(month))arrangeSpringSpans(layout.days,snapshot?.spans??[]);
   artByDate=assignArt();
   if(!layout.days.some(d=>d.date===selected)){
     const last=[...layout.days].reverse();
@@ -343,7 +352,7 @@ async function refreshMonth(){
   function display(snapshot,animate){
     if(epoch!==loadEpoch)return;
     if(!snapshot.eventsReady&&previous){
-      snapshot.counts=previous.counts;snapshot.unverifiedCounts=previous.unverifiedCounts;
+      snapshot.counts=previous.counts;snapshot.unverifiedCounts=previous.unverifiedCounts;snapshot.spans=previous.spans;
     }
     for(const date of snapshot.unresolved)if(previous?.writtenDays.has(date))snapshot.writtenDays.add(date);
     sourceFailures.delete(period);snapshots.set(period,snapshot);render(animate);
