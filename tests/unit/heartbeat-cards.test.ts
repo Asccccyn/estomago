@@ -359,4 +359,23 @@ test('日记标读队列：停机中断不污染退避，单飞期间新送达�
     ['d-concurrent', 'acked'],
     ['d-shutdown', 'acked'],
   ]);
+  await rt2.stopDiaryReads();
+  for (let i = 1; i <= 11; ++i) enqueue('batch-' + String(i).padStart(2, '0'));
+  const attempts: string[] = [];
+  const rt3 = new HeartbeatRuntime(db, null, null as any, null as any, null as any, null as any, {
+    memory: {
+      diaryGet: async (id) => {
+        attempts.push(id);
+        return id === 'batch-11' ? { ok: true, httpStatus: 200, result: { memory_id: id, unread: false } }
+          : { ok: false, httpStatus: 503, code: 'TEMPORARY' };
+      },
+    } as any,
+  });
+  await rt3.recoverDiaryReads();
+  await rt3.stopDiaryReads();
+  assert.equal(attempts.length, 11);
+  assert.equal(new Set(attempts).size, 11);
+  assert.equal(attempts.at(-1), 'batch-11');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM outbox WHERE payload_ref LIKE 'batch-%' AND state='pending' AND attempt=1").get()?.n, 10);
+  assert.equal(db.prepare("SELECT state FROM outbox WHERE payload_ref='batch-11'").get()?.state, 'acked');
 });

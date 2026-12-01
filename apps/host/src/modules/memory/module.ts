@@ -25,8 +25,8 @@ export function memoryHoldDefinition(): HostToolSpec {
         type: 'object',
         properties: {
           original_title: { ...HOLD_INPUT.properties.original_title, description:'记忆标题（长度按 Unicode 码点计）' },
-          categories: {type:HOLD_INPUT.properties.categories.type,items:{...HOLD_INPUT.properties.categories.items,enum:HOLD_INPUT.properties.categories.items.enum.filter((category:string)=>category!=='diary')},minItems:1,
-            description:HOLD_INPUT.properties.categories.description.replace('diary、reloplay 各自单分类隔离。','reloplay 单分类隔离。').replace(/；diary=[^；]*/,'')+'。成篇日记请用 diary_write。'},
+          categories: {type:HOLD_INPUT.properties.categories.type,items:HOLD_INPUT.properties.categories.items,minItems:1,
+            description:HOLD_INPUT.properties.categories.description+'。成篇日记请用 diary_write。'},
           text: { ...HOLD_INPUT.properties.text, description: HOLD_INPUT.properties.text.description },
           plan_ids: { ...HOLD_INPUT.properties.plan_ids },
           plan_due_at: { ...HOLD_INPUT.properties.plan_due_at },

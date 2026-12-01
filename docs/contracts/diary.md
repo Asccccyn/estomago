@@ -1,12 +1,12 @@
 # 双作者日记与开窗携带
 
-Mariposa 保存日记正本，当前使用 schema v49 和 132 项能力合同。estómago 的网页、模型工具、独立日记心跳源、日历与开窗资料通过 Mari 读写。双作者日记发布于 est 聊天库 v96。后续双向新动态开发基线使用 v97。窗口保留开窗时实际携带的日记。配套提交见 README。
+Mariposa 保存日记正本。2026-12-01 待发布构建使用 Mariposa v50、estómago 聊天库 v98 和同一份 132 项能力合同。est 提供网页、模型工具、窗口去重、提醒和日历映射。
 
 ## 内容与身份
 
-- 宿主用户和char都可以写新日记、修改任一方的日记、选择或取消任一方日记的 pin。
+- 宿主用户和char都可以写新日记、编辑自己所写的日记、选择或取消任一方日记的 pin。
 - 创建时由 Mariposa 确定作者和真实写入时间。`written_date` 由 `created_at` 按上海时区派生；正文可以回忆过去，写入日期不能回填。编辑原位覆写（不保留旧版本行），保留原作者和创建时间，并记录实际编辑人。
-- 日记支持可选轻量自由心情 `mood`（≤200 字符，与普通记忆心情解耦；编辑传空串清空、缺席保留）和可选 `our_words`（每条含说话人与文字，不要求关联聊天原文；编辑省略保留原组，提供数组则更新整组，已有条目可带 `word_id`）。
+- 日记支持可选心情文字 `mood`（≤200 字符，历史心情只保留文字字段，清除旧标签；编辑传空串清空、缺席保留）和可选 `our_words`（每条含说话人与文字，独立于聊天原文；编辑省略保留原组，提供数组则更新整组，已有条目可带 `word_id`）。
 - 已读/未读双向对称按阅读者记录：写完和修改对操作者本人算已读，对另一方初始未读；修改不重置对方的已读态。用户网页经 `memory.diary.owner.{list,get}` 以 `qiaosheng` 身份阅读，模型经 `memory.diary.{list,get}` 以 `jiaming` 身份阅读，互不串用。
 - 编辑必须提交 `expected_version`，冲突返回当前版本，不覆盖并发修改。
 - 删除适用对称生命周期：作者删除自己写的日记直接物理删除（同事务清理 `diary_pins`/`diary_reads`/`diary_moods`/子表）；删除对方写的日记须填 `reason` 发起申请，由原作者 `approve` 物理删除或 `reject`（必填 `rejection_reason`），发起方可 `withdraw` 撤回待审批申请。取消 pin 只取消携带、不删除日记。
@@ -19,9 +19,10 @@ Mariposa 保存日记正本，当前使用 schema v49 和 132 项能力合同。
 | `GET /api/v1/calendar/diary` | `memory.diary.owner.list` | 支持 `author`、`pinned`、`unread_only` 与游标分页，返回 `pin_summary` 及宿主用户侧已读态 |
 | `GET /api/v1/calendar/diary/:id` | `memory.diary.owner.get` | 读取完整正文、自由心情、原话、版本；默认标已读（支持 `mark_read=false`） |
 | `POST /api/v1/calendar/diary` | `memory.diary.owner.create` | 已鉴权 owner 路由，作者固定为宿主用户，支持 `mood` / `our_words` |
-| `PATCH /api/v1/calendar/diary/:id` | `memory.diary.owner.update` | 已鉴权 owner 路由，原位覆写，保留原作者 |
+| `PATCH /api/v1/calendar/diary/:id` | `memory.diary.owner.update` | 仅宿主用户本人作品可编辑，保留原 ID、作者与创建日 |
 | `POST /api/v1/calendar/diary/:id/pin` | `memory.diary.owner.pin` | 已鉴权 owner 路由，body 为 `{pinned: boolean}` |
 | `DELETE /api/v1/calendar/diary/:id`（兼容 `POST /:id/delete`） | `memory.diary.owner.delete` | 删自己直删；删对方须带 `{reason}` 发起审批 |
+| `POST /api/v1/calendar/diary/operation` | 原写能力的 HTTP 回执查证 | 请求携带原动作和 Idempotency-Key |
 | `GET /api/v1/calendar/diary/delete-requests` | `memory.diary.owner.delete.list` | 支持 `status` / `memory_id` / `role`（`all`/`approver`/`requester`） |
 | `POST /api/v1/calendar/diary/delete-requests/:requestId/decide` | `memory.diary.owner.delete.decide` | 审批对方申请：`{decision: 'approve'\|'reject', rejection_reason?}` |
 | `POST /api/v1/calendar/diary/delete-requests/:requestId/withdraw` | `memory.diary.owner.delete.withdraw` | 撤回自己发起的 `pending` 申请 |
@@ -31,11 +32,11 @@ Mariposa 保存日记正本，当前使用 schema v49 和 132 项能力合同。
 | `diary_pin` | `memory.diary.pin` | 选择或取消下一窗携带 |
 | `diary_delete` | `memory.diary.delete*` | `action=delete/requests/decide/withdraw`；`reason`/`rejection_reason` 接入字面汉字守卫 |
 
-网页写入必须带 `Idempotency-Key`；模型写动作必须带 `idempotency_key`。网络中断、服务端错误或尚未确认的执行结果需要沿用同一键和同一份内容重试。首次提交遭遇请求体超限（413）可直接缩短草稿。确认时若遇限流，仍保留首次操作键及内容；Mari 对该操作键返回事务回滚证明后，页面才重新开放编辑。版本冲突可读回最新版本，保留草稿对照修订。重放返回已存在日记的标识时，继续编辑该正本；若该日记后续已物理删除，返回 `OPERATION_REPLAY_STALE`（`deleted: true`）。
+网页写入带 `Idempotency-Key`，模型写入带 `idempotency_key`。页面在发送前保存原动作、请求、键与必要草稿，并用实际请求信封的 UTF-8 字节数预检。未知结果可用原键的小请求查询。未知态中的 413 仍保留原请求和可复制草稿。回执缺失维持待确认，业务拒绝以该键的事务证明结束。目标后续变化时先读取现态。
 
-审批重试沿用原决定、理由及操作键。请求重放回传当前 `status` 和 `deleted`。正本已删时，编辑器保留可复制、可关闭的草稿。列表游标含 `created_at` 和 `memory_id`，网页续页原样传回排序键；首篇或页尾被删除仍能定位下一页。
+同一审批申请共用一条在途记录。审批和撤回沿用原决定、理由与操作键。申请回执包含目标日记、申请身份和当前状态。列表分页携带 `created_at` 与 `memory_id`。
 
-Mari v49 仅解除历史日记的原文及话语来源，保留话语、原始消息与普通桶绑定。自动来源绑定任务跳过日记，包括恢复中的旧任务。未知作者可翻阅、编辑，系统无法替未知作者批准删除。普通桶继续执行原有申请、审批和五域关联检查。
+Mari v50 从历史创建时间统一写入日，清理日记的来源残留与旧心情标签。既有正文、心情文字、话语、原始聊天和普通记忆绑定均保留。作者待核实的日记仍可阅读。
 
 网页 payload 和模型 schema 都不接受作者、写入日期或 actor。owner 专属能力及 `memory.diary.calendar` 只在 Mariposa 明确授权的 `estomago_builtin` 宿主 HTTP 绑定中可用，既不向 MCP 暴露，也不接受 MCP 调用。v96 发布基线的基础目录有 62 项，其中 D 组 45 项，四个日记工具都在 D 组。
 
@@ -46,10 +47,16 @@ Mari v49 仅解除历史日记的原文及话语来源，保留话语、原始�
 - `diary_read(action=get)` 仅返回 `memory_id`、`version`、`text`、`mood?`、`our_words?`（不再重复返回标题/日期等列表已见字段，不裁切正文）。
 - 网页前端编辑器遵循 AGENTS §5 输入法规则：检测 `isComposing` 并在单行标题/心情框拦截裸回车，使用 `Cmd/Ctrl+Enter` 提交。
 
+## 创建提醒
+
+现有 partner-activity 以 Mariposa 首次创建事实汇集另一位接收者的提醒。编辑沿用原提醒。网页打开单条提醒或模型通过 `partner_activity_list(receipt=...)` 打开后完成该条；相关日记正文和删除申请操作由各自入口处理。提示实际送达只更新投递进度，每次仅记录已展示条目。v98 延续原收件人、回执与已完成状态。
+
 ## 开窗、心跳与日历边界
 
 - **召回与普通心跳排除**：所有日记都退出普通召回和近三日 `memory_days`。每日普通 `memory` 心跳从 `memory.list` 抽取记忆时继续排除 `categories` 含 `diary` 的条目。
 - **独立日记心跳源**：库迁移 **v96** 与心跳合约新增独立 `diary` 心跳源（`mariposa:diary:<id>`），与 `memory` 心跳彻底隔离：从全部日记池抽卡，卡面预算上限 **64 KiB**；抽卡绑定阶段 `markRead: false`（未实际展开不消耗未读），仅在提供方确认收到卡片后对char标读。交付凭据与标读待办在 est 同一事务落盘，Mari 暂时不可用时跨重启补记；心跳时间线区分自删、申请、批准、拒绝和撤回，查询 `requests` 只读。抽卡遍历至末页，候选和实际结果共用 64 KiB 上限，同时遵守本轮剩余结果预算。
+- **当前窗口资格**　同一天复用固定卡组，展示号码、领取及发送前均按活动模型窗口核对稳定日记 ID。证据来自实际送达的正文工具结果、开窗正文、已交付心跳卡和当前有效轨迹中的成功写操作。新窗独立比较。主动阅读保持可用。
+- **来源冷静期**　以卡面实际送达的 `delivered_at` 维持 30 天和既有在途保护。日常聊天复用同一交付合同。预留话原卡一次交付后永久出池，首次真实回复的既有例外继续生效。
 - **日历同步**：`calendar-routes.ts` 将 `diary` 从 `EXCLUDED_CALENDAR_SOURCES` 移除并在 `DEFAULT_CALENDAR_REGISTRY` 注册 `diaryAdapter`（`['special_dates', 'memory', 'diary', 'plans', 'stars']`），按上海 `written_date` 呈现日记并包含心跳期间写入的日记。月视图在日期数字旁以紧凑小图标标注许愿星与日记。
 - **开窗 pin 携带**：只有 pin 集合通过 Mariposa `bootstrap.get(profile=estomago)` 的 `diaries` 段进入开窗，每篇携带完整标题、写入日、自由心情 `mood`、正文与 `our_words`。该段包含 `items/count/total/next_cursor` 与两个名额上限；首包没有足够字节时可返回空 items 和 `diaries_offset=0`，宿主继续取页。
   - 日记列表续页用 `bootstrap.next(section=diaries)`；正文、原话和超长历史心情沿既有 `section=memory_item` 协议续取。
@@ -57,7 +64,7 @@ Mari v49 仅解除历史日记的原文及话语来源，保留话语、原始�
   - 续页必须属于同一快照和资源。pin、自由心情、正文或原话变化导致快照失效时，整包重建；超时、分页上限或局部缺段如实披露，不把不完整正文缓存为完整。日记不会计入普通召回的已送达覆盖范围。
   - 成功开出的窗口冻结其开窗资料，之后改 pin 在下一窗生效。准备或提交失败尚未形成真实窗口；重试前清理该会话的 pending 缓存，重新读取当前 pin 集合，不能沿用失败前的选择。
 
-实现落点为 `modules/memory/diary.ts`、`capabilities/model-arguments.ts`、`server/routes/diary.ts`、`server/calendar-routes.ts`、`modules/heartbeat/{sources,actions}.ts`、`integrations/mariposa/{client,bootstrap-pages}.ts`、`runtime/window-bootstrap.ts` 和 `runtime/supervisor.ts`。网页模块由 `server/home-assets.ts` 注册 `/home/diary-notebook.js`，日历展示位于 `apps/web/src/home/{calendar.html,calendar.js}`。
+实现落点为 `modules/memory/diary.ts`、`capabilities/model-arguments.ts`、`server/routes/diary.ts`、`server/calendar-routes.ts`、`modules/heartbeat/{sources,actions}.ts`、`integrations/mariposa/{client,bootstrap-pages}.ts`、`runtime/window-bootstrap.ts` 和 `runtime/supervisor.ts`。网页模块由 `server/home-assets.ts` 注册日记本和操作确认模块，日历展示位于 `apps/web/src/home/{calendar.html,calendar.js}`。
 
 双向提醒通过已有日记列表的 `references_only=true` 模式取回对方实际创建或修订的日记引用。提示送达后，收件人仍可选择何时打开正文。[双向新动态与共读划线裁定](../../README.md#双向新动态与共读划线裁定)
 

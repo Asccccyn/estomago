@@ -9,8 +9,9 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { assembleTestTools, makeDb, tempRoot, writeApprovedIdentity, readyRuntimePatch } from '../helpers.ts';
+import { assembleTestTools, makeDb, makeFixtureToolsResident, tempRoot, writeApprovedIdentity, readyRuntimePatch } from '../helpers.ts';
 import { DatabaseSync } from 'node:sqlite';
+import { Readable } from 'node:stream';
 import { RotationReviewService } from '../../apps/host/src/context/rotation-review.ts';
 import { HoldCheckpointService } from '../../apps/host/src/memory/hold-checkpoint.ts';
 import { WindowTrajectoryService } from '../../apps/host/src/runtime/window-trajectory.ts';
@@ -21,12 +22,15 @@ import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { MariposaClient } from '../../apps/host/src/integrations/mariposa/client.ts';
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
 import { WindowBootstrapMachine } from '../../apps/host/src/runtime/window-bootstrap.ts';
+import { OpenRouterRunner } from '../../apps/host/src/runtime/runner-openrouter.ts';
+import { HeartbeatCards, type HeartbeatSource } from '../../apps/host/src/modules/heartbeat/service.ts';
+import { windowDiaryIds } from '../../apps/host/src/memory-surfacing/window-coverage.ts';
 
 import { HeartbeatRuntime, heartbeatBusinessDate } from '../../apps/host/src/modules/heartbeat/runtime.ts';
 import { MessageService } from '../../apps/host/src/messages/service.ts';
 import { EventService } from '../../apps/host/src/events/service.ts';
 
-const MARIPOSA_DIR = '/Users/owner/Projects/mariposa';
+const MARIPOSA_DIR = path.resolve(import.meta.dirname, '../../../mariposa');
 const SUPERPOSITION_DIR = '/Users/owner/Projects/superposition';
 const MARIPOSA_PY = path.join(MARIPOSA_DIR, '.venv/bin/python');
 const SUPERPOSITION_PY = path.join(SUPERPOSITION_DIR, '.venv/bin/python');
@@ -215,14 +219,10 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   assert.equal(memNormal.ok, true);
   const normalMemId = memNormal.receipt!.memory_id;
 
-  const memDiary = await mChat.memoryHold({
-    operationId: 'cross-op-diary-1',
-    holdPayload: {
-      original_title: 'char的一篇日记', text: '今天的日记正文', categories: ['diary'],
-      creation_mode: 'contemporaneous',
-    },
-  });
-  assert.equal(memDiary.ok, true);
+  const memDiary = await mChat.diaryWrite('create', {
+    original_title: 'char的一篇日记', text: '今天的日记正文',
+  }, 'cross-op-diary-1');
+  assert.ok(memDiary.ok);
 
   const memPlan = await mChat.memoryHold({
     operationId: 'cross-op-plan-1',
@@ -368,8 +368,8 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
 
   // 7. E 独立日记入口按作者可读
   const diaryJm = await getJson('/api/v1/calendar/diary?author=jiaming');
-  assert.equal((diaryJm.items as Array<{ memory_id: string }>)[0]!.memory_id, memDiary.receipt!.memory_id);
-  const diaryFull = await getJson(`/api/v1/calendar/diary/${encodeURIComponent(memDiary.receipt!.memory_id)}`);
+  assert.equal((diaryJm.items as Array<{ memory_id: string }>)[0]!.memory_id, memDiary.result.memory_id);
+  const diaryFull = await getJson(`/api/v1/calendar/diary/${encodeURIComponent(memDiary.result.memory_id)}`);
   assert.equal(diaryFull.text, '今天的日记正文');
   assert.equal(diaryFull.author, 'jiaming');
 });
@@ -457,19 +457,24 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   assert.ok(calDay.items.some(item => item.memory_id === q.memory_id && item.mood === '轻松又想笑'));
   assert.ok(calDay.items.some(item => item.memory_id === j.output.memory_id && item.mood === '沉静思念'));
 
-  const edited = await call('diary_write', { action: 'update', memory_id: q.memory_id, expected_version: q.version,
-    text: 'char修订了这篇，原作者仍然是宿主用户。', idempotency_key: 'cross-diary-char-edit' });
-  assert.ok(edited.ok, JSON.stringify(edited.output));
-  assert.equal(edited.output.author, 'qiaosheng');
-  assert.equal(edited.output.created_at, undefined, '模型包只保留日记需要的字段');
-  assert.equal(edited.output.date_confidence, undefined);
-  const original = await m.diaryGet(String(q.memory_id), { markRead: false });
-  assert.ok(original.ok);
-  assert.equal(original.result.created_at, q.created_at);
-  assert.equal(edited.output.written_date, q.written_date);
-  await owner('PATCH', `/${j.output.memory_id}`, { expected_version: j.output.version, original_title: '她改过标题的日记' }, 'cross-diary-owner-edit');
-  await owner('PATCH', `/${j.output.memory_id}`, { expected_version: 2, text: '不应写入' }, 'cross-diary-bad-origin', 403, 'https://untrusted.invalid');
-  const stale = await owner('PATCH', `/${q.memory_id}`, { expected_version: q.version, text: '不能覆盖新版本' }, 'cross-diary-stale', 409);
+  const forbiddenEdit = await call('diary_write', { action: 'update', memory_id: q.memory_id, expected_version: q.version,
+    text: 'char无权修订这篇日记', idempotency_key: 'cross-diary-char-edit-forbidden' });
+  assert.equal(forbiddenEdit.ok, false);
+  assert.equal(forbiddenEdit.output.error_code, 'OWNER_MISMATCH');
+  const edited = await call('diary_write', { action: 'update', memory_id: j.output.memory_id, expected_version: j.output.version,
+    original_title: 'char编辑自己的日记', idempotency_key: 'cross-diary-char-edit' });
+  assert.ok(edited.ok);
+  assert.equal(edited.output.author, 'jiaming');
+  assert.equal(edited.output.created_at, undefined);
+  assert.equal(edited.output.written_date, j.output.written_date);
+  const qEdited = await owner('PATCH', '/' + q.memory_id, { expected_version: q.version, text: '宿主用户修改自己的日记' }, 'cross-diary-owner-self-edit');
+  assert.equal(qEdited.created_at, q.created_at);
+  const verified = await owner('POST', '/operation', { action: 'update' }, 'cross-diary-owner-self-edit');
+  assert.equal(verified.version, qEdited.version);
+  const unauthorized = await owner('PATCH', '/' + j.output.memory_id, { expected_version: edited.output.version, original_title: '不允许更改' }, 'cross-diary-owner-edit', 403);
+  assert.equal(unauthorized.error.code, 'OWNER_MISMATCH');
+  await owner('PATCH', '/' + j.output.memory_id, { expected_version: 2, text: '不应写入' }, 'cross-diary-bad-origin', 403, 'https://untrusted.invalid');
+  const stale = await owner('PATCH', '/' + q.memory_id, { expected_version: q.version, text: '不能覆盖新版本' }, 'cross-diary-stale', 409);
   assert.equal(stale.error.detail.diary_operation_status, 'not_committed');
   const charPin = await call('diary_pin', { memory_id: q.memory_id, pinned: true, idempotency_key: 'cross-diary-char-pin' });
   assert.ok(charPin.ok, JSON.stringify(charPin.output));
@@ -487,7 +492,7 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   const machine = new WindowBootstrapMachine({ bootstrap: m, config: buildConfig({}), events: { publish() {} } as never });
   const opening = await machine.windowBootstrap('actual-diary-opening');
   assert.ok(opening?.includes('__LONG_DIARY_END__'));
-  assert.ok(opening?.includes('char修订了这篇'));
+  assert.ok(opening?.includes('宿主用户修改自己的日记'));
   assert.ok(opening?.includes('没有绑定聊天原文的摘录'));
   assert.ok(opening?.includes('写入日期'));
   assert.ok(opening?.includes('心情：轻松又想笑'), 'pin 开窗携带必须包含自由心情');
@@ -495,7 +500,7 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   for (const word of words) assert.ok(opening?.includes(word.text), '长句续段与同说话人多句必须逐字无损');
   assert.ok(!opening?.includes('日记未全载'));
   const revised = await owner('PATCH', `/${q.memory_id}`, {
-    expected_version: edited.output.version, text: '下一窗可见的修订', our_words: [],
+    expected_version: qEdited.version, text: '下一窗可见的修订', our_words: [],
   }, 'cross-diary-edit-after-freeze');
   assert.equal(revised.author, q.author);
   assert.equal(revised.written_date, q.written_date);
@@ -518,7 +523,7 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   const next = await machine.windowBootstrap('next-diary-opening');
   assert.ok(!next?.includes('__LONG_DIARY_END__'));
   assert.ok(next?.includes('下一窗可见的修订'));
-  assert.ok(!next?.includes('char修订了这篇') && !next?.includes('没有绑定聊天原文的摘录'));
+  assert.ok(!next?.includes('宿主用户修改自己的日记') && !next?.includes('没有绑定聊天原文的摘录'));
   const still = await m.diaryGet(String(j.output.memory_id), { markRead: false });
   assert.ok(still.ok);
   assert.equal(still.result.text, text, '取消pin不删除日记');
@@ -561,6 +566,7 @@ test('独立日记心跳交付 30 KB：校验与预算拒绝保留未读，确�
   db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE',datetime('now'),datetime('now'))").run(windowId, roomId);
   db.prepare("UPDATE turns SET state='running',started_at=datetime('now') WHERE id=?").run(turnId);
   db.prepare("UPDATE attempts SET state='running',window_id=?,started_at=datetime('now') WHERE id=?").run(windowId, attemptId);
+  db.prepare('UPDATE conversations SET active_window_id=? WHERE id=?').run(windowId, roomId);
 
   const { tools, registry } = assembleTestTools({ db, mariposa: m, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db) });
   freezeWindowTools(db, windowId, registry.currentCatalog(), 'direct', { diary_delete: 'C' });
@@ -659,8 +665,122 @@ test('历史的长心情通过 Mari 分节完整进入 est 开窗', { skip: !CAN
   assert.doesNotMatch(opening, /分节未全载|日记未全载/);
 });
 
-test('日记首次保存的两级大小限制都返回 413，并保留同一操作键供缩短后保存', { skip: !CAN_RUN_CROSS_REPO }, async () => {
-  const headers = { Cookie: cookie, Origin: eBase, 'Content-Type': 'application/json', 'Idempotency-Key': 'diary-size-check' };
+test('实际提供方续请求按同窗写入、已载 pin 与主动读过滤日记抽卡', { skip: !CAN_RUN_CROSS_REPO }, async t => {
+  const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' });
+  const root = tempRoot('est-diary-window-');
+  writeApprovedIdentity(root);
+  type Call = { id: string; name: string; args: Record<string, unknown> };
+  type WireMessage = { role: string; tool_call_id?: string; content: unknown };
+  let calls: Call[] = [];
+  let wireSequence = 0;
+  let onRequest: (() => void) | undefined;
+  let wire: WireMessage[] = [];
+  const runner = new OpenRouterRunner({ providerOnly:['anthropic'], allowFallbacks:false, requireParameters:true, retryMax:0 }, async payload => {
+    wire = payload.messages as WireMessage[];
+    onRequest?.();
+    onRequest = undefined;
+    const delta = calls.length && !wire.some(message => message.tool_call_id === calls[0]!.id)
+      ? { tool_calls:calls.map((call,index) => ({index,id:call.id,type:'function',function:{name:call.name,arguments:JSON.stringify(call.args)}})) }
+      : { content:'合成回合完成' };
+    return { status:200, headers:new Headers(), body:Readable.from([
+      'data: ' + JSON.stringify({id:'fixture-diary-'+(++wireSequence),choices:[{delta}]}) + '\n\n',
+      'data: ' + JSON.stringify({choices:[{delta:{},finish_reason:'tool_calls' in delta ? 'tool_calls' : 'stop'}],
+        usage:{prompt_tokens:1400,completion_tokens:10,total_tokens:1410}}) + '\n\n',
+      'data: [DONE]\n\n',
+    ]) };
+  });
+  const ready = readyRuntimePatch();
+  const options = { stateRoot:root, logDir:null, bind:'127.0.0.1', port:0, runnerOverride:runner, config:buildConfig({
+    ...ready, runtime:{...ready.runtime,provider:'mock',tool_schema_mode:'direct'}, openrouter:{model:'anthropic/claude-diary-fixture'},
+    integrations:{mariposa:{base_url:mBase,credential_ref:'CROSS_M_TOKEN',archive_credential_ref:null,contract_version:null}},
+  }) };
+  let local = await Host.create(options);
+  let stopped = false;
+  t.after(async () => { if (!stopped) await local.stop(); fs.rmSync(root,{recursive:true,force:true}); });
+  makeFixtureToolsResident(local.db,['diary_read','diary_write','heartbeat_draw','partner_activity_list']);
+  const create = async (key:string, text:string) => {
+    const result = await m.diaryWrite('create',{original_title:key,text},'window-'+key,true);
+    assert.ok(result.ok);
+    return {id:String(result.result.memory_id), revision:Number(result.result.version)};
+  };
+  const pinned = await create('携带合成日记','实际携带的正文');
+  const target = await create('取卡竞态日记','主动阅读的唯一正文');
+  assert.ok((await m.diaryWrite('pin',{memory_id:pinned.id,pinned:true},'window-pin',true)).ok);
+  const fillers = await Promise.all(Array.from({length:7},(_,i)=>create('基础候选'+i,'其他候选正文'+i)));
+  const out = (id:string) => JSON.parse(String(wire.find(message => message.tool_call_id === id)?.content));
+  const chat = async (label:string, nextCalls:Call[], prepare?: (turnId:string)=>void) => {
+    calls = nextCalls;
+    const turn = local.messages.submitUserMessageWithTurn({conversationId:'primary',content:'合成输入 '+label,clientMessageId:label});
+    if (prepare) onRequest = () => prepare(turn.turnId);
+    local.supervisor.enqueue(turn.turnId);
+    await local.supervisor.waitIdle();
+    assert.equal(local.db.prepare('SELECT state FROM turns WHERE id=?').get(turn.turnId)?.state,'completed');
+  };
+  await chat('diary-window-write',[
+    {id:'window-list',name:'diary_read',args:{action:'list',include_read:true}},
+    {id:'window-write',name:'diary_write',args:{action:'create',original_title:'char写过',text:'char本窗生成过',idempotency_key:'window-model-create'}},
+  ]);
+  const written = {id:String(out('window-write').memory_id), revision:Number(out('window-write').version)};
+  const wid = local.windows.activeWindow('primary')!.id;
+  assert.ok(windowDiaryIds(local.db,wid).has(written.id));
+  assert.ok(windowDiaryIds(local.db,wid).has(pinned.id));
+  assert.equal(windowDiaryIds(local.db,wid).has(target.id),false,'目录与新动态没有正文');
+  const reminder = local.db.prepare("SELECT receipt FROM partner_activity_delivery WHERE viewer='jiaming' AND item_key=?")
+    .get('diary:'+target.id)?.receipt;
+  assert.equal(typeof reminder,'string');
+  await chat('diary-window-reminder',[{id:'window-reminder',name:'partner_activity_list',args:{receipt:reminder}}]);
+  assert.equal(out('window-reminder').related_content.arguments.memory_id,target.id);
+  assert.equal(windowDiaryIds(local.db,wid).has(target.id),false);
+  const afterOpen = await m.diaryGet(target.id,{markRead:false});
+  assert.ok(afterOpen.ok && afterOpen.result.unread === true,'打开提醒后正文仍未读');
+  await chat('diary-window-edit',[{id:'window-edit',name:'diary_write',args:{action:'update',
+    memory_id:written.id,expected_version:written.revision,text:'同一篇日记的新修订',idempotency_key:'window-model-update'}}]);
+  assert.equal(out('window-edit').memory_id,written.id);
+  assert.equal(out('window-edit').version,++written.revision);
+  let cards = new HeartbeatCards(local.db);
+  const businessDate = heartbeatBusinessDate();
+  const sources = [written,target,pinned,...fillers].map(diary => ({
+    ...diary,kind:'diary',namespace:'mariposa',identity:'mariposa:diary:'+diary.id,permissionScope:'primary',
+  }) satisfies HeartbeatSource);
+  await chat('diary-window-numbers',[{id:'window-numbers',name:'tool_define',args:{name:'heartbeat_draw'}}], turnId => {
+    assert.ok(cards.beginChat({turnId,conversationId:'primary',businessDate,candidates:sources}));
+  });
+  assert.deepEqual(out('window-numbers').available_card_numbers,[2,4,5,6,7,8,9,10]);
+  await chat('diary-window-race',[
+    {id:'window-race-draw',name:'heartbeat_draw',args:{card_number:2}},
+    {id:'window-race-read',name:'diary_read',args:{action:'get',memory_id:target.id}},
+  ]);
+  assert.equal(out('window-race-draw').error_code,'HEARTBEAT_DIARY_ALREADY_IN_WINDOW');
+  assert.equal(out('window-race-read').text,'主动阅读的唯一正文');
+  assert.ok(windowDiaryIds(local.db,wid).has(target.id));
+  assert.deepEqual({...local.db.prepare(`SELECT o.state,o.delivered_at,c.invalid_reason FROM heartbeat_draw_operations o
+    JOIN heartbeat_cards c USING(deck_id,card_number) WHERE o.operation_id='window-race-draw'`).get()},
+    {state:'not_dispatched',delivered_at:null,invalid_reason:null});
+  await chat('diary-window-reread',[{id:'window-reread',name:'diary_read',args:{action:'get',memory_id:target.id}}]);
+  assert.equal(out('window-reread').text,'主动阅读的唯一正文');
+  await local.stop();
+  stopped = true;
+  local = await Host.create(options);
+  stopped = false;
+  cards = new HeartbeatCards(local.db);
+  assert.equal(local.windows.activeWindow('primary')?.id,wid);
+  assert.ok(windowDiaryIds(local.db,wid).has(target.id));
+  assert.ok(windowDiaryIds(local.db,wid).has(written.id));
+  calls = [];
+  await local.supervisor.manualRotate('primary',wid);
+  const selected = await local.supervisor.selectionConfirm({
+    conversationId:'primary',windowId:wid,items:[],explicitEmpty:true,idempotencyKey:'window-empty-selection',
+  });
+  assert.ok(selected.ok && selected.rotated && selected.windowId,JSON.stringify(selected));
+  assert.notEqual(selected.windowId,wid);
+  await chat('diary-new-window-numbers',[{id:'window-new-numbers',name:'tool_define',args:{name:'heartbeat_draw'}}]);
+  assert.ok(out('window-new-numbers').available_card_numbers.includes(2));
+  assert.ok(!out('window-new-numbers').available_card_numbers.includes(3),'新窗自己再次携带的 pin 已知');
+  assert.equal(cards.getDeck('primary',businessDate)!.id, cards.getDeck('primary',businessDate,windowDiaryIds(local.db,selected.windowId))!.id);
+});
+
+test('日记首次保存的两级大小限制都返回 413，拒绝不会伪造原保存回执', { skip: !CAN_RUN_CROSS_REPO }, async () => {
+  const headers = { Cookie: cookie, Origin: eBase, 'Content-Type': 'application/json', Connection:'close', 'Idempotency-Key': 'diary-size-check' };
   const url = eBase + '/api/v1/calendar/diary';
   const post = (text: string) => fetch(url, { method: 'POST', headers, body: JSON.stringify({ original_title: '大小校验', text }) });
   for (const [size, code] of [[2.1, 'BODY_TOO_LARGE'], [5.1, 'payload_too_large']] as const) {
@@ -668,6 +788,8 @@ test('日记首次保存的两级大小限制都返回 413，并保留同一操�
     assert.equal(response.status, 413);
     assert.equal((await response.json() as { error: { code: string } }).error.code, code);
   }
+  const unknown = await fetch(url + '/operation',{ method:'POST', headers, body:JSON.stringify({action:'create'}) });
+  assert.deepEqual(await unknown.json(), {diary_operation_status:'unknown'});
   const saved = await post('缩短后的正文');
   assert.equal(saved.status, 200);
   const item = await saved.json() as { memory_id: string; text: string };

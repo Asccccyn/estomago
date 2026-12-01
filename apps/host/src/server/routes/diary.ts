@@ -2,6 +2,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ClientBodyError, json, readJson } from '../http-leaf.ts';
 import type { RequestDeps } from '../http.ts';
+import type { DiaryWriteAction } from '../../integrations/mariposa/client.ts';
+
+const writeActions: readonly string[] = ['create', 'update', 'pin', 'delete', 'delete.decide', 'delete.withdraw'];
 
 export async function handleDiaryRoutes(req: IncomingMessage, res: ServerResponse, d: RequestDeps, route: string, url: URL): Promise<void> {
   const client = d.calendarMariposa;
@@ -58,11 +61,19 @@ export async function handleDiaryRoutes(req: IncomingMessage, res: ServerRespons
       }
       const mid = url.searchParams.get('memory_id') || undefined;
       result = await m.diaryDeleteList({ status, memory_id: mid, role }, true);
+    } else if (route === 'POST /api/v1/calendar/diary/operation') {
+      const key = req.headers['idempotency-key'];
+      const body = await readJson(req, d, 1024) as { action?: unknown };
+      if (typeof key !== 'string' || !key.trim() || key.length > 256
+        || typeof body?.action !== 'string' || !writeActions.includes(body.action)) {
+        return json(res, 400, { error: { code: 'bad_request', message: '请提供原操作的动作及 Idempotency-Key。' } });
+      }
+      result = await m.diaryOperationReceipt(body.action as DiaryWriteAction, key);
     } else if (match?.[1] === 'GET' && !match[3]) {
       const rawMark = url.searchParams.get('mark_read');
       result = await m.diaryGet(memoryId, { owner: true, markRead: rawMark !== 'false' });
     } else {
-      const action: 'create' | 'update' | 'pin' | 'delete' | 'delete.decide' | 'delete.withdraw' | null =
+      const action: DiaryWriteAction | null =
         route === 'POST /api/v1/calendar/diary' ? 'create'
           : match?.[1] === 'PATCH' && !match[3] ? 'update'
             : match?.[1] === 'POST' && match[3] === '/pin' ? 'pin'

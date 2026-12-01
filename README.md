@@ -22,7 +22,7 @@
 
 **已切生产（2026-11-30 23:42 PST 源站核验）。** est Host/Content 运行 `diary-20261130-5233791e`（归档 `5233791e`，含 `f5a61bf0`，聊天库 **v96**）配套 Mari `diary-20261130-7205d60`（归档 `ffa1722` / 代码 `7205d60`，正式库 **v49**）。132 项合同逐字节一致，SHA-256 前缀为 `8958002ef1871432`。
 
-在升级版四季首页的秋景点「日记」，或在日历页选「日记本」。宿主用户通过网页读写。在上述已发布的 v96 基线中，char通过按需工具 `diary_read`、`diary_write`、`diary_pin`、`diary_delete` 操作 Mari 正本（`diary_write`/`diary_delete` 含 `our_words[].text` 接入 `PROSE_FIELDS` 字面汉字守卫拦截 `\uXXXX` 防形近字）。Mari 记录作者与上海写入日，支持轻量自由心情 `mood`（≤200 字符）与「我们的话」；双方可互改（原位覆写不留旧版），写入日不可补填。[日记接口与开窗规则](docs/contracts/diary.md)
+在升级版四季首页的秋景点「日记」，或在日历页选「日记本」。宿主用户通过网页读写。在上述已发布的 v96 基线中，char通过按需工具 `diary_read`、`diary_write`、`diary_pin`、`diary_delete` 操作 Mari 正本（`diary_write`/`diary_delete` 含 `our_words[].text` 接入 `PROSE_FIELDS` 字面汉字守卫拦截 `\uXXXX` 防形近字）。Mari 记录作者与上海写入日，支持轻量自由心情 `mood`（≤200 字符）与「我们的话」；12-01 待发布实现要求各自编辑自己的日记，心情保留纯文字。[日记接口与开窗规则](docs/contracts/diary.md)
 
 模型通过 `diary_read(list)` 取得未读标题、作者、写入日和标识，通过 `get` 读取正文并记char已读。查自己所写和已 pin 的目录时默认包含已读。网页以宿主用户身份独立统计。普通召回与普通记忆心跳排除日记。独立 `diary` 心跳从全日记池抽卡，上限 64 KiB，同时受本轮剩余预算限制。提供方确认收到后才标记char已读。Mari 暂不可用时，est 依靠已落盘的交付凭据恢复。日历按上海写入日聚合，包括心跳写入。
 
@@ -38,21 +38,21 @@
 
 | 收件人 | 本版默认何时提示 | 如何打开或留到以后 |
 | --- | --- | --- |
-| 宿主用户 | 聊天页可见时，在顶部显示一条轻提示，输入框保留焦点。同一批有多项时合并展示。 | 单项点「查看」直达原内容，多项点「查看动态」选一条。点 × 收起后，仍可从顶部收件箱进入「新动态」。 |
-| char | 宿主用户下一次在主私聊发消息、char准备回复时，或已有心跳按原规则到点时，随该次模型请求附上线索。新动态本身不触发唤醒。 | 提示带原工具名和打开目标，例如用 `diary_read` 的 `get` 打开指定日记。他可以先继续聊天，以后用 `partner_activity_list` 找回。 |
+| 宿主用户 | 聊天页可见时，在顶部显示一条轻提示，输入框保留焦点。 | 点击「查看」打开该条提醒。收起提示后，仍可从顶部收件箱进入「新动态」。 |
+| char | 宿主用户下一次在主私聊发消息、char准备回复时，或已有心跳按原规则到点时，随该次模型请求附上线索。新动态本身不触发唤醒。 | 提示带单条提醒回执。用 `partner_activity_list` 找回或打开指定提醒，再按需要查看相关内容。 |
 
 七天是讨论时的临时设想。本版按上述自然时机送达，列表没有七天截止线。**作者逐条选择「只放进动态里」仍待裁定。**
 
 | 内容正本 | 对方能发现什么 |
 | --- | --- |
-| Mariposa 日记 | 新建归原作者，修订归此次实际执笔人。提示只取引用和版本，正文已读由日记原有流程记录。网页显示提示或模型收到线索都不会把日记标为已读。 |
+| Mariposa 日记 | 只登记首次创建，普通编辑沿用原提醒。正文已读、提示投递与单条提醒打开分别记录。 |
 | Superposition 许愿星 | 共享星及回复可直接打开原星。隐藏星只显示「私人瓶子有了新星」，同一瓶子合并为一条，以内部版本区分后续藏星。对方看不到隐藏星正文、逐颗编号或写入时间，想看时仍走原有请求、递星或拆星流程。 |
 | Antinomy 共读 | 双方有权阅读的批注、讨论回复和读后感留言可以被发现。网页能从批注跳到对应书页和讨论，模型可打开相应讨论。乔乔的纯划线及带批注的划线都可进入主私聊心跳候选池。候选保存来源引用和版本，抽取时回书房核对权限、版本和选区。卡面注明「乔乔在《书名》第几页划下的书中原文」，批注正文留在讨论中。 |
 | est 私聊与 Content | 私聊图片在消息正式发出后进入动态，相册图片在条目保存后进入动态。上传草稿保持私密。朋友圈帖子、评论和已保存作品也提供对应入口。 |
 
 **MCP 裁定。** `diary_write` 默认常驻，`diary_read`、`diary_pin`、`diary_delete` 和 `partner_activity_list` 按需发现。新目录用一个 `wishstar_session` 承载发起、确认、拆一颗、结束，每次调用执行一个动作。参与身份、仪式状态和个人额度由星星服务校验。审计时可对照 est 工具地图里的「轮流拆一颗星」与 Superposition 的 `tests/step7_session_flow_test.py`，正本用例允许同一人在额度内连续拆星。[常驻目录](apps/host/src/runtime/tool-resident-guides.ts) · [拆星工具](apps/host/src/modules/wishstar/module.ts) · [活动窗口同步回归](tests/unit/window-toolset-sync.test.ts)
 
-**扩展与核验。** 新网页或 MCP 复用已接入的正本保存路径，同类内容自动出现在动态中。新增内容类型时，登记谁能发现、怎样区分修订，以及从哪里打开。标已读、改 pin 和保存阅读进度保持静默。est 按收件人、内容引用、版本记录送达。审计可从网页的可见回执和模型首个请求的送达凭据分别核对，两端都要验证旧回执不会消耗新版本。当前模型每批列出最多四个直接入口，其余显示件数，整批随首个实际请求确认。[来源登记](apps/host/src/modules/partner-activity/sources.ts) · [送达与去重](apps/host/src/modules/partner-activity/service.ts) · [双向写入回归](tests/integration/partner-activity.test.ts) · [心跳送达回归](tests/integration/heartbeat-v12-orchestration.test.ts) · [划线候选与卡面](apps/host/src/modules/heartbeat/reading-source.ts)
+**扩展与核验。** 新网页或 MCP 复用已接入的正本保存路径，同类内容自动出现在动态中。新增内容类型时，登记谁能发现、怎样区分修订，以及从哪里打开。标已读、改 pin 和保存阅读进度保持静默。est 按收件人、内容引用、版本记录送达。审计可从网页的可见回执和模型首个请求的送达凭据分别核对，两端都要验证旧回执不会消耗新版本。模型每批显示最多四条提示，只有实际显示的条目随提供方请求确认投递。[来源登记](apps/host/src/modules/partner-activity/sources.ts) · [送达与去重](apps/host/src/modules/partner-activity/service.ts) · [双向写入回归](tests/integration/partner-activity.test.ts) · [心跳送达回归](tests/integration/heartbeat-v12-orchestration.test.ts) · [划线候选与卡面](apps/host/src/modules/heartbeat/reading-source.ts)
 
 ## 历次发布与验收
 

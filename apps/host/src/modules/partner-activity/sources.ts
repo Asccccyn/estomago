@@ -40,11 +40,32 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
       if (!res.ok) throw Error(res.code);
       return res.result as Page;
     });
-    return items.filter(i => i.author === other(viewer)).map(i => ({
-      key: 'diary:' + i.memory_id, revision: String(i.version), at: i.updated_at ?? i.created_at,
-      label: author(viewer) + (i.action === 'update' ? '修订了一篇日记' : '写了一篇日记'), href: '/home/feature.html?feature=calendar&tab=diary&entry=' + enc(i.memory_id),
+    return items.filter(i => i.author === other(viewer) && i.action === 'create').map(i => ({
+      key: 'diary:' + i.memory_id, revision: 'created', at: i.created_at,
+      label: author(viewer) + '写了一篇日记', href: '/home/feature.html?feature=calendar&tab=diary&entry=' + enc(i.memory_id),
       open: tool('diary_read', {action:'get', memory_id:i.memory_id}),
     }));
+  }});
+  if (diary?.isConfigured()) sources.push({name: '日记删除申请', async list(viewer, signal) {
+    const result = await diary.withSignal(signal).diaryDeleteList({}, viewer === 'qiaosheng');
+    if (!result.ok || !Array.isArray(result.result.items)) throw Error('DIARY_REQUESTS_UNAVAILABLE');
+    const rows: Activity[] = [];
+    for (const item of result.result.items as Item[]) {
+      const requestId = item.request_id;
+      if (typeof requestId !== 'string' || typeof item.memory_id !== 'string') continue;
+      const href = '/home/feature.html?feature=calendar&tab=diary&approval=' + enc(requestId);
+      if (item.approver_principal === viewer) {
+        rows.push({key:'diary-request:' + requestId,revision:'created',at:item.created_at,
+          label:author(viewer) + '申请删除一篇日记',detail:item.reason,href,
+          open:tool('diary_delete',{action:'requests',role:'approver',memory_id:item.memory_id})});
+      } else if (item.requester_principal === viewer && ['approved','rejected'].includes(item.status) && item.decided_at) {
+        rows.push({key:'diary-decision:' + requestId,revision:item.status,at:item.decided_at,
+          label:author(viewer) + (item.status === 'approved' ? '批准了你的日记删除申请' : '拒绝了你的日记删除申请'),
+          ...(item.rejection_reason ? {detail:item.rejection_reason} : {}),href,
+          open:tool('diary_delete',{action:'requests',role:'requester',memory_id:item.memory_id})});
+      }
+    }
+    return rows;
   }});
   if (stars) sources.push({name: '许愿星', async list(viewer, signal) {
     const items = await pages(signal, async before => {

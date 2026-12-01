@@ -99,7 +99,7 @@ async function request(url, options) {
     location.assign("/login")
     throw new Error("请重新登录。")
   }
-  const data = await res.json().catch(() => ({}))
+  const data = res.ok ? await res.json() : await res.json().catch(() => ({}))
   if (!res.ok) {
     const error = new Error(data.error?.message ?? "日历请求失败（HTTP " + res.status + "）")
     error.status = res.status

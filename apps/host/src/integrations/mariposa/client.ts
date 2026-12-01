@@ -15,7 +15,8 @@ export type MariposaCallResult =
   // 随码透传——上层薄转译要用，不再只读 code 丢详情
   | { ok: false; code: string; httpStatus: number; detail?: Record<string, unknown> };
 
-export type MariposaTransportMeta = { originTrigger?: OriginTrigger };
+export type MariposaTransportMeta = { originTrigger?: OriginTrigger; diaryReceipt?: boolean };
+export type DiaryWriteAction = 'create' | 'update' | 'pin' | 'delete' | 'delete.decide' | 'delete.withdraw';
 
 // G2-F07（裁定 2026-11-03）：可选信封扩展——与 arguments 平级的顶层
 // 字段（如 idempotency_key），由 M 端 HTTP 入口读取驱动通用传输幂等
@@ -141,7 +142,8 @@ function defaultTransport(baseUrl: string, credentialEnv: string | null): Maripo
     }
     // R10（复审 2026-10-07）：取消信号传递到 socket——准备阶段可取消，
     // bootstrap 有受控截止时间
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/capability/${capability}`, {
+    const query = meta?.diaryReceipt ? '?diary_receipt=1' : '';
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/capability/${capability}${query}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ arguments: payload, ...(envelope ?? {}) }),
@@ -656,13 +658,18 @@ export class MariposaClient {
   /** Canonical diaries live in M. The owner branch is called only by authenticated
    * owner HTTP routes; neither model schemas nor browser payloads select identity. */
   async diaryWrite(
-    action: 'create' | 'update' | 'pin' | 'delete' | 'delete.decide' | 'delete.withdraw',
+    action: DiaryWriteAction,
     payload: Record<string, unknown>,
     idempotencyKey: string,
     owner = false,
   ): Promise<MariposaCallResult> {
     return this.transport(`memory.diary.${owner ? 'owner.' : ''}${action}`, payload, undefined,
       { idempotency_key: idempotencyKey });
+  }
+
+  async diaryOperationReceipt(action: DiaryWriteAction, key: string): Promise<MariposaCallResult> {
+    return this.transport(`memory.diary.owner.${action}`, {}, undefined,
+      { idempotency_key: key }, { diaryReceipt: true });
   }
 
   // 包4（2026-11-18）：sourceBindingBind / sourceBindingCorrect 随模型面手工绑定退役移除——

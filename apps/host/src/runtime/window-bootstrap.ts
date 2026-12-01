@@ -1,4 +1,4 @@
-import { coverageRanges } from '../memory-surfacing/window-coverage.ts';
+import { coverageRanges, diaryCoverage } from '../memory-surfacing/window-coverage.ts';
 import type { CoverageRange } from '../capabilities/contracts.ts';
 import { sha256Hex } from '../util/id.ts';
 import { speakerLabelsFromConfig } from '../identity/speaker-labels.ts';
@@ -427,14 +427,17 @@ export class WindowBootstrapMachine {
         // 代词退役）；our_words speaker 域为 jiaming/qiaosheng，其余值沿用旧行为。
         const wordLabels = speakerLabelsFromConfig(d.config);
         if (diaryItems.length > 0) {
-          seg.push('', '携带的日记', '这些是你们选中带入本窗口的日记（含标题、写入日期、心情、正文和我们的话）。写入日期是实际落笔日期。日记不参与召回，可用 diary_read 翻阅、diary_write 修改、diary_pin 选择或取消下次开窗携带、diary_delete 管理删除。');
+          seg.push('', '携带的日记', '这些是你们选中带入本窗口的日记（含标题、写入日期、心情、正文和我们的话）。写入日期是实际落笔日期。日记不参与召回，可用 diary_read 翻阅、diary_write 修改自己的日记、diary_pin 选择或取消下次开窗携带、diary_delete 管理删除。');
           for (const item of diaryItems) {
             const author = item.author ?? item.authored_by;
             const label = author === 'jiaming' ? wordLabels.assistant : author === 'qiaosheng' ? wordLabels.owner : '作者未记录';
             seg.push('', String(item.original_title ?? ''),
               `${label} · 写入日期 ${String(item.written_date ?? '未记录')}${typeof item.mood === 'string' && item.mood.trim() ? ` · 心情：${item.mood.trim()}` : ''}`,
               `日记 ID ${String(item.memory_id)}${typeof item.version === 'number' ? ` · 版本 ${item.version}` : ''}`);
-            if (typeof item.event_text === 'string') seg.push(item.event_text);
+            if (typeof item.event_text === 'string') {
+              seg.push(item.event_text);
+              deliveredRanges.push(...diaryCoverage('pin', item.memory_id, item.version, item.event_text));
+            }
             const groups = Array.isArray(item.our_words) ? item.our_words as Array<{ speaker?: string; texts?: unknown[] }> : [];
             for (const group of groups) for (const text of group.texts ?? []) {
               if (typeof text === 'string') seg.push(`${group.speaker === 'jiaming' ? wordLabels.assistant : group.speaker === 'qiaosheng' ? wordLabels.owner : '未标注说话人'}：${text}`);

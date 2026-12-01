@@ -2224,4 +2224,11 @@ MIGRATIONS.push({
   INSERT INTO partner_activity_start VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'));`,
 });
 
+MIGRATIONS.push({
+  version: 98, name: 'partner-activity-open-separate-from-delivery',
+  sql: `ALTER TABLE partner_activity_delivery ADD COLUMN opened INTEGER NOT NULL DEFAULT 0;
+  UPDATE partner_activity_delivery SET opened=delivered;
+  UPDATE partner_activity_delivery SET revision='created' WHERE item_key LIKE 'diary:%';`,
+});
+
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

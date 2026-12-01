@@ -49,11 +49,12 @@
   </section>
   <section id="view-diary" hidden>
     <div class="head"><h1>日记本</h1><button id="diary-create">写今天的日记</button></div>
-    <p class="muted">日记修改覆盖不保留旧版；自己写的日记可直接删除，删除对方的日记需对方审批。写入日期自动记录，不可补档。日记不参与召回，已 pin 的日记会带入下一次开窗包。</p>
+    <p class="muted">双方各自编辑、删除自己写的日记。删除对方的日记须经原作者审批。首次保存时自动记录上海写入日期，已 pin 的日记会带入下一次开窗包。</p>
     <p class="muted" id="diary-pin-summary">开窗日记最多 10 条，其中我的日记最多 5 条。</p>
     <p class="muted">char的日记没有单独名额限制。我们都可以选择或取消 pin；取消只移出开窗包，日记仍保留。</p>
     <div id="diary-delete-requests"></div>
     <div id="diary-editor"></div>
+    <div id="diary-pending" class="actions"></div>
     <div class="tabs">
       <button data-diary-author="" aria-pressed="true">全部日记</button>
       <button data-diary-author="qiaosheng" aria-pressed="false">我的日记</button>

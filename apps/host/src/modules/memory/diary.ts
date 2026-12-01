@@ -4,6 +4,7 @@ import type { HostToolSpec, ToolExecContext, ToolExecResult } from '../../capabi
 import type { CapabilityDescriptor } from '../../capabilities/registry.ts';
 import { toolCapability } from '../../capabilities/domain-factory.ts';
 import { originTriggerFromContext } from '../../runtime/origin-trigger.ts';
+import { diaryCoverage } from '../../memory-surfacing/window-coverage.ts';
 
 type DiaryToolName = 'diary_read' | 'diary_write' | 'diary_pin' | 'diary_delete';
 type Schema = { properties: Record<string, unknown>; required?: string[]; [key: string]: unknown };
@@ -69,7 +70,7 @@ export function diaryDefinition(name: DiaryToolName): HostToolSpec {
   return { type: 'function', function: { name,
     description: name === 'diary_read'
       ? '直接翻阅日记，不进行召回。先用 action=list 只拿标题和写入日期（默认只看新未读日记；查自己写的 author=jiaming 默认给最近标题日期；传 include_read=true 可翻历史已读），挑中后再用 action=get 按 memory_id 读正文、心情与我们的话并自动标记已读。'
-      : '写或修订日记，正本保存到Mariposa，直接用中文汉字撰写。create写你自己的新日记（写完对自己算已读），update原地覆盖修订（不留旧版，带memory_id和expected_version）。日期自动记上海当天写入日期，不能补档。mood为可选轻量自由心情，our_words可选填说话人与原话，无需绑定聊天原文；编辑省略则保留。',
+      : '写或修订自己的日记，正本保存在 Mariposa，直接用中文汉字撰写。create 写一篇新日记，按首次保存时间记上海日期；update 带 memory_id 和 expected_version 编辑自己的同一篇日记，修改不提醒。mood 和 our_words（说话人、文字）可选，省略即保留原值。日记话语独立于聊天原文。',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: { action: { type: 'string', enum: actions }, ...properties },
@@ -120,7 +121,17 @@ async function executeDiary(client: MariposaClient | null, name: DiaryToolName, 
         ...(write ? { idempotency_key, ...(unknown ? { message: '沿用同一操作键与原内容重试，不要另建一篇。' } : {}) } : {}),
       } };
     }
-    return { ok: true, output: result.result };
+    const output = result.result;
+    let coverageAdditions: ReturnType<typeof diaryCoverage> = [];
+    if (name === 'diary_read' && action === 'get' && output.memory_id === payload.memory_id) {
+      coverageAdditions = diaryCoverage('read', output.memory_id, output.version, output.text);
+    } else if (name === 'diary_write') {
+      if (typeof output.memory_id !== 'string' || !output.memory_id || output.author !== 'jiaming'
+        || output.version !== (action === 'create' ? 1 : Number(payload.expected_version) + 1)
+        || (action === 'update' && output.memory_id !== payload.memory_id)) throw Error('DIARY_RECEIPT_INVALID');
+      coverageAdditions = diaryCoverage('write', output.memory_id, output.version, JSON.stringify(payload));
+    }
+    return { ok: true, output, ...(coverageAdditions.length ? { coverageAdditions } : {}) };
   } catch {
     return { ok: false, output: { error_code: write ? 'DIARY_OUTCOME_UNKNOWN' : 'MARIPOSA_UNREACHABLE',
       ...(write ? { idempotency_key, message: '结果暂时未知，沿用同一操作键与原内容重试。' } : {}) } };

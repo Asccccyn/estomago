@@ -559,7 +559,7 @@ export class TurnSupervisor {
 
     // —— 尾部 host 事件（05/04：宿主事件口径，不伪造用户消息；一次冻结，续轮不重生成）——
     let tailNote: string;
-    let activityReceipts: string[] | undefined;
+    let activityHint: {text: string; receipts: string[]} | undefined;
     if (opts.kind === 'keepwarm') {
       if (!d.heartbeat) return { outcome: 'failed', result_code: 'HEARTBEAT_RUNTIME_UNAVAILABLE' };
       const offered = toolset.protocol === 'deferred' || toolset.onDemand ? toolset.catalog : toolset.tools;
@@ -569,7 +569,7 @@ export class TurnSupervisor {
         return { outcome: 'failed', result_code: 'HEARTBEAT_TOOL_WINDOW_UNAVAILABLE' };
       }
       const prepared = await d.heartbeat.begin({
-        runId: opts.runId, conversationId: opts.conversationId, signal: controller.signal, now: () => new Date(this.nowMs()),
+        runId: opts.runId, conversationId: opts.conversationId, windowId: window.id, signal: controller.signal, now: () => new Date(this.nowMs()),
         morningWake, allowDraw: supportsDraw,
       });
       if (controller.signal.aborted || opts.isCancelRequested()) {
@@ -585,7 +585,7 @@ export class TurnSupervisor {
       const activity = opts.conversationId === 'primary' ? await d.partnerActivity?.forModel() : null;
       if (yieldRequested() || controller.signal.aborted || opts.isCancelRequested()) return {outcome:'noop',result_code:'KEEPWARM_YIELDED'};
       heartbeatHostText = tailNote = prepared.hostText + (activity?.text ? '\n' + activity.text : '');
-      activityReceipts = activity?.receipts;
+      if (activity?.text) activityHint = {text:activity.text, receipts:activity.receipts};
     } else {
       const mergedPayload = { ...JSON.parse(taskRow.payload_json) as Record<string, unknown>, ...opts.payload };
       const note = typeof mergedPayload.note === 'string' ? mergedPayload.note : '';
@@ -652,7 +652,7 @@ export class TurnSupervisor {
     let toolCallsObserved = 0;
     let sawReasoningBlock = false;
     const loop = await this.runOrToolLoop({
-      envelope, purpose: opts.kind === 'keepwarm' ? 'cache_keepalive' : 'proactive_turn', activeReviewId: null, activityReceipts,
+      envelope, purpose: opts.kind === 'keepwarm' ? 'cache_keepalive' : 'proactive_turn', activeReviewId: null, activityHint,
       conversationId: opts.conversationId, windowId: window.id, turnId, attemptId, controller,
       onEvent: (ev: import('../../../../packages/contracts/src/sdk-events.ts').SdkNormalizedEvent, reqCtx?: ModelRequestContext) => {
         // 后台回合不发聊天气泡/思考流；用量照常入账（§05.6：后台无 handleEvent，此处最小挂钩）
@@ -776,16 +776,20 @@ export class TurnSupervisor {
   }
 
   private confirmModelRequest(o: Pick<Parameters<TurnSupervisor['runOrToolLoop']>[0],
-    'conversationId' | 'windowId' | 'turnId' | 'attemptId' | 'purpose' | 'background' | 'heartbeatMode' | 'heartbeatHostText' | 'morningWake' | 'flushChatTail' | 'activityReceipts'>, input: {
+    'conversationId' | 'windowId' | 'turnId' | 'attemptId' | 'purpose' | 'background' | 'heartbeatMode' | 'heartbeatHostText' | 'morningWake' | 'flushChatTail' | 'activityHint'>, input: {
     requestId: string; round: number; attemptIndex: number; generationId: string | null;
     messages: OrMessage[]; confirmedSeen: ManifestEntry[];
   }): void {
     const { db, trajectory, heartbeat } = this.d;
     const { requestId, round, attemptIndex, generationId, messages, confirmedSeen } = input;
+    const hint = round === 0 ? o.activityHint : undefined;
+    const carriedHint = hint && messages.some(message => message.role === 'user' &&
+      (typeof message.content === 'string' ? message.content.includes(hint.text)
+        : message.content.some(block => block.type === 'text' && block.text?.includes(hint.text))));
     const markSent = () => {
       db.prepare('UPDATE provider_requests SET sent_at = COALESCE(sent_at, ?), attempt_no = COALESCE(attempt_no, ?), generation_id = COALESCE(?, generation_id) WHERE id = ?')
       .run(new Date().toISOString(), attemptIndex, generationId ?? null, requestId);
-      if (round === 0 && o.activityReceipts?.length) this.d.partnerActivity?.confirmInTx('jiaming', o.activityReceipts);
+      if (carriedHint) this.d.partnerActivity?.confirmHintsInTx('jiaming', hint.receipts);
     };
     const { turnId } = o;
     if (round === 0 && (o.heartbeatMode === 'draw' || o.heartbeatMode === 'exhausted_keepwarm' || o.morningWake) && turnId && trajectory) {
@@ -797,7 +801,7 @@ export class TurnSupervisor {
           batch: { tail: [], sentMessages: messages }, confirmedSeen, heartbeatHostText: o.heartbeatHostText,
         });
       });
-    } else if (round === 0 && o.activityReceipts?.length) {
+    } else if (carriedHint) {
       tx(db, markSent);
     } else {
       markSent();
@@ -866,7 +870,7 @@ export class TurnSupervisor {
     previousEnvelope?: OrRequestEnvelope | null; // 跨轮 previousPayload（轨迹正本；首轮后由循环内部接管）
     scopedTaskTools?: boolean; // 任务专属工具与主会话使用不同工具前缀。
     completionManifest?: readonly ManifestEntry[];
-    activityReceipts?: string[];
+    activityHint?: {text: string; receipts: string[]};
     heartbeatMode?: HeartbeatMode;
     heartbeatHostText?: string;
     morningWake?: boolean;
@@ -971,6 +975,8 @@ export class TurnSupervisor {
     };
     try {
     for (let round = 0; ; round++) {
+      const drawRunId = o.background?.kind === 'keepwarm' ? o.background.runId : o.purpose === 'chat' ? o.turnId : null;
+      if (drawRunId) d.heartbeat?.omitSeenDiaryCards(drawRunId, o.windowId, envelope.messages, prevEnvelope?.messages.length ?? 0);
       const batchRanges: CoverageRange[] = [];
       pendingCalls = [];
       pendingAssistantIndex = -1;
@@ -3049,7 +3055,8 @@ export class TurnSupervisor {
           conversationId: turn.conversation_id, windowId: window.id, turnId,
           attemptId: attempt.id,
           approvedIdentityText: materials?.identityText ?? null,
-          pendingCoverage: this.bootstrapMachine.coverageFor(window.id, d.trajectory?.forWindow(window.id)?.messages ?? [])?.window_coverage,
+          pendingCoverage: this.bootstrapMachine.coverageFor(window.id, d.trajectory?.forWindow(window.id)?.messages ?? [])
+            ?.window_coverage.filter(range => !range.resource_ref.startsWith('diary:')),
           message: { id: inputMessage.id, revision: effective.revision, sequence: inputMessage.sequence, content: effective.content, hash: effective.hash },
         });
         surfacingAugment = candidate;
@@ -3609,7 +3616,8 @@ export class TurnSupervisor {
       }
       // OR：工具循环（§8.2）——含 grace fence、跨轮 append-only 断言；错误已由循环收口为终态
       const loop = await this.runOrToolLoop({
-        envelope: orEnvelope, purpose: 'chat', activeReviewId: null, activityReceipts: activity?.receipts,
+        envelope: orEnvelope, purpose: 'chat', activeReviewId: null,
+        activityHint: activity?.text ? {text:activity.text, receipts:activity.receipts} : undefined,
         ...(inputMessage ? { inputBinding: { messageId: inputMessage.id, revision: effective.revision } } : {}),
         voiceObservations: tailProjection.observations,
         conversationId: turn.conversation_id, windowId: window.id,
@@ -3635,6 +3643,7 @@ export class TurnSupervisor {
       orLastSentMessages = loop.lastSentMessages;
       orToolSeen = loop.toolSeen;
       orPendingToolSeen = loop.pendingToolSeen;
+      if (orFinalMessages) d.heartbeat?.closeProtocol(turnId, orFinalMessages, orLastSentMessages);
       }
     }
     this.active.delete(turnId);

@@ -211,7 +211,8 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (mutating && !d.auth.originAllowed(req, String(req.headers.host ?? ''))) {
       return json(res, 403, { error: { code: 'bad_origin', message: 'Origin 校验失败' } });
     }
-    if (route === 'GET /api/v1/partner-activity' || route === 'POST /api/v1/partner-activity/received') {
+    if (route === 'GET /api/v1/partner-activity' || route === 'POST /api/v1/partner-activity/received'
+      || route === 'POST /api/v1/partner-activity/open') {
       return await handlePartnerActivity(req, res, d, url);
     }
     if (route === 'GET /api/v1/auth/session') {

@@ -1,5 +1,5 @@
 {
-  "baselineCommit": "5233791e38bf0d91404aa624806c634c5cb3eb2a",
+  "baselineCommit": "356b269c82f7bd08b5bb4ddccf1578d04de9a8d6",
   "order": [
     "memory_hold",
     "memory_recall",
@@ -68,7 +68,7 @@
     "tool_invoke"
   ],
   "definitionIds": {
-    "memory_hold": "td_c0d66b88cbcdbdc229d81a12",
+    "memory_hold": "td_b3e96296d02c16ca65d602d2",
     "memory_recall": "td_f04b9ec291761a699096791f",
     "memory_recall_next": "td_c159234fa8bf8cd32fcd9ad7",
     "memory_read_full": "td_5aa135ad50bcff5c497c94bf",
@@ -123,13 +123,13 @@
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
     "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78",
     "voice_design": "td_db3f3d958947fb4fe33c9e6f",
-    "partner_activity_list": "td_643297382e7b43005417dd94",
+    "partner_activity_list": "td_df96b480a84082e635f73629",
     "diary_read": "td_390c21b86fb73e0d87f614a8",
-    "diary_write": "td_070d6d718bcbe6f2ec0e74d5",
+    "diary_write": "td_47814898d942ae0ca58c5ad9",
     "diary_pin": "td_54a143f0e0417466e48a6fc7",
     "diary_delete": "td_a421232a47eee7de8f5bf3b8"
   },
-  "toolsSha256": "f767a991564c0c352936412e42adccde306f60a2aec82fd3aaa82da023d1e4da",
+  "toolsSha256": "e2814984a27f224470b89b280ff6c5271d518b18ef0cf259c3973426cdd742c3",
   "tools": [
     {
       "type": "function",
@@ -188,7 +188,7 @@
                 "contemporaneous",
                 "retrospective"
               ],
-              "description": "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。日记例外：只能 contemporaneous 且不传日期/发生区间；建议用 memory.diary.create。"
+              "description": "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。"
             },
             "memory_date": {
               "type": "string",
@@ -3022,7 +3022,7 @@
       "type": "function",
       "function": {
         "name": "partner_activity_list",
-        "description": "翻看乔乔留给你的动态和准确打开方式，包含以前推迟查看的内容。",
+        "description": "翻看乔乔留给你的动态。省略 receipt 列目录，传某条的 receipt 打开并完成该提醒。返回的内容入口可另行使用。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -3030,6 +3030,11 @@
             "after": {
               "type": "string",
               "maxLength": 256
+            },
+            "receipt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
             }
           }
         }
@@ -3225,7 +3230,7 @@
       "type": "function",
       "function": {
         "name": "diary_write",
-        "description": "写或修订日记，正本保存到Mariposa，直接用中文汉字撰写。create写你自己的新日记（写完对自己算已读），update原地覆盖修订（不留旧版，带memory_id和expected_version）。日期自动记上海当天写入日期，不能补档。mood为可选轻量自由心情，our_words可选填说话人与原话，无需绑定聊天原文；编辑省略则保留。",
+        "description": "写或修订自己的日记，正本保存在 Mariposa，直接用中文汉字撰写。create 写一篇新日记，按首次保存时间记上海日期；update 带 memory_id 和 expected_version 编辑自己的同一篇日记，修改不提醒。mood 和 our_words（说话人、文字）可选，省略即保留原值。日记话语独立于聊天原文。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,

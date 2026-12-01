@@ -7,10 +7,19 @@ export async function handlePartnerActivity(req: IncomingMessage, res: ServerRes
   const feed = d.partnerActivity;
   if (!feed) return json(res,503,{error:{code:'activity_unavailable'}});
   if (req.method === 'POST') {
+    if (url.pathname.endsWith('/open')) {
+      const body = await readJson(req,d,1024) as {receipt?:unknown} | null;
+      if (typeof body?.receipt !== 'string' || !body.receipt || body.receipt.length > 128)
+        return json(res,400,{error:{code:'invalid_receipt'}});
+      const row = await feed.open('qiaosheng',body.receipt);
+      return row ? json(res,200,{key:row.key,label:row.label,href:row.href,at:row.at,
+        ...(row.detail ? {detail:row.detail} : {})})
+        : json(res,404,{error:{code:'activity_not_found'}});
+    }
     const body = await readJson(req,d,64_000) as {receipts?:unknown} | null;
     if (!Array.isArray(body?.receipts) || body.receipts.length > 500 || !body.receipts.every(id => typeof id === 'string' && id.length <= 128))
       return json(res,400,{error:{code:'invalid_receipts'}});
-    feed.confirm('qiaosheng',body.receipts);
+    feed.confirmHints('qiaosheng',body.receipts);
     return json(res,200,{ok:true});
   }
   const {rows,unavailable} = await feed.read('qiaosheng');
@@ -19,7 +28,8 @@ export async function handlePartnerActivity(req: IncomingMessage, res: ServerRes
   if (after && start < 0) return json(res,409,{error:{code:'activity_cursor_expired'}});
   const page = rows.slice(start+1,start+41);
   const pending = rows.filter(row => row.pending);
-  return json(res,200,{items:page.map(({key,label,href,at,pending,receipt}) => ({key,label,href,...(at ? {at} : {}),...(pending ? {receipt} : {})})),
-    pending:after ? [] : pending.map(({receipt,label,href}) => ({receipt,label,href})),
+  const hints = rows.filter(row => row.hintPending);
+  return json(res,200,{items:page.map(({key,label,href,at,pending,receipt}) => ({key,label,href,at,pending,receipt})),
+    pending_count:pending.length, hints:after ? [] : hints.slice(0,1).map(({receipt,label}) => ({receipt,label})),
     next_cursor:start+1+page.length < rows.length ? page.at(-1)?.key : null,unavailable});
 }

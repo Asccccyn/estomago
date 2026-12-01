@@ -3,6 +3,7 @@ import { isRecollectionText, LEGACY_SURFACE_NOTICE, type SurfaceItem } from './c
 import { sourceCoverageRange } from './source-boundary.ts';
 import { sha256Hex } from '../util/id.ts';
 import { isWithheldToolResult } from '../runtime/tool-result-retention.ts';
+import { unwrapToolInvocation } from '../capabilities/model-arguments.ts';
 
 import type { CoverageRange } from '../capabilities/contracts.ts';
 export type { CoverageRange } from '../capabilities/contracts.ts';
@@ -91,6 +92,7 @@ export function unreadSurfaceItem(item: SurfaceItem, covered: readonly CoverageR
 type CoverageMessage = {
   role: string;
   tool_call_id?: string;
+  tool_calls?: Array<{ id: string; function?: { name?: string; arguments?: string } }>;
   content: string | Array<{ type: string; text?: string }>;
 };
 type ConfirmedRequest = { payload_json: string; payload_wire_json: string | null; seen_manifest_json: string };
@@ -135,16 +137,42 @@ function systemBlocks(messages: readonly CoverageMessage[]): Map<string, string>
 
 type WindowProjection = { ranges: CoverageRange[]; known: string[] };
 
-/** A tool receipt remains pending until its result is present in the confirmed request. */
-function projectWindow(db: Db, windowId: string, requestId?: string | null, includeKnown = false): WindowProjection {
-  const ranges: CoverageRange[] = [];
-  const known: string[] = [];
-  if (!windowId) return { ranges, known };
-  const req = (requestId
+function confirmedRequest(db: Db, windowId: string, requestId?: string | null) {
+  return (requestId
     ? db.prepare('SELECT payload_json,payload_wire_json,seen_manifest_json FROM provider_requests WHERE id=? AND window_id=? AND sent_at IS NOT NULL').get(requestId, windowId)
     : db.prepare(`SELECT payload_json,payload_wire_json,seen_manifest_json FROM provider_requests
         WHERE window_id=? AND sent_at IS NOT NULL AND purpose IN ('chat','proactive_turn','cache_keepalive')
         ORDER BY sent_at DESC,rowid DESC LIMIT 1`).get(windowId)) as ConfirmedRequest | undefined;
+}
+
+function trajectoryMessages(db: Db, windowId: string) {
+  const trajectory = db.prepare('SELECT messages_json FROM window_trajectories WHERE window_id=?')
+    .get(windowId) as { messages_json: string } | undefined;
+  return messagesIn(trajectory?.messages_json ?? null);
+}
+
+type CoverageRecord = {
+  tool_coverage?: Array<{ tool_call_id: string; ranges: unknown }>;
+  window_coverage?: unknown;
+  window_coverage_block?: string;
+};
+function coverageRecords(db: Db, windowId: string): CoverageRecord[] {
+  const results = db.prepare(`SELECT manifest.value AS record FROM provider_requests p,
+    json_each(p.seen_manifest_json) AS manifest
+    WHERE p.window_id=? AND p.sent_at IS NOT NULL AND manifest.type='object'
+      AND (json_type(manifest.value, '$.tool_coverage')='array'
+        OR json_type(manifest.value, '$.window_coverage')='array')
+    ORDER BY p.rowid DESC`).all(windowId) as Array<{ record: string }>;
+  return results.map(row => JSON.parse(row.record) as CoverageRecord);
+}
+
+const ordinaryRanges = (value: unknown) => coverageRanges(value).filter(range => !range.resource_ref.startsWith('diary:'));
+
+/** A tool receipt remains pending until its result is present in the confirmed request. */
+function projectWindow(db: Db, windowId: string, requestId?: string | null, includeKnown = false): WindowProjection {
+  const ranges: CoverageRange[] = [];
+  const known: string[] = [];
+  const req = windowId ? confirmedRequest(db, windowId, requestId) : undefined;
   if (!req) return { ranges, known };
 
   const sent = messagesIn(req.payload_wire_json ?? req.payload_json);
@@ -152,10 +180,8 @@ function projectWindow(db: Db, windowId: string, requestId?: string | null, incl
   const visibleBlocks = automaticBlocks(sent);
   const system = systemBlocks(sent);
   if (!requestId) {
-    const trajectory = db.prepare('SELECT messages_json FROM window_trajectories WHERE window_id=?')
-      .get(windowId) as { messages_json: string } | undefined;
-    if (!trajectory) return { ranges, known };
-    const current = messagesIn(trajectory.messages_json);
+    const current = trajectoryMessages(db, windowId);
+    if (!current.length) return { ranges, known };
     const effectiveTools = toolResultIds(current);
     const effectiveBlocks = automaticBlocks(current);
     const effectiveSystem = systemBlocks(current);
@@ -192,27 +218,17 @@ function projectWindow(db: Db, windowId: string, requestId?: string | null, incl
   const openingRanges: CoverageRange[] = [];
   const openingFacts: string[] = [];
   if (toolIds.size || system.size) {
-    const results = db.prepare(`SELECT manifest.value AS record FROM provider_requests p,
-        json_each(p.seen_manifest_json) AS manifest
-        WHERE p.window_id=? AND p.sent_at IS NOT NULL AND manifest.type='object'
-          AND (json_type(manifest.value, '$.tool_coverage')='array'
-            OR json_type(manifest.value, '$.window_coverage')='array')
-        ORDER BY p.rowid DESC`).all(windowId) as Array<{ record: string }>;
-    for (const row of results) {
-      const entry = JSON.parse(row.record) as {
-        tool_coverage?: Array<{ tool_call_id: string; ranges: unknown }>;
-        window_coverage?: unknown;
-        window_coverage_block?: string;
-      };
+    for (const entry of coverageRecords(db, windowId)) {
       for (const tool of entry.tool_coverage ?? []) {
         if (toolIds.has(tool.tool_call_id) && !toolRanges.has(tool.tool_call_id)) {
-          toolRanges.set(tool.tool_call_id, coverageRanges(tool.ranges));
+          toolRanges.set(tool.tool_call_id, ordinaryRanges(tool.ranges));
         }
       }
       if (entry.window_coverage_block && system.has(entry.window_coverage_block) && !usedSystem.has(entry.window_coverage_block)) {
         usedSystem.add(entry.window_coverage_block);
-        openingRanges.push(...coverageRanges(entry.window_coverage));
-        if (includeKnown) {
+        const ranges = ordinaryRanges(entry.window_coverage);
+        openingRanges.push(...ranges);
+        if (includeKnown && ranges.length) {
           const text = system.get(entry.window_coverage_block)!;
           openingFacts.push(...text.split('\n').filter(line => /^  (事件|他|她)：/.test(line)));
         }
@@ -262,6 +278,90 @@ function projectWindow(db: Db, windowId: string, requestId?: string | null, incl
     }
   }
   return { ranges, known };
+}
+
+export function diaryCoverage(
+  source: 'read' | 'write' | 'pin', id: unknown, version: unknown, body: unknown,
+): CoverageRange[] {
+  if (typeof id !== 'string' || !id || typeof version !== 'number' || !Number.isSafeInteger(version)
+    || typeof body !== 'string' || !body.trim()) return [];
+  return [{ resource_ref: `diary:${source}:${id}`, content_version: String(version),
+    start_char: 0, end_char: [...body].length }];
+}
+
+/** Older tool results carried the identifiers and operation receipts in the protocol itself. */
+function diaryIdsFromToolResults(current: readonly CoverageMessage[], deliveredTools: Set<string>, preparing: boolean): string[] {
+  const calls = new Map<string, NonNullable<CoverageMessage['tool_calls']>[number]>();
+  for (const message of current) {
+    if (message.role === 'assistant') for (const call of message.tool_calls ?? []) calls.set(call.id, call);
+  }
+  const ids: string[] = [];
+  for (const message of current) {
+    if (message.role !== 'tool' || !message.tool_call_id || isWithheldToolResult(message.content)) continue;
+    const call = calls.get(message.tool_call_id);
+    const name = call?.function?.name?.replace(/^mcp__est__/, '');
+    if (name !== 'diary_read' && name !== 'diary_write' && name !== 'tool_invoke') continue;
+    try {
+      const invocation = unwrapToolInvocation(name, JSON.parse(call?.function?.arguments ?? '{}'));
+      if (invocation.name !== 'diary_read' && invocation.name !== 'diary_write') continue;
+      const args = typeof invocation.arguments === 'string' ? JSON.parse(invocation.arguments) : invocation.arguments;
+      const result = JSON.parse(textBlocks(message)[0] ?? '{}');
+      if (typeof result?.memory_id !== 'string' || !result.memory_id || !Number.isSafeInteger(result.version)
+        || (args?.memory_id && args.memory_id !== result.memory_id)) continue;
+      if (invocation.name === 'diary_read' && args?.action === 'get'
+        && (preparing || deliveredTools.has(message.tool_call_id))
+        && typeof result.text === 'string' && result.text.trim()) ids.push(result.memory_id);
+      if (invocation.name === 'diary_write' && (args?.action === 'create' || args?.action === 'update')
+        && (result.author === 'jiaming' || result.author === 'qiaosheng')
+        && result.version === (args.action === 'create' ? 1 : Number(args.expected_version) + 1)) ids.push(result.memory_id);
+    } catch { /* Unrecognized legacy protocol carries no diary evidence. */ }
+  }
+  return ids;
+}
+
+/** Coverage follows the effective protocol of one window. A pending outgoing
+ * projection is considered only by its own draw admission, never as delivery. */
+export function windowDiaryIds(db: Db, windowId: string, opts: {
+  requestId?: string | null;
+  nextMessages?: readonly CoverageMessage[];
+} = {}): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const req = windowId ? confirmedRequest(db, windowId, opts.requestId) : undefined;
+  if (!req) return ids;
+  const sent = messagesIn(req.payload_wire_json ?? req.payload_json);
+  const current = opts.nextMessages ?? (opts.requestId ? sent : trajectoryMessages(db, windowId));
+  if (!current.length) return ids;
+  const deliveredTools = toolResultIds(sent);
+  const activeTools = toolResultIds(current);
+  for (const id of diaryIdsFromToolResults(current, deliveredTools, !!opts.nextMessages)) ids.add(id);
+  const activeCalls = new Set(current.flatMap(message => message.role === 'assistant' ? message.tool_calls?.map(call => call.id) ?? [] : []));
+  const deliveredSystem = systemBlocks(sent);
+  const activeSystem = systemBlocks(current);
+  const add = (ranges: unknown, source: 'read' | 'write' | 'pin') => {
+    const prefix = `diary:${source}:`;
+    for (const range of coverageRanges(ranges)) {
+      if (range.resource_ref.startsWith(prefix)) ids.add(range.resource_ref.slice(prefix.length));
+    }
+  };
+  for (const entry of coverageRecords(db, windowId)) {
+    for (const tool of entry.tool_coverage ?? []) {
+      if (activeCalls.has(tool.tool_call_id)) add(tool.ranges, 'write');
+      if (activeTools.has(tool.tool_call_id) && (opts.nextMessages || deliveredTools.has(tool.tool_call_id))) add(tool.ranges, 'read');
+    }
+    if (entry.window_coverage_block && deliveredSystem.has(entry.window_coverage_block)
+      && activeSystem.has(entry.window_coverage_block)) add(entry.window_coverage, 'pin');
+  }
+  // The draw ledger is local, even when the separate read acknowledgment
+  // to Mariposa remains in the outbox.
+  const cards = db.prepare(`SELECT o.operation_id, json_extract(c.source_ref_json,'$.id') AS diary_id
+    FROM heartbeat_draw_operations o JOIN heartbeat_cards c USING(deck_id,card_number)
+    JOIN provider_requests p ON p.id=o.provider_request_id
+    WHERE p.window_id=? AND p.sent_at IS NOT NULL AND o.state='delivered' AND o.delivered_at IS NOT NULL
+      AND c.source_kind='diary'`).all(windowId) as Array<{ operation_id: string; diary_id: string }>;
+  for (const card of cards) {
+    if (deliveredTools.has(card.operation_id) && activeTools.has(card.operation_id)) ids.add(card.diary_id);
+  }
+  return ids;
 }
 
 export function windowCoverage(db: Db, windowId: string, requestId?: string | null): CoverageRange[] {

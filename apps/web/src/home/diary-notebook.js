@@ -1,32 +1,15 @@
+import { createDiaryOperations, diaryWriteRejected } from "./diary-operation.js"
+
 export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabels, onMutated }) {
   let author = ""
   let cursor = null
   let pinnedOnly = false
   let unreadOnly = false
   let loadEpoch = 0
+  let approvalEpoch = 0
   let loadingMore = false
-  let unconfirmedEditor = null
-  const decisionAttempts = new Map()
-  const deleteAttempts = new Map()
-  const UNCERTAIN_ERROR_CODES = new Set([
-    "OUTCOME_UNKNOWN",
-    "DIARY_OUTCOME_UNKNOWN",
-    "IDEMPOTENCY_IN_PROGRESS",
-    "MARIPOSA_UNREACHABLE",
-    "INTERNAL",
-    "SERVICE_UNAVAILABLE",
-    "GATEWAY_TIMEOUT",
-    "BAD_GATEWAY",
-  ])
-  const isDefiniteRejection = (error, confirming) => {
-    if (!error || typeof error !== "object") return false
-    if (error.detail?.diary_operation_status === "not_committed") return true
-    if (confirming) return false
-    if (typeof error.status === "number" && (error.status < 400 || error.status >= 500)) return false
-    const code = typeof error.code === "string" ? error.code : ""
-    if (!code || UNCERTAIN_ERROR_CODES.has(code) || /^5\d\d$/.test(code)) return false
-    return true
-  }
+  const operations = createDiaryOperations(request)
+  const entryPath = id => "diary/" + encodeURIComponent(id)
 
   const make = (tag, text, className) => {
     const node = document.createElement(tag)
@@ -50,56 +33,28 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       ? `开窗日记 ${summary.total}/${summary.limit} 条，其中我的日记 ${summary.qiaosheng}/${summary.qiaosheng_limit} 条。`
       : "开窗日记最多 10 条，其中我的日记最多 5 条。"
   }
-  const write = async (path, method, args, attempt) => {
-    const payload = JSON.stringify(args)
-    if (attempt.payload !== payload) {
-      attempt.payload = payload
-      attempt.key = "diary-ui-" + crypto.randomUUID()
-      attempt.path = path; attempt.method = method
-    }
-    return request(path, {
-      method,
-      headers: { "Content-Type": "application/json", "Idempotency-Key": attempt.key },
-      body: payload,
-    })
-  }
-  const submitIdempotent = async (attemptsMap, mapKey, path, method, args) => {
-    const attempt = attemptsMap.get(mapKey) || {}
-    attemptsMap.set(mapKey, attempt)
-    if (attempt.uncertain && JSON.stringify(args) !== attempt.payload) {
-      throw new Error("请先用原决定和理由确认上次提交。")
-    }
-    try {
-      const result = await write(path, method, args, attempt)
-      attemptsMap.delete(mapKey)
-      attempt.payload = null; attempt.uncertain = false
-      return result
-    } catch (error) {
-      if (error.code === "DELETION_ALREADY_DECIDED" || error.code === "NOT_FOUND") {
-        attemptsMap.delete(mapKey)
-        attempt.payload = null; attempt.uncertain = false
-        void load()
-      } else if (isDefiniteRejection(error, Boolean(attempt.uncertain))) {
-        attemptsMap.delete(mapKey)
-        attempt.payload = null; attempt.uncertain = false
-        if (error.code === "CONFLICT") void loadDeleteRequests()
-      } else {
-        attempt.uncertain = true
-      }
-      throw error
-    }
-  }
+  const entryIntent = (action, item, args, suffix = "", method = "POST") => ({
+    action, args, method, path: item ? entryPath(item.memory_id) + suffix : "diary",
+    targetFields: item ? {memory_id:item.memory_id} : {}, target:item,
+  })
+  const deleteMessage = (status) => ({
+    pending_approval:"删除申请已提交，等待char审批。", approved:"删除申请已批准，日记已删除。",
+    rejected:"删除申请已拒绝。", withdrawn:"删除申请已撤回。", superseded:"删除申请已结束。",
+    deleted:"日记已删除。",
+  })[status]
 
   function editor(entry, onSaved, onCancel) {
+    let slot = entry ? "edit:" + entry.memory_id : "create"
+    const draft = operations.get(slot)?.draft
     const form = make("form", undefined, "diary-editor")
     const title = make("input")
-    title.type = "text"; title.maxLength = 30; title.value = entry?.original_title || ""
+    title.type = "text"; title.maxLength = 30; title.value = draft?.title ?? entry?.original_title ?? ""
     title.required = true; title.setAttribute("aria-label", "日记标题")
     const mood = make("input")
-    mood.type = "text"; mood.maxLength = 200; mood.value = entry?.mood || ""
+    mood.type = "text"; mood.maxLength = 200; mood.value = draft?.mood ?? entry?.mood ?? ""
     mood.setAttribute("aria-label", "日记心情")
     const body = make("textarea")
-    body.rows = 8; body.value = entry?.text || ""; body.required = true
+    body.rows = 8; body.value = draft?.text ?? entry?.text ?? ""; body.required = true
     body.setAttribute("aria-label", "日记正文")
     const titleLabel = make("label", "标题")
     const moodLabel = make("label", "心情（可选，自由填写）")
@@ -113,15 +68,9 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     let conflict = false
     let recovery = null
     let savedId = null
-    const attempt = {}
     const status = make("p", "", "warn")
     status.setAttribute("role", "status")
     const comparison = make("div", undefined, "diary-comparison")
-    const setRecovery = (value) => {
-      recovery = value
-      if (value === "unknown" || value === "stale") unconfirmedEditor = form
-      else if (unconfirmedEditor === form) unconfirmedEditor = null
-    }
 
     const addWord = (word = { speaker: "qiaosheng", text: "" }) => {
       const row = make("div", undefined, "diary-word-row")
@@ -143,23 +92,23 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       wordRecord.remove = remove
       row.append(speaker, text, remove); wordBox.append(row); wordFields.push(wordRecord)
     }
-    for (const word of entry?.our_words || []) addWord(word)
+    for (const word of draft?.words ?? entry?.our_words ?? []) addWord(word)
     const add = makeButton("添加一句话", () => { if (!busy && !recovery) addWord() })
     const savedDiaryDeleted = () => {
-      setRecovery("deleted"); conflict = false; savedId = null
+      recovery = "deleted"; conflict = false; savedId = null
       status.textContent = "这篇日记已经删除。可以复制当前草稿，然后关闭。"
     }
     const reload = makeButton("读取新版本，保留草稿", async () => {
       const target = savedId || record?.memory_id
-      if (!target || busy || recovery === "unknown") return
+      if (!target || busy || operations.get(slot)) return
       busy = true; syncControls()
       try {
         const latest = await request("diary/" + encodeURIComponent(target))
         if (latest.memory_id !== target || !Number.isInteger(latest.version)) throw new Error("日记读取结果不完整，请重试。")
         record = latest
+        slot = "edit:" + latest.memory_id
         expectedVersion = latest.version; conflict = false
-        setRecovery(null); savedId = null
-        attempt.payload = null; attempt.key = null
+        recovery = null; savedId = null
         const nodes = [make("h4", "对照最新版本：" + latest.original_title)]
         if (latest.mood) nodes.push(make("p", "心情：" + latest.mood, "muted"))
         nodes.push(make("p", latest.text, "body-text"))
@@ -173,70 +122,67 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     })
     reload.hidden = true
     const save = makeButton("保存日记", async () => {
-      if (busy || conflict || recovery === "stale" || recovery === "deleted" || (unconfirmedEditor && unconfirmedEditor !== form)) return
-      if (recovery !== "unknown" && (!title.value.trim() || !body.value.trim())) { status.textContent = "请填写标题和正文。"; return }
-      if (recovery !== "unknown" && wordFields.some(word => !word.text.value.trim())) { status.textContent = "请填写每句话，或移除空白行。"; return }
+      const prior = operations.get(slot)
+      if (busy || prior?.status === "sending" || conflict || recovery) return
+      if (!prior && (!title.value.trim() || !body.value.trim())) { status.textContent = "请填写标题和正文。"; return }
+      if (!prior && wordFields.some(word => !word.text.value.trim())) { status.textContent = "请填写每句话，或移除空白行。"; return }
       const trimmedMood = mood.value.trim()
       const origMood = (record?.mood || "").trim()
       const moodPatch = record
         ? (trimmedMood !== origMood ? { mood: trimmedMood || null } : {})
         : (trimmedMood ? { mood: trimmedMood } : {})
-      const args = recovery === "unknown" ? JSON.parse(attempt.payload) : {
+      const currentWords = wordFields.map(word => ({
+        ...(word.word_id ? { word_id: word.word_id } : {}), speaker:word.speaker.value, text:word.text.value,
+      }))
+      const args = {
         ...(record ? { expected_version: expectedVersion } : {}),
         original_title: title.value.trim(), text: body.value.trim(),
         ...moodPatch,
-        our_words: wordFields.map(word => ({
-          ...(word.word_id ? { word_id: word.word_id } : {}),
-          speaker: word.speaker.value, text: word.text.value.trim(),
-        })),
+        our_words: currentWords.map(word => ({...word,text:word.text.trim()})),
       }
-      busy = true; unconfirmedEditor = form; syncControls()
+      busy = true; syncControls()
       status.textContent = "正在保存…"
       try {
-        const path = recovery === "unknown" ? attempt.path : record ? "diary/" + encodeURIComponent(record.memory_id) : "diary"
-        const method = recovery === "unknown" ? attempt.method : record ? "PATCH" : "POST"
-        const saved = await write(path, method, args, attempt)
-        if (!saved || typeof saved.memory_id !== "string" || !Number.isInteger(saved.version)) throw new Error("日记保存回应不完整。")
-        setRecovery(null)
+        const saved = await operations.run(slot, {
+          ...entryIntent(record ? "update" : "create", record, args, "", record ? "PATCH" : "POST"),
+          draft:{title:title.value,text:body.value,mood:mood.value,words:currentWords},
+        })
         showSummary(saved.pin_summary)
         onMutated?.()
         onSaved(saved)
       } catch (error) {
-        if ((error.code === "OPERATION_REPLAY_STALE" && error.detail?.deleted) || (record && error.code === "NOT_FOUND")) {
+        if ((error.code === "OPERATION_REPLAY_STALE" && error.detail?.deleted)
+          || (record && error.code === "NOT_FOUND" && diaryWriteRejected(error, !!prior))) {
           savedDiaryDeleted()
         } else if (error.code === "OPERATION_REPLAY_STALE") {
           savedId = typeof error.detail?.memory_id === "string" ? error.detail.memory_id : record?.memory_id
-          setRecovery("stale")
+          recovery = "stale"
           status.textContent = "这次保存已经完成，日记随后又有修改。请读取现有日记核对；你的草稿仍保留。"
-        } else if (isDefiniteRejection(error, Boolean(recovery))) {
-          setRecovery(null); attempt.payload = null; attempt.key = null
+        } else if (diaryWriteRejected(error, !!prior)) {
           status.textContent = ["BODY_TOO_LARGE", "payload_too_large"].includes(error.code)
             ? "日记内容超过请求大小上限，请缩短后再保存。" : errorText(error)
           conflict = error.code === "VERSION_CONFLICT"
         } else {
-          setRecovery("unknown")
-          status.textContent = error.code === "RATE_LIMITED"
-            ? "确认请求受到限流，草稿已保留。请稍后点击「重试确认」。"
-            : "暂时无法确认是否保存成功，内容已保留。请点击「重试确认」，确认这次保存后再编辑。"
+          status.textContent = "保存结果待确认。草稿仍可复制，也可以暂时退出后再确认。"
         }
       } finally {
-        busy = false; syncControls()
+        busy = false; syncControls(); syncDrafts()
       }
     })
     const cancel = makeButton("取消", () => {
-      if (busy || (recovery && recovery !== "deleted")) return
       onCancel()
       if (recovery === "deleted") void load()
     })
     function syncControls() {
-      const locked = busy || !!recovery
+      const pending = operations.get(slot)
+      const locked = busy || !!recovery || !!pending
       const deleted = recovery === "deleted"
-      for (const input of [title, mood, body]) { input.disabled = locked && !deleted; input.readOnly = deleted }
-      add.disabled = locked; cancel.disabled = locked && !deleted
-      cancel.textContent = deleted ? "关闭草稿" : "取消"
-      for (const word of wordFields) { word.speaker.disabled = locked; word.text.disabled = locked && !deleted; word.text.readOnly = deleted; word.remove.disabled = locked }
-      save.disabled = busy || conflict || recovery === "stale" || deleted
-      save.textContent = recovery === "unknown" ? "重试确认" : "保存日记"
+      for (const input of [title, mood, body]) input.readOnly = locked
+      add.disabled = locked
+      cancel.textContent = pending ? "暂时退出" : deleted ? "关闭草稿" : "取消"
+      for (const word of wordFields) { word.speaker.disabled = locked; word.text.readOnly = locked; word.remove.disabled = locked }
+      save.disabled = busy || pending?.status === "sending" || conflict || recovery === "stale" || deleted
+      save.textContent = busy || pending?.status === "sending" ? "正在保存…" : pending ? "重试确认" : "保存日记"
       reload.disabled = busy
       reload.hidden = !conflict && !(recovery === "stale" && savedId)
       reload.textContent = recovery === "stale" ? "读取已保存日记，保留草稿" : "读取新版本，保留草稿"
@@ -260,96 +206,94 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     actions.append(save, cancel)
     form.append(
       make("h3", entry ? "编辑日记" : "写今天的日记"),
-      make("p", entry ? `最初写于 ${entry.written_date || fmtLocalDay(entry.created_at)}，作者和写入日保留，修改直接覆盖不留旧版。` : "保存时记录今天的日期（上海时间）。可以回忆过去，不能补填写入日期。", "muted"),
+      make("p", entry ? `最初写于 ${entry.written_date || fmtLocalDay(entry.created_at)}。` : "首次保存时按上海时间记录写入日期。", "muted"),
       titleLabel, moodLabel, bodyLabel, make("h4", "我们的话（可选，不需要绑定原文）"), wordBox, add, status, reload, comparison, actions,
     )
+    syncControls()
     return form
   }
 
   async function loadDeleteRequests() {
     const box = element("diary-delete-requests")
     if (!box) return
+    const epoch = ++approvalEpoch
+    let items = []
     try {
-      const res = await request("diary/delete-requests?status=pending")
-      const items = res.items || []
-      box.replaceChildren()
-      if (!items.length) return
-      const wrap = make("div", undefined, "diary-editor")
-      wrap.append(make("h3", `待处理的日记删除申请（${items.length}）`))
-      for (const req of items) {
-        const card = make("div", undefined, "diary-word-row")
-        const isApprover = req.approver_principal === "qiaosheng"
-        const heading = `${req.original_title || req.memory_id}${req.written_date ? "（" + req.written_date + "）" : ""}`
-        card.append(
-          make("strong", heading),
-          make("p", `${isApprover ? "char申请删除你的这篇日记" : "你申请删除char的这篇日记"} · 理由：${req.reason}`, "muted"),
-        )
-        const status = make("p", "", "warn")
-        status.setAttribute("role", "status")
-        const acts = make("div", undefined, "actions")
-        const decide = (action, args) =>
-          submitIdempotent(decisionAttempts, req.request_id,
-            "diary/delete-requests/" + encodeURIComponent(req.request_id) + "/" + action, "POST", args)
-        if (isApprover) {
-          const rejectReason = make("input")
-          rejectReason.type = "text"
-          rejectReason.maxLength = 500
-          rejectReason.setAttribute("aria-label", "拒绝删除理由")
-          rejectReason.placeholder = "拒绝时请填写理由"
-          const verifiedAuthor = ["jiaming", "qiaosheng"].includes(req.author)
-          const approveBtn = makeButton("同意删除", async () => {
-            approveBtn.disabled = true; rejectBtn.disabled = true
-            try {
-              await decide("decide", { decision: "approve" })
-              onMutated?.()
-              void load()
-            } catch (err) {
-              status.textContent = errorText(err)
-              syncDecisionControls()
-            }
-          })
-          const rejectBtn = makeButton("拒绝删除", async () => {
-            const reason = rejectReason.value.trim()
-            if (!reason) { status.textContent = "拒绝删除申请必须填写理由。"; return }
-            approveBtn.disabled = true; rejectBtn.disabled = true
-            try {
-              await decide("decide", { decision: "reject", rejection_reason: reason })
-              void load()
-            } catch (err) {
-              status.textContent = errorText(err)
-              syncDecisionControls()
-            }
-          })
-          function syncDecisionControls() {
-            const active = decisionAttempts.get(req.request_id)
-            const sent = active?.uncertain && active.payload ? JSON.parse(active.payload) : null
-            approveBtn.disabled = !verifiedAuthor || sent?.decision === "reject"
-            rejectBtn.disabled = sent?.decision === "approve"
-            rejectReason.readOnly = Boolean(sent)
-            if (sent?.decision === "reject") rejectReason.value = sent.rejection_reason
-          }
-          syncDecisionControls()
-          acts.append(approveBtn, rejectReason, rejectBtn)
-        } else {
-          const withdrawBtn = makeButton("撤回申请", async () => {
-            withdrawBtn.disabled = true
-            try {
-              await decide("withdraw", {})
-              void load()
-            } catch (err) {
-              status.textContent = errorText(err)
-              withdrawBtn.disabled = false
-            }
-          })
-          acts.append(withdrawBtn)
-        }
-        card.append(acts, status)
-        wrap.append(card)
+      const response = await request("diary/delete-requests?status=pending")
+      items = response.items || []
+    } catch { /* Still show any locally pending approvals. */ }
+    if (epoch !== approvalEpoch) return
+    const approvals = new Map(items.map(item => [item.request_id, item]))
+    for (const attempt of operations.entries()) {
+      if (attempt.targetFields.request_id && !approvals.has(attempt.targetFields.request_id)) {
+        approvals.set(attempt.targetFields.request_id, attempt.target)
       }
-      box.append(wrap)
-    } catch {
-      /* 删除申请面板读取失败时不阻塞日记正文浏览 */
     }
+    box.replaceChildren()
+    if (!approvals.size) return
+    const wrap = make("div", undefined, "diary-editor")
+    wrap.append(make("h3", "待处理的日记删除申请"))
+    const target = new URLSearchParams(location.search).get("approval")
+    const ordered = [...approvals.values()]
+    if (target) ordered.sort((a, b) => Number(b.request_id === target) - Number(a.request_id === target))
+    for (const req of ordered) {
+      const slot = "request:" + req.request_id
+      const card = make("div", undefined, "diary-word-row")
+      const isApprover = req.approver_principal === "qiaosheng"
+      card.append(make("strong", req.original_title || req.memory_id),
+        make("p", (isApprover ? "char申请删除你的日记" : "你申请删除char的日记") + " · 理由：" + req.reason, "muted"))
+      const status = make("p", "", "warn")
+      status.setAttribute("role", "status")
+      const acts = make("div", undefined, "actions")
+      const reason = make("input")
+      reason.type = "text"; reason.maxLength = 500
+      reason.setAttribute("aria-label", "拒绝删除理由")
+      const submit = async (decision) => {
+        const pending = operations.get(slot)
+        if (pending?.status === "sending") return
+        const rejection = reason.value.trim()
+        if (!pending && decision === "reject" && !rejection) {
+          status.textContent = "拒绝删除申请必须填写理由。"; return
+        }
+        if (!pending && decision === "approve" && !window.confirm("确认彻底删除这篇日记？")) return
+        const withdraw = decision === "withdraw"
+        const command = operations.run(slot, pending ?? {
+          action: withdraw ? "delete.withdraw" : "delete.decide", method:"POST",
+          path:"diary/delete-requests/" + encodeURIComponent(req.request_id) + (withdraw ? "/withdraw" : "/decide"),
+          args: withdraw ? {} : {decision,...(decision === "reject" ? {rejection_reason:rejection} : {})},
+          targetFields:{request_id:req.request_id}, target:req,
+        })
+        renderActions()
+        try {
+          const result = await command
+          status.textContent = deleteMessage(result.status)
+          if (result.deleted) { onMutated?.(); void load() }
+          else void loadDeleteRequests()
+        } catch (error) {
+          status.textContent = errorText(error)
+          if (!operations.get(slot) && ["DELETION_ALREADY_DECIDED","CONFLICT","NOT_FOUND","OPERATION_REPLAY_STALE"].includes(error.code)) void load()
+        } finally {
+          if (card.isConnected) renderActions()
+          else void loadDeleteRequests()
+        }
+      }
+      function renderActions() {
+        const pending = operations.get(slot)
+        acts.replaceChildren()
+        if (pending) {
+          const retry = makeButton(pending.status === "sending" ? "正在提交…" : "重试确认", () => submit())
+          retry.disabled = pending.status === "sending"
+          acts.append(retry)
+        } else if (isApprover) {
+          const approve = makeButton("同意删除", () => submit("approve"))
+          approve.disabled = !["jiaming","qiaosheng"].includes(req.author)
+          acts.append(approve, reason, makeButton("拒绝删除", () => submit("reject")))
+        } else acts.append(makeButton("撤回申请", () => submit("withdraw")))
+      }
+      renderActions()
+      card.append(acts,status); wrap.append(card)
+    }
+    box.append(wrap)
   }
 
   let linkedEntry = new URLSearchParams(location.search).get("entry")
@@ -375,7 +319,11 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     const actions = make("div", undefined, "actions")
     let editing = false
     let busy = false
-    const pinAttempt = {}
+    const pinSlot = "pin:" + item.memory_id
+    const deleteSlot = "delete:" + item.memory_id
+    const isOwnDiary = item.author === "qiaosheng"
+    const knownAuthor = isOwnDiary || item.author === "jiaming"
+    let pinNeedsRefresh = false
     const read = makeButton("阅读全文", async () => {
       if (busy) return
       if (!detailBox.hidden) { detailBox.hidden = true; read.textContent = "阅读全文"; return }
@@ -398,12 +346,14 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       finally { busy = false; read.disabled = false; edit.disabled = editing }
     })
     const edit = makeButton("编辑日记", async () => {
-      if (busy || editing || unconfirmedEditor) return
+      if (!isOwnDiary || busy || editing) return
       busy = true; edit.disabled = true; status.textContent = "正在读取当前版本…"
       try {
-        const full = await request("diary/" + encodeURIComponent(item.memory_id))
-        if (item.unread) onMutated?.()
-        item.unread = false; unreadTag.hidden = true
+        const pending = operations.get("edit:" + item.memory_id)
+        if (pending?.status === "sending") return
+        const full = pending?.target ?? await request(entryPath(item.memory_id))
+        if (!pending && item.unread) onMutated?.()
+        if (!pending) { item.unread = false; unreadTag.hidden = true }
         editing = true; detailBox.hidden = false; read.hidden = true; pin.hidden = true; delBtn.hidden = true
         detailBox.replaceChildren(editor(full, () => { void load() }, () => {
           editing = false; detailBox.hidden = true; read.hidden = false; pin.hidden = false; delBtn.hidden = false; edit.disabled = false
@@ -413,91 +363,105 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       } catch (error) { status.textContent = errorText(error) }
       finally { busy = false; edit.disabled = editing }
     })
-    const pin = makeButton(item.pinned ? "取消 pin" : "pin 到开窗包", async () => {
-      if (busy || unconfirmedEditor) return
-      busy = true; pin.disabled = true; status.textContent = ""
+    function showPin(result) {
+      item.pinned = result.pinned; showSummary(result.pin_summary)
+      pin.setAttribute("aria-pressed", String(item.pinned))
+      pinTag.textContent = item.pinned ? "已 pin" : ""; pinTag.hidden = !item.pinned
+    }
+    async function refreshPin() {
+      const latest = await request(entryPath(item.memory_id) + "?mark_read=false")
+      if (latest?.memory_id !== item.memory_id || typeof latest.pinned !== "boolean")
+        throw new Error("当前 pin 状态仍待核实。")
+      pinNeedsRefresh = false
+      showPin(latest)
+      status.textContent = latest.pinned ? "当前已 pin。" : "当前未 pin。"
+    }
+    function syncPin() {
+      const pending = operations.get(pinSlot)
+      pin.disabled = busy || pending?.status === "sending"
+      pin.textContent = pending ? "确认 pin 操作" : pinNeedsRefresh ? "核对当前 pin" : item.pinned ? "取消 pin" : "pin 到开窗包"
+    }
+    const pin = makeButton("", async () => {
+      if (busy || operations.get(pinSlot)?.status === "sending") return
+      busy = true; syncPin(); status.textContent = ""
       try {
-        const result = await write("diary/" + encodeURIComponent(item.memory_id) + "/pin", "POST", { pinned: !item.pinned }, pinAttempt)
-        item.pinned = result.pinned; showSummary(result.pin_summary)
-        onMutated?.()
-        pin.textContent = item.pinned ? "取消 pin" : "pin 到开窗包"
-        pin.setAttribute("aria-pressed", String(item.pinned))
-        pinTag.textContent = item.pinned ? "已 pin" : ""; pinTag.hidden = !item.pinned
+        if (pinNeedsRefresh) { await refreshPin(); return }
+        const result = await operations.run(pinSlot, entryIntent("pin", item, {pinned:!item.pinned}, "/pin"))
+        showPin(result); onMutated?.()
         if (pinnedOnly && !item.pinned) void load()
-      } catch (error) { status.textContent = errorText(error) }
-      finally { busy = false; pin.disabled = false }
+      } catch (error) {
+        status.textContent = errorText(error)
+        if (error.code === "OPERATION_REPLAY_STALE") {
+          pinNeedsRefresh = true
+          try { await refreshPin() }
+          catch (refreshError) {
+            if (refreshError.code === "NOT_FOUND") { onMutated?.(); void load() }
+            else status.textContent = errorText(refreshError)
+          }
+        }
+      } finally {
+        busy = false; syncPin()
+        if (!card.isConnected) void load()
+      }
     })
     pin.setAttribute("aria-pressed", String(!!item.pinned))
-    const isOwnDiary = item.author === "qiaosheng"
-    const knownAuthor = isOwnDiary || item.author === "jiaming"
+    syncPin()
     const delBtn = makeButton(!knownAuthor ? "作者待核实" : isOwnDiary ? "删除日记" : "申请删除", async () => {
-      if (!knownAuthor || busy || editing || unconfirmedEditor) return
+      const pending = operations.get(deleteSlot)
+      if (!knownAuthor || busy || editing || pending?.status === "sending") return
       if (isOwnDiary) {
-        const pendingSelf = deleteAttempts.get(item.memory_id)
-        if (!pendingSelf?.uncertain && typeof window !== "undefined" && typeof window.confirm === "function"
-          && !window.confirm(`确定彻底删除日记「${item.original_title}」吗？删除后无法恢复。`)) return
+        if (!pending && !window.confirm("确定彻底删除日记「" + item.original_title + "」吗？")) return
         busy = true; delBtn.disabled = true; status.textContent = "正在删除…"
         try {
-          const result = await submitIdempotent(deleteAttempts, item.memory_id,
-            "diary/" + encodeURIComponent(item.memory_id) + "/delete", "POST", {})
+          const result = await operations.run(deleteSlot, entryIntent("delete", item, {}, "/delete"))
           if (result.pin_summary) showSummary(result.pin_summary)
-          onMutated?.()
-          void load()
+          onMutated?.(); void load()
         } catch (error) { status.textContent = errorText(error) }
-        finally { busy = false; delBtn.disabled = false }
+        finally { busy = false; delBtn.disabled = false; syncDrafts() }
         return
       }
-      // 删对方写的日记：展开填写理由，经对方审批
       detailBox.hidden = false
       const reasonInput = make("input")
       reasonInput.type = "text"; reasonInput.maxLength = 500
       reasonInput.setAttribute("aria-label", "删除申请理由")
-      reasonInput.placeholder = "请说明为什么想删除char的这篇日记（需对方审批）"
+      reasonInput.value = pending?.args.reason ?? ""
       const syncRequestControls = () => {
-        const active = deleteAttempts.get(item.memory_id)
-        const sent = active?.uncertain && active.payload ? JSON.parse(active.payload) : null
-        reasonInput.readOnly = Boolean(sent)
-        if (sent?.reason) reasonInput.value = sent.reason
-        submitReq.textContent = sent ? "重试确认" : "提交删除申请"
-        cancelReq.disabled = busy || Boolean(sent)
+        const operation = operations.get(deleteSlot)
+        reasonInput.readOnly = !!operation
+        submitReq.textContent = operation ? "重试确认" : "提交删除申请"
+        submitReq.disabled = busy || operation?.status === "sending"
       }
       const submitReq = makeButton("提交删除申请", async () => {
-        const active = deleteAttempts.get(item.memory_id)
-        const sent = active?.uncertain && active.payload ? JSON.parse(active.payload) : null
-        const reason = sent ? sent.reason : reasonInput.value.trim()
+        const reason = (operations.get(deleteSlot)?.args.reason ?? reasonInput.value).trim()
         if (!reason) { status.textContent = "请填写删除申请理由。"; return }
-        busy = true; submitReq.disabled = true; cancelReq.disabled = true; status.textContent = "正在提交删除申请…"
+        busy = true; syncRequestControls(); status.textContent = "正在提交删除申请…"
         try {
-          const result = await submitIdempotent(deleteAttempts, item.memory_id,
-            "diary/" + encodeURIComponent(item.memory_id) + "/delete", "POST", { reason })
+          const result = await operations.run(deleteSlot, entryIntent("delete", item, {reason}, "/delete"))
           detailBox.hidden = true
-          status.textContent = result.status === "pending_approval" ? "删除申请已提交，等待char审批。" : "删除申请已处理。"
+          status.textContent = deleteMessage(result.status)
           if (result.deleted) { onMutated?.(); void load() }
           void loadDeleteRequests()
-        } catch (error) { status.textContent = errorText(error) }
-        finally { busy = false; submitReq.disabled = false; syncRequestControls() }
+        } catch (error) {
+          status.textContent = errorText(error)
+          if (error.code === "CONFLICT") void loadDeleteRequests()
+        } finally { busy = false; syncRequestControls(); syncDrafts() }
       })
-      const cancelReq = makeButton("取消", () => {
-        if (deleteAttempts.get(item.memory_id)?.uncertain) return
-        detailBox.hidden = true; detailBox.replaceChildren()
-      })
+      const cancelReq = makeButton("关闭", () => { detailBox.hidden = true; detailBox.replaceChildren() })
       syncRequestControls()
       const reqActions = make("div", undefined, "actions")
       reqActions.append(submitReq, cancelReq)
       detailBox.replaceChildren(make("h4", "向char申请删除这篇日记"), reasonInput, reqActions)
     })
     delBtn.disabled = !knownAuthor
-    actions.append(read, edit, pin, delBtn)
+    actions.append(read)
+    if (isOwnDiary) actions.append(edit)
+    actions.append(pin, delBtn)
     card.append(copy, actions, status, detailBox)
     if (expanded) read.click()
     return card
   }
 
   async function load(nextAuthor = author, append = false) {
-    if (unconfirmedEditor) {
-      element("diary-feedback").textContent = "请先确认待保存日记的结果，草稿已保留在当前页面。"
-      return
-    }
     if (append && loadingMore) return
     const epoch = append ? loadEpoch : ++loadEpoch
     if (!append) {
@@ -506,6 +470,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       element("diary-feedback").textContent = "正在读取日记…"
       element("diary-items").replaceChildren()
       void loadDeleteRequests()
+      syncDrafts()
     } else loadingMore = true
     try {
       const params = new URLSearchParams({ limit: "50" })
@@ -523,10 +488,16 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       box.querySelector("button.diary-load-more")?.remove()
       let items = result.items || []
       const target = !append && linkedEntry
+      let missingLinkedEntry = false
       if (target && !items.some(item => item.memory_id === target)) {
-        const detail = await request("diary/" + encodeURIComponent(target) + "?mark_read=false")
-        if (epoch !== loadEpoch) return
-        items = [detail, ...items]
+        try {
+          const detail = await request(entryPath(target) + "?mark_read=false")
+          if (epoch !== loadEpoch) return
+          items = [detail, ...items]
+        } catch (error) {
+          if (error.code !== "NOT_FOUND") throw error
+          missingLinkedEntry = true
+        }
       }
       if (target) {
         linkedEntry = null
@@ -541,7 +512,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
         })
         more.className = "diary-load-more load-more"; box.append(more)
       }
-      element("diary-feedback").textContent = box.children.length ? "" : (unreadOnly ? "暂无未读日记。" : "暂无日记。")
+      element("diary-feedback").textContent = missingLinkedEntry ? "这篇日记已删除。" : box.children.length ? "" : (unreadOnly ? "暂无未读日记。" : "暂无日记。")
     } catch (error) {
       if (epoch !== loadEpoch || nextAuthor !== author) return
       const more = element("diary-items").querySelector("button.diary-load-more")
@@ -550,24 +521,63 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     } finally { if (epoch === loadEpoch) loadingMore = false }
   }
 
+  function openDraft(entry) {
+    const box = element("diary-editor")
+    const close = () => {
+      if (box.firstElementChild === form) box.replaceChildren()
+      syncDrafts()
+    }
+    const form = editor(entry, () => { close(); void load() }, close)
+    box.replaceChildren(form)
+    syncDrafts()
+  }
+
+  function syncDrafts() {
+    const create = element("diary-create")
+    const pendingCreate = operations.get("create")
+    const editorOpen = !!element("diary-editor")?.children.length
+    if (create) {
+      create.disabled = pendingCreate?.status === "sending" || editorOpen
+      create.textContent = pendingCreate ? "恢复待确认日记" : "写今天的日记"
+    }
+    const recoveries = element("diary-pending")
+    if (!recoveries) return
+    recoveries.replaceChildren()
+    if (editorOpen) return
+    for (const attempt of operations.entries()) {
+      const item = attempt.target
+      if (attempt.action === "update" && item) {
+        const resume = makeButton("恢复编辑「" + item.original_title + "」", () => openDraft(item))
+        resume.disabled = attempt.status === "sending"
+        recoveries.append(resume)
+      } else if (attempt.action === "delete" && item) {
+        const slot = "delete:" + item.memory_id
+        const retry = makeButton("确认「" + item.original_title + "」的删除操作", async () => {
+          retry.disabled = true
+          try {
+            const result = await operations.run(slot, attempt)
+            await load()
+            element("diary-feedback").textContent = deleteMessage(result.status)
+            if (result.deleted) onMutated?.()
+          } catch (error) { element("diary-feedback").textContent = errorText(error) }
+          finally { syncDrafts() }
+        })
+        retry.disabled = attempt.status === "sending"
+        recoveries.append(retry)
+      }
+    }
+  }
+
   function bind() {
     for (const button of document.querySelectorAll("[data-diary-author]")) button.onclick = () => load(button.dataset.diaryAuthor, false)
     const create = element("diary-create")
-    if (create) create.onclick = () => {
-      if (unconfirmedEditor) return
-      create.disabled = true
-      const box = element("diary-editor")
-      const close = () => { box.replaceChildren(); create.disabled = false }
-      box.replaceChildren(editor(null, () => { close(); void load() }, close))
-    }
+    if (create) create.onclick = () => openDraft(null)
     const filter = element("diary-pinned")
     if (filter) filter.onclick = () => {
-      if (unconfirmedEditor) return
       pinnedOnly = !pinnedOnly; filter.setAttribute("aria-pressed", String(pinnedOnly)); return load()
     }
     const unreadBtn = element("diary-unread")
     if (unreadBtn) unreadBtn.onclick = () => {
-      if (unconfirmedEditor) return
       unreadOnly = !unreadOnly; unreadBtn.setAttribute("aria-pressed", String(unreadOnly)); return load()
     }
     const refresh = element("diary-refresh")

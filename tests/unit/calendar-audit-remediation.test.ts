@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client.ts';
 import { auditAndBackfillOriginTriggers } from '../../scripts/backfill-origin-trigger.ts';
+import { createDiaryOperations, diaryWriteRejected } from '../../apps/web/src/home/diary-operation.js';
 
 /** 极简 DOM 桩，用于直接运行仓内原始 apps/web/src/home/calendar.js 验证前端交互与合并逻辑。 */
 class MiniElement {
@@ -38,6 +39,8 @@ class MiniElement {
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
   }
+  get isConnected() { return this.parent !== null; }
+  get firstElementChild() { return this.children.find(child => child instanceof MiniElement); }
   get textContent(): string {
     if (this.children.length === 0) return this._text;
     return this.children.map((c) => c.textContent).join('');
@@ -60,6 +63,7 @@ class MiniElement {
   }
   replaceChildren(...nodes: Array<MiniElement | { textContent: string }>) {
     this._text = '';
+    for (const child of this.children) if (child instanceof MiniElement) child.parent = null;
     this.children = [];
     this.append(...nodes);
   }
@@ -104,7 +108,7 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
   const ids = [
     'back', 'month', 'month-error', 'plan-gaps', 'grid', 'day', 'feedback', 'sections',
     'prev', 'next', 'refresh', 'tab-calendar', 'tab-diary', 'view-calendar', 'view-diary',
-    'diary-feedback', 'diary-items', 'diary-create', 'diary-editor', 'diary-pinned', 'diary-unread', 'diary-delete-requests', 'diary-refresh', 'diary-pin-summary',
+    'diary-feedback', 'diary-items', 'diary-create', 'diary-editor', 'diary-pending', 'diary-pinned', 'diary-unread', 'diary-delete-requests', 'diary-refresh', 'diary-pin-summary',
   ];
   for (const id of ids) {
     const el = new MiniElement('div');
@@ -128,7 +132,7 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
 
   const sandbox = {
     document: doc,
-    window: { addEventListener: () => {} },
+    window: { addEventListener: () => {}, confirm: () => true },
     location: { search: '', assign: () => {} },
     URLSearchParams,
     Intl,
@@ -145,9 +149,12 @@ function runCalendarJs(fetchImpl: (url: string, init?: RequestInit) => Promise<{
     Error,
     encodeURIComponent,
     crypto: webcrypto,
+    createDiaryOperations,
+    diaryWriteRejected,
     fetch: fetchImpl,
   };
   const diarySrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/diary-notebook.js'), 'utf8')
+    .replace(/^import .+from "\.\/diary-operation\.js"\n/m, '')
     .replace('export function createDiaryNotebook', 'function createDiaryNotebook');
   vm.runInNewContext(diarySrc, sandbox, { filename: 'diary-notebook.js' });
   const src = fs.readFileSync(path.resolve(import.meta.dirname, '../../apps/web/src/home/calendar.js'), 'utf8')
@@ -525,7 +532,7 @@ test('P0-1/P1-3/P1-6/P1-7/P1-8：calendar.js 保留精确 DDL 时刻、完整桶
   assert.ok(byId.get('diary-items')!.textContent.includes('char日记第二页'));
 });
 
-test('日记真实前端：今日写入、话语、幂等重试、双方编辑冲突保草稿和 pin 不伪成功', async () => {
+test('日记真实前端：今日写入、话语、幂等重试、作者编辑冲突保草稿和 pin 不伪成功', async () => {
   const entries = [{
     memory_id: 'diary_char', author: 'jiaming', original_title: 'char的日记',
     written_date: '2026-11-30', memory_date: '2026-11-30', created_at: '2026-11-30T00:00:00Z', updated_at: '2026-11-30T00:00:00Z',
@@ -543,19 +550,21 @@ test('日记真实前端：今日写入、话语、幂等重试、双方编辑�
       const args = JSON.parse(String(init.body));
       const key = (init.headers as Record<string, string>)['Idempotency-Key'];
       writes.push({ path: route, method: init.method, args, key });
+      if (route === 'diary/operation') return response({diary_operation_status:'unknown'});
       if (route === 'diary' && init.method === 'POST') {
         if (++creates === 1) return response({ error: { code: 'TEMPORARY', message: '暂时未能保存' } }, 503);
         const saved = { ...entries[0]!, memory_id: 'diary_owner', author: 'qiaosheng', ...args, our_words: args.our_words };
         entries.push(saved);
         return response({ ...saved, pin_summary: summary() });
       }
-      if (route === 'diary/diary_char' && init.method === 'PATCH') {
+      if (route === 'diary/diary_owner' && init.method === 'PATCH') {
+        const owner = entries.find(entry => entry.memory_id === 'diary_owner')!;
         if (++edits === 1) {
-          entries[0]!.version = 2; entries[0]!.text = '另一端的新版本';
+          owner.version = 2; owner.text = '另一端的新版本';
           return response({ error: { code: 'VERSION_CONFLICT', message: '日记已被修改' } }, 409);
         }
-        Object.assign(entries[0]!, args, { version: 3 });
-        return response({ ...entries[0], pin_summary: summary() });
+        Object.assign(owner, args, { version: 3 });
+        return response({ ...owner, pin_summary: summary() });
       }
       if (route === 'diary/diary_char/pin') {
         if (++pins === 1) return response({ error: { code: 'DIARY_PIN_LIMIT', message: '名额已满' } }, 409);
@@ -580,11 +589,12 @@ test('日记真实前端：今日写入、话语、幂等重试、双方编辑�
   input(composer, '我们的话').value = '一句没有绑定原文的话';
   await button(composer, '保存日记').onclick!();
   assert.equal(input(composer, '日记正文').value, '我的日记草稿');
-  assert.ok(composer.textContent.includes('暂时无法确认'));
-  assert.equal(input(composer, '日记正文').disabled, true);
+  assert.ok(composer.textContent.includes('保存结果待确认'));
+  assert.equal(input(composer, '日记正文').readOnly, true);
   await button(composer, '重试确认').onclick!(); await flush();
   assert.equal(writes[0]!.key, writes[1]!.key, '相同草稿重试使用相同幂等键');
-  assert.deepEqual(writes[1]!.args, { original_title: '今天回忆昨天', text: '我的日记草稿', our_words: [{ speaker: 'jiaming', text: '一句没有绑定原文的话' }] });
+  assert.equal(writes[0]!.key, writes[2]!.key);
+  assert.deepEqual(writes[2]!.args, { original_title: '今天回忆昨天', text: '我的日记草稿', our_words: [{ speaker: 'jiaming', text: '一句没有绑定原文的话' }] });
   assert.equal(composer.children.length, 0, '保存成功后关闭创作表单');
 
   const list = byId.get('diary-items')!;
@@ -613,7 +623,7 @@ test('日记真实前端：今日写入、话语、幂等重试、双方编辑�
   assert.equal(pin.textContent, '取消 pin');
   assert.equal(byId.get('diary-pin-summary')!.textContent, '开窗日记 1/10 条，其中我的日记 0/5 条。');
   const pinWrites = writes.filter(w => w.path.endsWith('/pin'));
-  assert.equal(pinWrites[0]!.key, pinWrites[1]!.key);
+  assert.notEqual(pinWrites[0]!.key, pinWrites[1]!.key);
   await byId.get('diary-pinned')!.onclick!(); await flush();
   assert.equal(list.findAll(el => el.tagName === 'ARTICLE').length, 1);
   await button(list, '取消 pin').onclick!(); await flush();
@@ -658,24 +668,24 @@ test('日记保存生命周期：413 可缩短草稿，丢响应后限流保留�
   const button = (text: string) => composer.findAll(el => el.tagName === 'BUTTON' && el.textContent === text)[0]!;
   input('日记标题').value = '最初草稿标题'; input('日记正文').value = '需要保留的草稿';
   await button('保存日记').onclick!();
-  assert.equal(input('日记正文').disabled, false, '首次保存的 413 允许缩短草稿');
+  assert.equal(input('日记正文').readOnly, false, '首次保存的 413 允许缩短草稿');
   assert.ok(composer.textContent.includes('缩短'));
   input('日记标题').value = '修正后的标题';
   await button('保存日记').onclick!();
-  assert.equal(input('日记正文').disabled, true);
-  assert.equal(button('取消').disabled, true);
+  assert.equal(input('日记正文').readOnly, true);
+  assert.equal(button('暂时退出').disabled, false);
   await button('重试确认').onclick!();
   assert.equal(writes[1]!.key, writes[2]!.key);
-  assert.deepEqual(writes[1]!.args, writes[2]!.args);
-  assert.equal(input('日记正文').disabled, true, '重试被限流不能解除首笔未知保存');
-  assert.equal(button('取消').disabled, true);
+  assert.deepEqual(writes[2]!.args, {action:'create'});
+  assert.equal(input('日记正文').readOnly, true, '重试被限流不能解除首笔未知保存');
+  assert.equal(button('暂时退出').disabled, false);
   await button('重试确认').onclick!();
   assert.equal(writes[3]!.key, writes[1]!.key);
-  assert.deepEqual(writes[3]!.args, writes[1]!.args);
-  assert.equal(input('日记正文').disabled, true, 'STALE先核对已保存的篇，不能重新创建');
+  assert.deepEqual(writes[3]!.args, {action:'create'});
+  assert.equal(input('日记正文').readOnly, true, 'STALE先核对已保存的篇，不能重新创建');
   await button('读取已保存日记，保留草稿').onclick!();
   assert.equal(input('日记正文').value, '需要保留的草稿');
-  assert.equal(input('日记正文').disabled, false);
+  assert.equal(input('日记正文').readOnly, false);
   assert.ok(composer.textContent.includes('另一端已更新的正文'));
   input('日记正文').value = '对照后修订同一篇';
   await button('保存日记').onclick!(); await flush();
@@ -920,7 +930,7 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
 });
 
 test('网页在正本已删时释放编辑器，审批丢响应后以原决定和理由重试', async () => {
-  const item = { memory_id: 'edit-target', author: 'jiaming', original_title: '目标',
+  const item = { memory_id: 'edit-target', author: 'qiaosheng', original_title: '目标',
     text: '原稿', version: 1, written_date: '2026-11-30', pinned: false, unread: false };
   const req = { request_id: 'pending-review', author: 'qiaosheng', approver_principal: 'qiaosheng',
     memory_id: 'other', original_title: '另一本', reason: '测试' };
@@ -931,13 +941,15 @@ test('网页在正本已删时释放编辑器，审批丢响应后以原决定�
     const route = new URL(raw, 'http://localhost').pathname.split('/calendar/').pop()!;
     if (init?.method === 'PATCH' || init?.method === 'POST') {
       calls.push({ route, key: (init.headers as Record<string, string>)['Idempotency-Key'], payload: String(init.body) });
-      if (calls.filter(x => x.route === route).length === 1) throw new TypeError('response lost');
-      if (route === 'diary/edit-target') {
+      if (route === 'diary/operation') {
+        if (JSON.parse(String(init.body)).action !== 'update') return response({diary_operation_status:'unknown'});
         deleted = true;
         return response({ error: { code: 'OPERATION_REPLAY_STALE', detail: { memory_id: item.memory_id, deleted: true } } }, 409);
       }
+      if (calls.filter(x => x.route === route).length === 1) throw new TypeError('response lost');
       settled = true;
-      return response({ status: 'rejected', deleted: false });
+      return response({ status: 'rejected', deleted: false, request_id:req.request_id, memory_id:req.memory_id,
+        request:{...req,status:'rejected'} });
     }
     if (route === 'diary/delete-requests') return response({ items: settled ? [] : [req] });
     if (route === 'diary') return response({ items: deleted ? [] : [item] });
@@ -956,17 +968,18 @@ test('网页在正本已删时释放编辑器，审批丢响应后以原决定�
   assert.equal(draft.disabled, false);
   assert.equal(draft.value, '可以复制的草稿');
   assert.equal(button(list, '保存日记').disabled, true);
-  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[0]!.key,calls[1]!.key);
+  assert.equal(calls[1]!.route,'diary/operation');
   await button(list, '关闭草稿').onclick!(); await flush();
   assert.equal(list.findAll(n => n.tagName === 'ARTICLE').length, 0);
   const panel = byId.get('diary-delete-requests')!;
   const reason = panel.findAll(el => el.getAttribute('aria-label') === '拒绝删除理由')[0]!;
   reason.value = '这篇我想留着';
   await button(panel, '拒绝删除').onclick!();
-  assert.equal(reason.readOnly, true);
-  assert.equal(button(panel, '同意删除').disabled, true);
-  await button(panel, '拒绝删除').onclick!(); await flush();
-  assert.deepEqual(calls[2], calls[3]);
+  assert.equal(button(panel, '同意删除'),undefined);
+  assert.equal(button(panel, '拒绝删除'),undefined);
+  await button(panel, '重试确认').onclick!(); await flush();
+  assert.deepEqual(calls[2], calls[4]);
   assert.ok(calls[2]!.key);
   assert.deepEqual(JSON.parse(calls[2]!.payload), { decision: 'reject', rejection_reason: '这篇我想留着' });
   assert.equal(panel.textContent, '');
@@ -988,10 +1001,13 @@ test('删除申请与审批的确定性 4xx 拒绝不误锁重试，网络中断
       if (route === 'diary/delete-requests/req-unknown-author/decide') {
         return response({ error: { code: 'DIARY_AUTHOR_UNKNOWN', message: '作者待核实' } }, 409);
       }
+      if (route === 'diary/operation') return response({diary_operation_status:'unknown'});
       if (route === 'diary/jm-diary/delete') {
         deleteCalls += 1;
         if (deleteCalls === 1) throw new TypeError('network lost');
-        return response({ status: 'pending_approval', deleted: false, request_id: 'req-new' });
+        return response({ status:'pending_approval',deleted:false,request_id:'req-new',memory_id:peer.memory_id,
+          request:{request_id:'req-new',memory_id:peer.memory_id,status:'pending',requester_principal:'qiaosheng',
+            approver_principal:'jiaming',reason:JSON.parse(String(init.body)).reason} });
       }
     }
     if (route === 'diary/delete-requests') return response({ items: pendingRequests });
@@ -1014,7 +1030,7 @@ test('删除申请与审批的确定性 4xx 拒绝不误锁重试，网络中断
   reqInput.value = '内容重复';
   await button(list, '提交删除申请').onclick!();
   assert.equal(reqInput.readOnly, true);
-  assert.equal(button(list, '取消').disabled, true);
+  assert.equal(button(list, '关闭').disabled, false);
   assert.ok(button(list, '重试确认'));
   await button(list, '重试确认').onclick!(); await flush();
   const delCalls = calls.filter(c => c.route === 'diary/jm-diary/delete');
