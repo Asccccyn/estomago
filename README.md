@@ -1,6 +1,10 @@
 # estómago
 
-当前生产基线（2026-11-30 20:11 PST 源站核验）。Host 运行 `reading-20261130-200028-1840fda2`，沿用四季主页 `469bce92`，配套 Antinomy `d990460`。原活动聊天窗口从 0 项增至 13 项可发现的共读工具，宿主用专用凭据读取本机书架成功。Host live/ready 均为 200，聊天库为 v95。回收站永久删书只弹一次普通确认。切前数据库与书房数据备份在 `~/Backups/antinomy-est-reading-20261130-200028/`。
+当前生产基线（2026-11-30 23:42 PST 源站核验，她授权「切生产」）。**estómago Host**（PID `31997`）与 **Content**（PID `31985`）均运行 `diary-20261130-5233791e`（归档自 `5233791e`，含双作者日记审计整改与重构 `f5a61bf0`、换窗/黄金回归修复 `b9a75e01`、备份恢复修复 `48d08b26`，并完整继承四季主页 `469bce92` 与共读 `1840fda2`），配套 **Mariposa** `diary-20261130-7205d60`（归档自 `ffa1722` / 代码 `7205d60`，正式库 v49，PID `31665`）与 **Antinomy** `d990460`。两仓 132 项能力合同逐字节一致（SHA-256 前缀 `8958002ef1871432`）。
+
+切前五库（Mari 正式/召回/工作区 + est 聊天/内容）`VACUUM INTO` 热备及 `quick_check` 全部通过，备份与旧启停脚本位于 `~/Backups/diary-cutover-20261130-233857`。切前在途回合/后台任务为 0；切换后聊天库自 v95 平滑迁移至 **v96**（外键检查 0 错，7,110 条消息、17,263 条修订、3,576 个回合、3,981 条模型请求计数与切前一致），活动聊天窗冷启动同步刷新（`replaced=memory_hold`，`added=diary_read,diary_write,diary_pin,diary_delete`）。Host `/health/live` 与 `/health/ready`（`disabled=["push"]`、`degraded=[]`）、`/chat-app.js`（`57d1dd306b24` / CSS `99e11f9d0212`）及认证只读实测（`/home/index.html`、`/home/calendar.html`、`/home/diary-notebook.js`、`/api/v1/calendar/diary`、`/delete-requests`、`/month` 中 `diary: ready` 与 `/api/v1/content/creations`）全部返回 200。
+
+前次生产基线（2026-11-30 20:11 PST 源站核验）。Host 运行 `reading-20261130-200028-1840fda2`，沿用四季主页 `469bce92`，配套 Antinomy `d990460`。原活动聊天窗口从 0 项增至 13 项可发现的共读工具，宿主用专用凭据读取本机书架成功。Host live/ready 均为 200，聊天库为 v95。回收站永久删书只弹一次普通确认。切前数据库与书房数据备份在 `~/Backups/antinomy-est-reading-20261130-200028/`。
 
 发布候选的 Antinomy 全量 741 项、est 相关 8 个测试文件与 13 项共读联调均通过。开发分支曾失败的 16 个测试文件在切换前、后的线上版本各取隔离副本复跑，均为 13 个通过、3 个失败，失败子用例相同。
 
@@ -16,7 +20,7 @@
 
 ## 双作者日记
 
-**本地已验收，待发布。** est 实现 `f5a61bf0`（库 v96，基于 `e79b500f`）配套 Mari `7205d60`（schema v49，基于 `4b8ed8f`）。132 项合同逐字节一致，SHA-256 前缀为 `8958002ef1871432`。2026-11-30（太平洋时间）只读核对的正式库文件为 est v95、Mari v46。
+**已切生产（2026-11-30 23:42 PST 源站核验）。** est Host/Content 运行 `diary-20261130-5233791e`（归档 `5233791e`，含 `f5a61bf0`，聊天库 **v96**）配套 Mari `diary-20261130-7205d60`（归档 `ffa1722` / 代码 `7205d60`，正式库 **v49**）。132 项合同逐字节一致，SHA-256 前缀为 `8958002ef1871432`。
 
 在升级版四季首页的秋景点「日记」，或在日历页选「日记本」。宿主用户通过网页读写，char通过按需工具 `diary_read`、`diary_write`、`diary_pin`、`diary_delete` 操作 Mari 正本（`diary_write`/`diary_delete` 含 `our_words[].text` 接入 `PROSE_FIELDS` 字面汉字守卫拦截 `\uXXXX` 防形近字）。Mari 记录作者与上海写入日，支持轻量自由心情 `mood`（≤200 字符）与「我们的话」；双方可互改（原位覆写不留旧版），写入日不可补填。[日记接口与开窗规则](docs/contracts/diary.md)
 
