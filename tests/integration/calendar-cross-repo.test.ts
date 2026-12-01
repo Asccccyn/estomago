@@ -24,14 +24,14 @@ import { WishstarClient } from '../../apps/host/src/integrations/wishstar/client
 import { WindowBootstrapMachine } from '../../apps/host/src/runtime/window-bootstrap.ts';
 import { OpenRouterRunner } from '../../apps/host/src/runtime/runner-openrouter.ts';
 import { HeartbeatCards, type HeartbeatSource } from '../../apps/host/src/modules/heartbeat/service.ts';
-import { windowDiaryIds } from '../../apps/host/src/memory-surfacing/window-coverage.ts';
+import { windowCoverage, windowDiaryIds } from '../../apps/host/src/memory-surfacing/window-coverage.ts';
 
 import { HeartbeatRuntime, heartbeatBusinessDate } from '../../apps/host/src/modules/heartbeat/runtime.ts';
 import { MessageService } from '../../apps/host/src/messages/service.ts';
 import { EventService } from '../../apps/host/src/events/service.ts';
 
 const MARIPOSA_DIR = path.resolve(import.meta.dirname, '../../../mariposa');
-const SUPERPOSITION_DIR = '/Users/owner/Projects/superposition';
+const SUPERPOSITION_DIR = path.resolve(import.meta.dirname, '../../../superposition');
 const MARIPOSA_PY = path.join(MARIPOSA_DIR, '.venv/bin/python');
 const SUPERPOSITION_PY = path.join(SUPERPOSITION_DIR, '.venv/bin/python');
 const CAN_RUN_CROSS_REPO = fs.existsSync(MARIPOSA_PY) && fs.existsSync(SUPERPOSITION_PY);
@@ -734,6 +734,7 @@ test('实际提供方续请求按同窗写入、已载 pin 与主动读过滤日
   const wid = local.windows.activeWindow('primary')!.id;
   assert.ok(windowDiaryIds(local.db,wid).has(written.id));
   assert.ok(windowDiaryIds(local.db,wid).has(pinned.id));
+  assert.ok(windowCoverage(local.db, wid).every(range => !range.resource_ref.startsWith('diary:')));
   assert.equal(windowDiaryIds(local.db,wid).has(target.id),false,'目录与新动态没有正文');
   const reminder = local.db.prepare("SELECT receipt FROM partner_activity_delivery WHERE viewer='jiaming' AND item_key=?")
     .get('diary:'+target.id)?.receipt;

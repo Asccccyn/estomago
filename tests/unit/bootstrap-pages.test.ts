@@ -631,7 +631,7 @@ test('npm test file selectors reject unknown, outside-group and missing paths wi
   }
 });
 
-test('diary pagination reports partial delivery, retries next preparation and never adds recall coverage', async () => {
+test('diary pagination reports partial delivery and records the pinned diaries in the completed opening', async () => {
   const entry = (id: string, text: string) => ({ memory_id: id, original_title: '合成日记', event_text: text,
     version: 1, author: 'qiaosheng', written_date: '2026-11-30', pinned: true, our_words: [] });
   let attempts = 0;
@@ -652,7 +652,10 @@ test('diary pagination reports partial delivery, retries next preparation and ne
   const full = await host.windowBootstrap('diary-window');
   assert.match(full!, /DIARY_SECOND/);
   assert.equal(host.take('diary-window'), full);
-  assert.equal(host.coverageFor('diary-window', [{ role: 'system', content: full }]), null);
+  assert.deepEqual(host.coverageFor('diary-window', [{ role: 'system', content: full }])?.window_coverage, [
+    {resource_ref: 'diary:pin:d1', content_version: '1', start_char: 0, end_char: 'DIARY_FIRST'.length},
+    {resource_ref: 'diary:pin:d2', content_version: '1', start_char: 0, end_char: 'DIARY_SECOND'.length},
+  ]);
 });
 
 test('a diary unpinned while paging invalidates the whole snapshot and never leaks its old prefix', async () => {

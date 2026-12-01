@@ -35,7 +35,9 @@ export function readingHighlightSource(client: Pick<AntinomyClient, 'call'>): He
       if (!item || item.id !== source.id || item.selected_by !== 'qiaoqiao') return {status: 'forbidden'};
       if (item.revision !== source.revision) return {status: 'revision_unavailable'};
       if (typeof item.selected_text !== 'string' || typeof item.book_title !== 'string') return {status: 'unavailable'};
-      const text = '乔乔在《' + item.book_title + '》第 ' + item.page + ' 页划下的书中原文：\n' + item.selected_text;
+      const page = typeof item.display_page === 'number' && Number.isSafeInteger(item.display_page) && item.display_page > 0
+        ? '第 ' + item.display_page + ' 页' : '章内第 ' + item.page + ' 页';
+      const text = '乔乔在《' + item.book_title + '》' + page + '划下的书中原文：\n' + item.selected_text;
       return {status: 'available', text, assetIds: [], imageIds: []};
     },
   };

@@ -776,7 +776,7 @@ export class TurnSupervisor {
   }
 
   private confirmModelRequest(o: Pick<Parameters<TurnSupervisor['runOrToolLoop']>[0],
-    'conversationId' | 'windowId' | 'turnId' | 'attemptId' | 'purpose' | 'background' | 'heartbeatMode' | 'heartbeatHostText' | 'morningWake' | 'flushChatTail' | 'activityHint'>, input: {
+    'conversationId' | 'windowId' | 'turnId' | 'attemptId' | 'purpose' | 'background' | 'heartbeatMode' | 'heartbeatHostText' | 'morningWake' | 'flushChatTail' | 'activityHint' | 'hostNotices'>, input: {
     requestId: string; round: number; attemptIndex: number; generationId: string | null;
     messages: OrMessage[]; confirmedSeen: ManifestEntry[];
   }): void {
@@ -786,10 +786,14 @@ export class TurnSupervisor {
     const carriedHint = hint && messages.some(message => message.role === 'user' &&
       (typeof message.content === 'string' ? message.content.includes(hint.text)
         : message.content.some(block => block.type === 'text' && block.text?.includes(hint.text))));
+    const carriedNotices = round === 0 ? (o.hostNotices ?? []).filter(notice =>
+      messages.some(message => message.role === 'system' && (typeof message.content === 'string'
+        ? message.content === notice.text : message.content.some(block => block.type === 'text' && block.text === notice.text)))) : [];
     const markSent = () => {
       db.prepare('UPDATE provider_requests SET sent_at = COALESCE(sent_at, ?), attempt_no = COALESCE(attempt_no, ?), generation_id = COALESCE(?, generation_id) WHERE id = ?')
       .run(new Date().toISOString(), attemptIndex, generationId ?? null, requestId);
       if (carriedHint) this.d.partnerActivity?.confirmHintsInTx('jiaming', hint.receipts);
+      if (carriedNotices.length) this.d.archives?.confirmNoticesDelivered(carriedNotices.map(notice => notice.id));
     };
     const { turnId } = o;
     if (round === 0 && (o.heartbeatMode === 'draw' || o.heartbeatMode === 'exhausted_keepwarm' || o.morningWake) && turnId && trajectory) {
@@ -801,7 +805,7 @@ export class TurnSupervisor {
           batch: { tail: [], sentMessages: messages }, confirmedSeen, heartbeatHostText: o.heartbeatHostText,
         });
       });
-    } else if (carriedHint) {
+    } else if (carriedHint || carriedNotices.length) {
       tx(db, markSent);
     } else {
       markSent();
@@ -871,6 +875,7 @@ export class TurnSupervisor {
     scopedTaskTools?: boolean; // 任务专属工具与主会话使用不同工具前缀。
     completionManifest?: readonly ManifestEntry[];
     activityHint?: {text: string; receipts: string[]};
+    hostNotices?: Array<{id: string; text: string}>;
     heartbeatMode?: HeartbeatMode;
     heartbeatHostText?: string;
     morningWake?: boolean;
@@ -3184,7 +3189,7 @@ export class TurnSupervisor {
       ? [surfaceTransportMessage(this.drv()?.kind ?? '', surfacingAugment.text)] : [];
     // ALB-11（审计 2026-11-08，03 §4.2）：宿主一次性通知在下一次正常请求尾部追加为
     // 独立 system 数据块（与浮现注入同一追加位；不进冻结轨迹前缀、不改历史）。取出
-    // 不立即标记——按本轮实际投递证据在终态收口（confirmNoticesDelivered）。
+    // 每条通知随携带它的首个模型请求确认。
     const activity = inputMessage?.speaker === 'owner' && turn.conversation_id === 'primary' && !this.isCallTurnMessage(inputMessage.id)
       ? await d.partnerActivity?.forModel() : null;
     if (inputMessage && this.d.collectChatNotices && (!d.partnerActivity || activity?.legacyReading)) {
@@ -3618,6 +3623,7 @@ export class TurnSupervisor {
       const loop = await this.runOrToolLoop({
         envelope: orEnvelope, purpose: 'chat', activeReviewId: null,
         activityHint: activity?.text ? {text:activity.text, receipts:activity.receipts} : undefined,
+        hostNotices: pendingNoticeBatch,
         ...(inputMessage ? { inputBinding: { messageId: inputMessage.id, revision: effective.revision } } : {}),
         voiceObservations: tailProjection.observations,
         conversationId: turn.conversation_id, windowId: window.id,
@@ -3714,7 +3720,6 @@ export class TurnSupervisor {
       const delivered = d.db.prepare("SELECT 1 FROM provider_requests WHERE window_id = ? AND purpose = 'chat' AND sent_at IS NOT NULL AND outcome IS NOT 'SUPERSEDED_BY_RETRY' LIMIT 1").get(window.id);
       if (delivered) {
         void this.consumeCarryNextOnceOnSuccess(window.id).catch(() => undefined);
-        this.d.archives?.confirmNoticesDelivered(pendingNoticeBatch.map((n) => n.id)); // ALB-11：已投递即收口
       }
       return;
     }
@@ -3723,9 +3728,6 @@ export class TurnSupervisor {
       d.reasoning.markAttemptFinal({ attemptId: attempt.id, final: 'failed', generation });
       if (!sawReasoningBlock) d.reasoning.markTurnNoBlock({ conversationId: turn.conversation_id, turnId, attemptId: attempt.id, generation });
       const reasonCode = result.outcome === 'no_final_result' ? 'NO_FINAL_RESULT' : (result.errorCode ?? 'RUNNER_ERROR');
-      // ALB-11：错误收尾但请求可能已实际发出（部分投递）——有证据即收口，无证据保持待发
-      const errDelivered = d.db.prepare('SELECT 1 FROM provider_requests WHERE turn_id = ? AND sent_at IS NOT NULL LIMIT 1').get(turnId);
-      if (errDelivered) this.d.archives?.confirmNoticesDelivered(pendingNoticeBatch.map((n) => n.id));
       const blockedReason = `${reasonCode}:${result.errorClassified ?? 'unknown'}`;
       tx(d.db, () => {
         d.db.prepare('UPDATE attempts SET state = ?, blocked_reason = ?, completed_at = ? WHERE id = ?').run('failed', blockedReason, now, attempt.id);
@@ -3777,7 +3779,6 @@ export class TurnSupervisor {
     }
     // 初始携带及到期通知按实际请求成功事实收口。
     void this.consumeCarryNextOnceOnSuccess(window.id).catch(() => undefined);
-    this.d.archives?.confirmNoticesDelivered(pendingNoticeBatch.map((n) => n.id));
     d.events.publish('turn.completed', { conversationId: turn.conversation_id, turnId, attemptId: attempt.id, payload: { generation, session_id: result.sessionId } });
     // 原文线：助手气泡已正式发布 → 同步 drain（独立于模型结果；失败不影响 turn 终态）
     void d.archiveSync?.drainOnce().catch((err) => {

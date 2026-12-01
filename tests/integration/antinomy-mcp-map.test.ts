@@ -32,6 +32,7 @@ test('共读从普通聊天的 Claude MCP 地图启用，宿主校验身份并�
   const calls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
   let participant = 'owner';
   let disconnect = false;
+  let latestCursor = 'cursor-one';
   const server = createServer(async (req, res) => {
     if (req.url !== '/mcp' || req.headers.authorization !== `Bearer ${token}`) return void res.writeHead(401).end();
     if (req.method === 'GET') return void res.writeHead(405).end();
@@ -57,7 +58,7 @@ test('共读从普通聊天的 Claude MCP 地图启用，宿主校验身份并�
       const name = rpc.params.name;
       if (name === 'send_thread_message' && disconnect) return void req.socket.destroy();
       const value = name === 'get_active_participant' ? { participant_id: participant, auth_mapping_type: 'bearer_token' }
-        : name === 'get_pending_user_messages' ? { last_cursor: rpc.params.arguments.after ? null : 'cursor-one', count: 1 }
+        : name === 'get_pending_user_messages' ? { last_cursor: rpc.params.arguments.after === latestCursor ? null : latestCursor, count: 1 }
         : name === 'list_books' ? { books: [{ book_id: 'fixture-book', title: '合成图书', internal: 'opaque' }] }
         : { status: 'sent', thread_id: reply.thread_id, message_id: 'fixture-message', source_channel: participant };
       result = { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value, isError: false };
@@ -156,6 +157,29 @@ test('共读从普通聊天的 Claude MCP 地图启用，宿主校验身份并�
   const { client_request_id, ...submitted } = calls.at(-1)!.arguments;
   assert.deepEqual(submitted, reply);
   assert.match(String(client_request_id), /^[0-9a-f]{64}$/);
+
+  // A previous chat in this window was sent. Stop the next one before its own dispatch.
+  latestCursor = 'cursor-two';
+  let reachedRunner!: () => void;
+  const waiting = new Promise<void>(resolve => { reachedRunner = resolve; });
+  if (host.runnerSelection.status !== 'ok') throw Error('missing fixture runner');
+  host.runnerSelection.runner = new SubscriptionAccessRunner(config, new RuntimeSettingsService(host.db), async () => ({
+    status: 'ok', runner: {
+      kind: 'claude-agent-sdk', interruptSupport: 'claimed', async run(req) {
+        const stopped = new Promise<void>(resolve => req.abortController.signal.addEventListener('abort', () => resolve(), {once: true}));
+        reachedRunner();
+        await stopped;
+        return {outcome: 'interrupted', sessionId: null, requestId: null};
+      },
+    },
+  }));
+  const next = host.messages.submitUserMessageWithTurn({conversationId: 'primary', content: '合成第二轮', clientMessageId: 'fixture-stop'});
+  host.supervisor.enqueue(next.turnId);
+  await waiting;
+  host.supervisor.stop(next.turnId);
+  await host.supervisor.waitIdle();
+  assert.equal(host.db.prepare('SELECT count(sent_at) n FROM provider_requests WHERE turn_id=?').get(next.turnId)?.n, 0);
+  assert.equal(host.db.prepare("SELECT delivered_at FROM host_notices WHERE json_extract(payload_json,'$.cursor')=?").get(latestCursor)?.delivered_at, null);
 
   const adapter = new AntinomyClient(base_url, tokenRef);
   participant = 'claude';

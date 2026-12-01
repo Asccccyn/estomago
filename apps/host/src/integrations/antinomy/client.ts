@@ -69,6 +69,9 @@ export class AntinomyClient {
       if (result.isError) {
         const first = result.content[0];
         const detail = first?.type === 'text' ? first.text.trim() : '';
+        if (name === 'add_annotation' && detail.startsWith('selected_text 在页面中不存在或不唯一')) {
+          return fail('ANTINOMY_TOOL_REJECTED', '请核对本页原句。若原句出现多次，用 occurrence 指明第几处。');
+        }
         if (write && (!detail || detail === 'Tool execution failed' || detail === '响应占位发生冲突')) return unknownWrite();
         return fail('ANTINOMY_TOOL_REJECTED', detail ? detail.replaceAll(token, '[redacted]').slice(0, 240) : '共读服务拒绝了这次操作。');
       }

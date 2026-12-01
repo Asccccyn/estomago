@@ -104,9 +104,10 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
       const review = i.kind === 'review';
       const path = review ? '/reviews/' + enc(i.book_id) + '?message_id=' + enc(i.id) + '#' + enc(i.thread_id)
         : '/read/' + enc(i.book_id) + '/' + enc(i.chapter) + '?page=' + enc(i.page) + '&annotation_id=' + enc(i.thread_id) + '&message_id=' + enc(i.id);
+      const page = i.display_page ? '书中第 ' + i.display_page + ' 页' : '章内第 ' + i.page + ' 页';
       return {key:'reading:'+i.id, revision:i.changed_at, at:i.changed_at,
         label:author(viewer) + (review ? '在读后感里写了留言' : i.kind === 'annotation'
-          ? '在书中第 ' + i.page + ' 页批注了一段原文' : '回复了书中第 ' + i.page + ' 页的讨论'),
+          ? '在' + page + '批注了一段原文' : '回复了' + page + '的讨论'),
         href:new URL(path,webOrigin).href,open:tool('reading_get_thread',{thread_id:i.thread_id})};
     });
   }});
