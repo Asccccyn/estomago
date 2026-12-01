@@ -428,6 +428,12 @@ export class Host {
     // P02.6：显式能力注册表装配（非自动发现）。本批只登记 oído 已迁能力（oido_get）；
     // 未迁工具继续走 HostToolExecutor 旧路径（集合不相交），旧路径不作为新路径回退。
     const capabilityRegistry = new (await import('./capabilities/registry.ts')).CapabilityRegistry();
+    const family = opts.config.integrations.family;
+    if (family.base_url) {
+      const { FamilyClient } = await import('./integrations/family/client.ts');
+      const { registerFamilyCapabilities } = await import('./modules/family/module.ts');
+      registerFamilyCapabilities(capabilityRegistry, new FamilyClient(family.base_url, family.credential_ref));
+    }
     const antinomy = opts.config.integrations.antinomy;
     let readingClient: import('./integrations/antinomy/client.ts').AntinomyClient | null = null;
     let collectChatNotices: ((room: string, windowId: string, signal: AbortSignal) => Promise<void>) | undefined;
