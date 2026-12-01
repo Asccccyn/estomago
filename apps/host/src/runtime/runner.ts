@@ -31,6 +31,7 @@ export type SdkRunRequest = {
     isolatedSession?: boolean;
     envelope: OrRequestEnvelope;
     executeTool: (name: string, args: Record<string, unknown>, toolCallId: string, round: number, messages?: OrMessage[], argumentSource?: string, completionBatch?: () => import('./turn-completion-checkpoint.ts').CompletionBatch) => Promise<ToolExecResult>;
+    diaryDrawReceipt?: (id: string, messages: OrMessage[], batch: {start: number; complete: boolean}) => Promise<ToolExecResult | null>;
     captureCompletionBatch?: boolean;
     /** Preserve observed heartbeat tool packets before any business admission. */
     captureHeartbeatBatch?: boolean;

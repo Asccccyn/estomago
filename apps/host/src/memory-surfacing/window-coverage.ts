@@ -155,6 +155,8 @@ type CoverageRecord = {
   tool_coverage?: Array<{ tool_call_id: string; ranges: unknown }>;
   window_coverage?: unknown;
   window_coverage_block?: string;
+  legacy_diary_unverified?: string[];
+  legacy_diary_opening?: string;
 };
 function coverageRecords(db: Db, windowId: string, includePreparedOpening = false): CoverageRecord[] {
   const results = db.prepare(`SELECT manifest.value AS record FROM provider_requests p,
@@ -224,7 +226,7 @@ function projectWindow(db: Db, windowId: string, requestId?: string | null, incl
           toolRanges.set(tool.tool_call_id, ordinaryRanges(tool.ranges));
         }
       }
-      if (entry.window_coverage_block && system.has(entry.window_coverage_block) && !usedSystem.has(entry.window_coverage_block)) {
+      if (!entry.legacy_diary_opening && entry.window_coverage_block && system.has(entry.window_coverage_block) && !usedSystem.has(entry.window_coverage_block)) {
         usedSystem.add(entry.window_coverage_block);
         const ranges = ordinaryRanges(entry.window_coverage);
         openingRanges.push(...ranges);
@@ -321,10 +323,17 @@ function diaryIdsFromToolResults(current: readonly CoverageMessage[], deliveredT
 
 /** Coverage follows the effective protocol of one window. A pending outgoing
  * projection is considered only by its own draw admission, never as delivery. */
-export function windowDiaryIds(db: Db, windowId: string, opts: {
-  requestId?: string | null;
-  nextMessages?: readonly CoverageMessage[];
-} = {}): ReadonlySet<string> {
+type DiaryWindowOptions = { requestId?: string | null; nextMessages?: readonly CoverageMessage[] };
+
+export function windowDiaryIds(db: Db, windowId: string, opts: DiaryWindowOptions = {}): ReadonlySet<string> {
+  return projectDiaries(db,windowId,opts,false);
+}
+
+export function windowDiaryDrawExclusions(db: Db, windowId: string, opts: DiaryWindowOptions = {}): ReadonlySet<string> {
+  return projectDiaries(db,windowId,opts,true);
+}
+
+function projectDiaries(db: Db, windowId: string, opts: DiaryWindowOptions, forDraw: boolean): ReadonlySet<string> {
   const ids = new Set<string>();
   const req = windowId ? confirmedRequest(db, windowId, opts.requestId) : undefined;
   if (!req) return ids;
@@ -352,7 +361,11 @@ export function windowDiaryIds(db: Db, windowId: string, opts: {
       if (activeTools.has(tool.tool_call_id) && (opts.nextMessages || deliveredTools.has(tool.tool_call_id))) add(tool.ranges, 'read');
     }
     if (entry.window_coverage_block && deliveredSystem.has(entry.window_coverage_block)
-      && activeSystem.has(entry.window_coverage_block)) add(entry.window_coverage, 'pin');
+      && activeSystem.has(entry.window_coverage_block)) {
+      add(entry.window_coverage, 'pin');
+      // Only automatic draw admission holds ambiguous legacy candidates.
+      if (forDraw) for (const id of entry.legacy_diary_unverified ?? []) ids.add(id);
+    }
   }
   // The draw ledger is local, even when the separate read acknowledgment
   // to Mariposa remains in the outbox.

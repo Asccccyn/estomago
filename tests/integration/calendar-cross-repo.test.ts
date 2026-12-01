@@ -3,6 +3,7 @@
 // 验证跨仓真实 HTTP 链：来源元数据透传、月/日聚合、退出来源 400、完整桶直读、Plan DDL/终态、
 // 匿名隐藏星占位与只读防误计数、特殊日期按月查询与深链、独立日记按作者读取。
 import { test, before, after } from 'node:test';
+import { verifyNativeDiaryBatch } from '../helpers/diary-native-provider.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -682,10 +683,13 @@ test('实际提供方续请求按同窗写入、已载 pin 与主动读过滤日
   type WireMessage = { role: string; tool_call_id?: string; content: unknown };
   let calls: Call[] = [];
   let wireSequence = 0;
+  let refusedReceipt: string | undefined;
   let onRequest: (() => void) | undefined;
   let wire: WireMessage[] = [];
   const runner = new OpenRouterRunner({ providerOnly:['anthropic'], allowFallbacks:false, requireParameters:true, retryMax:0 }, async payload => {
     wire = payload.messages as WireMessage[];
+    if (refusedReceipt && wire.some(message => message.tool_call_id === refusedReceipt))
+      return {status:503,headers:new Headers(),body:Readable.from(['{"error":{"message":"isolated admission refused"}}'])};
     onRequest?.();
     onRequest = undefined;
     const delta = calls.length && !wire.some(message => message.tool_call_id === calls[0]!.id)
@@ -740,6 +744,7 @@ test('实际提供方续请求按同窗写入、已载 pin 与主动读过滤日
   assert.equal(typeof reminder,'string');
   await chat('diary-window-reminder',[{id:'window-reminder',name:'partner_activity_list',args:{receipt:reminder}}]);
   assert.equal(out('window-reminder').related_content.arguments.memory_id,target.id);
+  assert.equal(local.db.prepare("SELECT opened FROM partner_activity_delivery WHERE receipt=?").get(reminder!)?.opened,1);
   assert.equal(windowDiaryIds(local.db,wid).has(target.id),false);
   const afterOpen = await m.diaryGet(target.id,{markRead:false});
   assert.ok(afterOpen.ok && afterOpen.result.unread === true,'打开提醒后正文仍未读');
@@ -787,6 +792,29 @@ test('实际提供方续请求按同窗写入、已载 pin 与主动读过滤日
   assert.ok(out('window-new-numbers').available_card_numbers.includes(2));
   assert.ok(!out('window-new-numbers').available_card_numbers.includes(3),'新窗自己再次携带的 pin 已知');
   assert.equal(cards.getDeck('primary',businessDate)!.id, cards.getDeck('primary',businessDate,windowDiaryIds(local.db,selected.windowId))!.id);
+  const otherReceipt=local.db.prepare("SELECT receipt FROM partner_activity_delivery WHERE viewer='jiaming' AND item_key=?").get('diary:'+fillers[0]!.id)!.receipt;
+  refusedReceipt='unconfirmed-reminder';
+  calls=[{id:refusedReceipt,name:'partner_activity_list',args:{receipt:otherReceipt}}];
+  const refused=local.messages.submitUserMessageWithTurn({conversationId:'primary',content:'合成未交付详情',clientMessageId:'refused-detail'});
+  local.supervisor.enqueue(refused.turnId);await local.supervisor.waitIdle();
+  assert.equal(local.db.prepare('SELECT state FROM turns WHERE id=?').get(refused.turnId)?.state,'failed');
+  const held=local.db.prepare("SELECT detail_receipt,opened FROM partner_activity_delivery WHERE receipt=?").get(otherReceipt!);
+  assert.ok(held?.detail_receipt);assert.equal(held.opened,0,'取得了详情但续请求未被确认');
+
+});
+
+test('原生 Claude SDK 同批抽卡与主动读在实际第二次模型请求中只携带合格正文',
+  {skip:!CAN_RUN_CROSS_REPO || process.platform!=='darwin',timeout:30_000}, async () => {
+  const client=new MariposaClient({baseUrl:mBase,credentialEnv:'CROSS_M_TOKEN'});
+  const sources:HeartbeatSource[]=[];
+  const texts=['第一篇原生验收正文','另一篇原生验收正文'];
+  for(let i=0;i<10;i++){
+    const item=await client.diaryWrite('create',{original_title:'原生验收'+i,text:texts[i]??'候选正文'+i},'sdk-audit-'+i,true);
+    assert.ok(item.ok);
+    const id=String(item.result.memory_id);
+    sources.push({kind:'diary',namespace:'mariposa',permissionScope:'primary',identity:'mariposa:diary:'+id,id,revision:1});
+  }
+  for(const same of [true,false]) await verifyNativeDiaryBatch(mBase,sources,same,texts[0]!,texts[1]!);
 });
 
 test('日记首次保存的两级大小限制都返回 413，拒绝不会伪造原保存回执', { skip: !CAN_RUN_CROSS_REPO }, async () => {

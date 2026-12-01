@@ -67,7 +67,10 @@ test('双方从原保存入口写入，网页展示与模型的首次实际投�
   assert.equal(finished.hints.length,0);
   assert.equal(finished.pending_count,1, '提示送达仍待打开');
   assert.equal(finished.items.length,1);
-  assert.match((await web(feed+'/open','POST',{receipt:finished.items[0].receipt})).href,/post=/);
+  const opened = await web(feed+'/open','POST',{receipt:finished.items[0].receipt});
+  assert.match(opened.href,/post=/);
+  assert.equal((await web(feed)).pending_count,1);
+  await web(feed+'/opened','POST',{receipt:opened.receipt,detail_receipt:opened.detail_receipt});
   assert.equal((await web(feed)).pending_count,0);
   assert.equal(sent.length,0,'写入或轮询不能自行唤醒模型');
   async function chat(key:string) {
@@ -92,15 +95,25 @@ test('v97 提醒回执和扫描水位随升级保留，超过提示上限的提�
   const db=openDatabase(root);
   t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
   migrate(db,sha256Hex,97);
-  db.prepare('UPDATE partner_activity_start SET started_at=?').run('2026-12-01T03:00:00Z');
+  db.prepare('UPDATE partner_activity_start SET started_at=?').run('2000-12-01T03:00:00Z');
   const seed=db.prepare('INSERT INTO partner_activity_delivery(viewer,item_key,revision,receipt,delivered) VALUES(?,?,?,?,?)');
   seed.run('jiaming','diary:seen','3','seen-receipt',1);
-  seed.run('jiaming','diary:pending','2','pending-receipt',0);
+  seed.run('jiaming','diary:pending','1','pending-receipt',0);
+  seed.run('jiaming','diary:early-edit','2','early-edit-receipt',0);
+  seed.run('jiaming','diary:late-edit','3','late-edit-receipt',0);
+  seed.run('jiaming','diary:shown-before-edit','2','edited-receipt',0);
+  db.exec("INSERT INTO conversations(id,created_at) VALUES('primary','2000-12-01T03:00:00Z')");
+  db.exec("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES('w','primary','ACTIVE','2000-12-01T03:00:00Z','2000-12-01T03:00:00Z')");
+  const shownCreation={动态:'乔乔写了一篇日记',打开:{name:'diary_read',arguments:{action:'get',memory_id:'shown-before-edit'}}};
+  const hint='[新动态] 宿主送达的动态线索：'+JSON.stringify([shownCreation])+'。你可以现在打开，也可以继续聊天。以后可用 partner_activity_list 查看。按需工具用 tool_define 按名启用。';
+  const packet={messages:[{role:'user',content:[{type:'text',text:hint}]},{role:'user',content:'正常聊天'}]};
+  db.prepare(`INSERT INTO provider_requests(id,window_id,purpose,payload_json,seen_manifest_json,context_fingerprint_json,created_at,sent_at)
+    VALUES('pr','w','chat',?,'[]','{"round_no":0}','2000-12-01T04:00:00Z','2000-12-01T04:00:00Z')`).run(JSON.stringify(packet));
   migrate(db,sha256Hex);
-  const keys=['seen','pending','historic','new-1','new-2','new-3','new-4','new-5'];
+  const keys=['shown-before-edit','seen','pending','historic','early-edit','late-edit','new-1','new-2','new-3','new-4','new-5'];
   const store=new PartnerActivity(db,[{name:'diary',async list() {
     return keys.map(key=>({key:'diary:'+key,revision:'created',label:key,href:'/',
-      at:key==='historic'?'2026-11-30T00:00:00Z':'2026-12-01T04:00:00Z',
+      at:key==='historic'||key==='early-edit'?'2000-11-30T00:00:00Z':'2000-12-01T04:00:00Z',
       open:{name:'diary_read',arguments:{action:'get',memory_id:key}}}));
   }}]);
   const first=await store.read('jiaming');
@@ -108,12 +121,41 @@ test('v97 提醒回执和扫描水位随升级保留，超过提示上限的提�
   assert.equal(first.rows.find(row=>row.key==='diary:seen')?.pending,false);
   assert.equal(first.rows.find(row=>row.key==='diary:pending')?.receipt,'pending-receipt');
   assert.equal(first.rows.find(row=>row.key==='diary:historic')?.hintPending,false);
+  assert.equal(first.rows.find(row=>row.key==='diary:shown-before-edit')?.pending,false);
+  assert.equal(first.rows.find(row=>row.key==='diary:early-edit')?.pending,false);
+  const late=first.rows.find(row=>row.key==='diary:late-edit')!;
+  assert.equal(late.receipt,'late-edit-receipt');assert.ok(late.pending && !late.hintPending);
   const shown=await store.forModel();
   assert.equal(shown.receipts.length,4);
   store.confirmHints('jiaming',shown.receipts);
   assert.equal((await store.forModel()).receipts.length,2);
-  assert.equal((await store.read('jiaming')).rows.filter(row=>row.pending).length,6);
+  assert.equal((await store.read('jiaming')).rows.filter(row=>row.pending).length,7);
   assert.equal(await store.open('qiaosheng','pending-receipt'),null);
-  assert.equal((await store.open('jiaming','pending-receipt'))?.pending,false);
-  assert.equal((await store.read('jiaming')).rows.filter(row=>row.pending).length,5);
+  const opened = await store.open('jiaming','pending-receipt');
+  assert.ok(opened?.pending);
+  assert.equal(store.confirmOpen('qiaosheng','pending-receipt',opened.detailReceipt),false);
+  assert.ok(store.confirmOpen('jiaming','pending-receipt',opened.detailReceipt));
+  assert.equal((await store.read('jiaming')).rows.filter(row=>row.pending).length,6);
+});
+
+test('已安装 v98 的库保留其新建回执，只对无法还原旧修订的遗留回执静默', async t => {
+  const root=tempRoot('activity-installed-v98-');
+  const db=openDatabase(root);
+  t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  migrate(db,sha256Hex,98);
+  db.prepare('UPDATE partner_activity_start SET started_at=?').run('2000-01-01T00:00:00Z');
+  db.prepare('UPDATE schema_migrations SET applied_at=? WHERE version=98').run('2000-01-03T00:00:00Z');
+  const insert=db.prepare("INSERT INTO partner_activity_delivery(viewer,item_key,revision,receipt,delivered,opened) VALUES('jiaming',?,'created',?,0,0)");
+  const keys=['legacy','fresh'];
+  for (const [index,key] of keys.entries()) {
+    const issued=Date.parse(index===0?'2000-01-02T00:00:00Z':'2000-01-04T00:00:00Z');
+    insert.run('diary:'+key,'activity_'+issued.toString(36)+'a'.repeat(16));
+  }
+  migrate(db,sha256Hex);
+  const feed=new PartnerActivity(db,[{name:'日记',async list() {
+    return keys.map(key=>({key:'diary:'+key,revision:'created',at:'2000-01-02T00:00:00Z',label:key,href:'/',open:{name:'diary_read',arguments:{}}}));
+  }}]);
+  const {rows}=await feed.read('jiaming');
+  assert.deepEqual(rows.map(r=>[r.key,r.pending,r.hintPending]).sort(),[['diary:fresh',true,true],['diary:legacy',true,false]]);
+  assert.equal(db.prepare('SELECT SUM(delivered+opened) n FROM partner_activity_delivery').get()?.n,0);
 });

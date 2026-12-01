@@ -667,8 +667,8 @@ export class MariposaClient {
       { idempotency_key: idempotencyKey });
   }
 
-  async diaryOperationReceipt(action: DiaryWriteAction, key: string): Promise<MariposaCallResult> {
-    return this.transport(`memory.diary.owner.${action}`, {}, undefined,
+  async diaryOperationReceipt(action: DiaryWriteAction, key: string, owner = true, signal?: AbortSignal): Promise<MariposaCallResult> {
+    return this.transport(`memory.diary.${owner ? 'owner.' : ''}${action}`, {}, signal,
       { idempotency_key: key }, { diaryReceipt: true });
   }
 

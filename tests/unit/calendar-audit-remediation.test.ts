@@ -932,7 +932,7 @@ test('P0-3：历史 origin_trigger 跨仓证据核对与精确回填（含二轮
 test('网页在正本已删时释放编辑器，审批丢响应后以原决定和理由重试', async () => {
   const item = { memory_id: 'edit-target', author: 'qiaosheng', original_title: '目标',
     text: '原稿', version: 1, written_date: '2026-11-30', pinned: false, unread: false };
-  const req = { request_id: 'pending-review', author: 'qiaosheng', approver_principal: 'qiaosheng',
+  const req = { request_id: 'pending-review', author: 'qiaosheng', approver_principal: 'qiaosheng', requester_principal: 'jiaming',
     memory_id: 'other', original_title: '另一本', reason: '测试' };
   const calls: Array<{ key: string; payload: string; route: string }> = [];
   const response = (data: unknown, status = 200) => ({ ok: status < 400, status, json: async () => data });

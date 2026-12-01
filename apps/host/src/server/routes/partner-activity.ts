@@ -7,13 +7,19 @@ export async function handlePartnerActivity(req: IncomingMessage, res: ServerRes
   const feed = d.partnerActivity;
   if (!feed) return json(res,503,{error:{code:'activity_unavailable'}});
   if (req.method === 'POST') {
-    if (url.pathname.endsWith('/open')) {
-      const body = await readJson(req,d,1024) as {receipt?:unknown} | null;
+    if (url.pathname.endsWith('/open') || url.pathname.endsWith('/opened')) {
+      const body = await readJson(req,d,1024) as {receipt?:unknown; detail_receipt?:unknown} | null;
       if (typeof body?.receipt !== 'string' || !body.receipt || body.receipt.length > 128)
         return json(res,400,{error:{code:'invalid_receipt'}});
+      if (url.pathname.endsWith('/opened')) {
+        if (typeof body.detail_receipt !== 'string' || !body.detail_receipt || body.detail_receipt.length > 128)
+          return json(res,400,{error:{code:'invalid_detail_receipt'}});
+        return feed.confirmOpen('qiaosheng',body.receipt,body.detail_receipt)
+          ? json(res,200,{ok:true}) : json(res,404,{error:{code:'activity_not_found'}});
+      }
       const row = await feed.open('qiaosheng',body.receipt);
-      return row ? json(res,200,{key:row.key,label:row.label,href:row.href,at:row.at,
-        ...(row.detail ? {detail:row.detail} : {})})
+      return row ? json(res,200,{key:row.key,label:row.label,href:row.href,at:row.at,receipt:row.receipt,detail_receipt:row.detailReceipt,
+        detail:row.detail ?? null})
         : json(res,404,{error:{code:'activity_not_found'}});
     }
     const body = await readJson(req,d,64_000) as {receipts?:unknown} | null;

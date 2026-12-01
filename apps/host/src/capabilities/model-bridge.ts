@@ -6,7 +6,7 @@ import { isVoiceCallActive } from '../modules/voice/call-service.ts';
 import type { Db } from '../db/connection.ts';
 import { ContractError } from '../runtime/or-contract.ts';
 import { canDrawHeartbeat, canStartChatDraw, HEARTBEAT_DRAW_TOOL, HeartbeatCards, heartbeatBusinessDate } from '../modules/heartbeat/service.ts';
-import { windowDiaryIds } from '../memory-surfacing/window-coverage.ts';
+import { windowDiaryDrawExclusions } from '../memory-surfacing/window-coverage.ts';
 import { modelFailure } from '../runtime/model-results.ts';
 import { buildDeferredTools, compactNativeTool, storedToolset, definitionId, definitionWasSeen, modelDefinitionAfterBindingRetirement, type WindowToolset } from '../runtime/tool-discovery.ts';
 import { searchToolCatalog, toolCatalogIntent } from '../runtime/tool-catalog-search.ts';
@@ -273,7 +273,7 @@ export class ModelToolBridge {
    *  every number is open; the first draw fixes the deck. */
   private withDeckNumbers(result: ToolExecResult, ctx: ToolExecContext, spec: HostToolSpec): ToolExecResult {
     if (spec.function.name !== HEARTBEAT_DRAW_TOOL || !result.ok || !(canDrawHeartbeat(this.db, ctx) || canStartChatDraw(this.db, ctx))) return result;
-    const seen = windowDiaryIds(this.db, ctx.windowId, { requestId: ctx.requestId });
+    const seen = windowDiaryDrawExclusions(this.db, ctx.windowId, { requestId: ctx.requestId });
     const deck = (this.heartbeatCards ?? new HeartbeatCards(this.db)).deckStatus(ctx.roomId, heartbeatBusinessDate(), seen);
     // Only for windows whose frozen definition predates drawing while chatting.
     // This note leaves with the last such window.

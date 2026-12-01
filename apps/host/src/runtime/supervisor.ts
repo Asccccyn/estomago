@@ -792,6 +792,7 @@ export class TurnSupervisor {
     const markSent = () => {
       db.prepare('UPDATE provider_requests SET sent_at = COALESCE(sent_at, ?), attempt_no = COALESCE(attempt_no, ?), generation_id = COALESCE(?, generation_id) WHERE id = ?')
       .run(new Date().toISOString(), attemptIndex, generationId ?? null, requestId);
+      this.d.partnerActivity?.confirmModelOpens(requestId);
       if (carriedHint) this.d.partnerActivity?.confirmHintsInTx('jiaming', hint.receipts);
       if (carriedNotices.length) this.d.archives?.confirmNoticesDelivered(carriedNotices.map(notice => notice.id));
     };
@@ -805,10 +806,8 @@ export class TurnSupervisor {
           batch: { tail: [], sentMessages: messages }, confirmedSeen, heartbeatHostText: o.heartbeatHostText,
         });
       });
-    } else if (carriedHint || carriedNotices.length) {
-      tx(db, markSent);
     } else {
-      markSent();
+      tx(db, markSent);
     }
     if (o.background?.kind === 'keepwarm') {
       const runInfo = db.prepare('SELECT occurrence_key, first_dispatch_started_at FROM background_runs WHERE id = ?')
@@ -981,7 +980,7 @@ export class TurnSupervisor {
     try {
     for (let round = 0; ; round++) {
       const drawRunId = o.background?.kind === 'keepwarm' ? o.background.runId : o.purpose === 'chat' ? o.turnId : null;
-      if (drawRunId) d.heartbeat?.omitSeenDiaryCards(drawRunId, o.windowId, envelope.messages, prevEnvelope?.messages.length ?? 0);
+      if (drawRunId) await d.heartbeat?.omitSeenDiaryCards(drawRunId, o.windowId, envelope.messages, prevEnvelope?.messages.length ?? 0);
       const batchRanges: CoverageRange[] = [];
       pendingCalls = [];
       pendingAssistantIndex = -1;
@@ -1439,6 +1438,10 @@ export class TurnSupervisor {
         windowId: o.windowId, purpose: o.purpose, envelope: o.envelope,
         isolatedSession: o.scopedTaskTools,
         completionRequested: () => readTurnCompletion(d.db, o.attemptId, o.turnId) !== null,
+        diaryDrawReceipt: async (id,messages,batch) => {
+          const runId = o.background?.kind === 'keepwarm' ? o.background.runId : o.purpose === 'chat' ? o.turnId : null;
+          return runId ? await d.heartbeat?.diaryDrawReceipt(runId,o.windowId,id,messages,batch,o.controller.signal) ?? null : null;
+        },
         captureCompletionBatch: Boolean(o.turnId && d.trajectory),
         captureHeartbeatBatch: o.background?.kind === 'keepwarm' && Boolean(o.turnId && d.trajectory),
         ...(o.background?.kind === 'keepwarm' ? { observeHeartbeatBatch: (tail: OrMessage[], sent: OrMessage[]) => {

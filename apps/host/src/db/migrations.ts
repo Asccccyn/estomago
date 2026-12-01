@@ -2,6 +2,7 @@
 import type { Db } from './connection.ts';
 import { validateAbsoluteIso } from '../util/time.ts';
 import { tx } from './connection.ts';
+import { v97PendingDiaryEdits, reconcileLegacyDiaryReceipts } from './legacy-diary-hints.ts';
 
 export const MIGRATIONS: Array<{ version: number; name: string; sql: string; preSql?: string; postSql?: string; repair?: (db: Db) => number }> = [
   {
@@ -1134,7 +1135,15 @@ export function migrate(db: Db, codeHashOf: (sql: string) => string, upTo?: numb
   }>;
   const have = new Map(rows.map((r) => [r.version, r.code_hash]));
   const applied: number[] = [];
+  const record = (m: typeof MIGRATIONS[number]) => {
+    db.exec(m.sql);
+    if (m.repair) m.repair(db);
+    db.prepare('INSERT INTO schema_migrations(version,name,applied_at,code_hash) VALUES(?,?,?,?)').run(
+      m.version, m.name, new Date().toISOString(), codeHashOf(m.sql + (m.repair ? '\n--with-repair' : '')));
+    applied.push(m.version);
+  };
   for (const m of MIGRATIONS) {
+    if (applied.includes(m.version)) continue;
     if (upTo !== undefined && m.version > upTo) break;
     if (have.has(m.version)) {
       if (have.get(m.version) !== codeHashOf(m.sql + (m.repair ? '\n--with-repair' : ''))) {
@@ -1145,20 +1154,22 @@ export function migrate(db: Db, codeHashOf: (sql: string) => string, upTo?: numb
     if (m.preSql) db.exec(m.preSql); // F01：事务外 PRAGMA
     try {
       tx(db, () => {
-        db.exec(m.sql);
-        if (m.repair) m.repair(db); // F14：数据修复与 schema 变更同事务（repair 的存在参与 code_hash）
-        db.prepare('INSERT INTO schema_migrations(version, name, applied_at, code_hash) VALUES (?,?,?,?)').run(
-          m.version,
-          m.name,
-          new Date().toISOString(),
-          codeHashOf(m.sql + (m.repair ? '\n--with-repair' : '')),
-        );
+        if (m.version === 98 && (upTo ?? Infinity) >= 99) {
+          // v98 erased the numeric revision. Preserve pending edit provenance
+          // atomically across both migrations, including a crash during upgrade.
+          const edits = v97PendingDiaryEdits(db);
+          record(m);
+          record(MIGRATIONS.find(next => next.version === 99)!);
+          reconcileLegacyDiaryReceipts(db, edits);
+        } else {
+          record(m);
+          if (m.version === 99) reconcileLegacyDiaryReceipts(db);
+        }
       });
     } finally {
       // 迁移事务回滚后也必须恢复 PRAGMA（否则同连接 FK 保持 OFF，孤儿写入可成功）
       if (m.postSql) db.exec(m.postSql);
     }
-    applied.push(m.version);
   }
   return { applied };
 }
@@ -2229,6 +2240,13 @@ MIGRATIONS.push({
   sql: `ALTER TABLE partner_activity_delivery ADD COLUMN opened INTEGER NOT NULL DEFAULT 0;
   UPDATE partner_activity_delivery SET opened=delivered;
   UPDATE partner_activity_delivery SET revision='created' WHERE item_key LIKE 'diary:%';`,
+});
+
+MIGRATIONS.push({
+  version: 99, name: 'activity-detail-delivery',
+  sql: `ALTER TABLE partner_activity_delivery ADD COLUMN detail_receipt TEXT;
+        ALTER TABLE partner_activity_delivery ADD COLUMN notice_policy TEXT NOT NULL DEFAULT 'normal'
+          CHECK(notice_policy IN ('normal','historical','list_only'));`,
 });
 
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

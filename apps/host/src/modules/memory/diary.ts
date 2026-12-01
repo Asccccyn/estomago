@@ -4,6 +4,7 @@ import type { HostToolSpec, ToolExecContext, ToolExecResult } from '../../capabi
 import type { CapabilityDescriptor } from '../../capabilities/registry.ts';
 import { toolCapability } from '../../capabilities/domain-factory.ts';
 import { originTriggerFromContext } from '../../runtime/origin-trigger.ts';
+import { validDiaryReceipt } from '../../../../../packages/contracts/src/diary-receipts.mjs';
 import { diaryCoverage } from '../../memory-surfacing/window-coverage.ts';
 
 type DiaryToolName = 'diary_read' | 'diary_write' | 'diary_pin' | 'diary_delete';
@@ -122,13 +123,15 @@ async function executeDiary(client: MariposaClient | null, name: DiaryToolName, 
       } };
     }
     const output = result.result;
+    if (write) {
+      const receiptAction = name === 'diary_pin' ? 'pin' : name === 'diary_delete' && action !== 'delete'
+        ? 'delete.' + action : String(action);
+      if (!validDiaryReceipt(receiptAction, payload, 'jiaming', output)) throw Error('DIARY_RECEIPT_INVALID');
+    }
     let coverageAdditions: ReturnType<typeof diaryCoverage> = [];
     if (name === 'diary_read' && action === 'get' && output.memory_id === payload.memory_id) {
       coverageAdditions = diaryCoverage('read', output.memory_id, output.version, output.text);
     } else if (name === 'diary_write') {
-      if (typeof output.memory_id !== 'string' || !output.memory_id || output.author !== 'jiaming'
-        || output.version !== (action === 'create' ? 1 : Number(payload.expected_version) + 1)
-        || (action === 'update' && output.memory_id !== payload.memory_id)) throw Error('DIARY_RECEIPT_INVALID');
       coverageAdditions = diaryCoverage('write', output.memory_id, output.version, JSON.stringify(payload));
     }
     return { ok: true, output, ...(coverageAdditions.length ? { coverageAdditions } : {}) };

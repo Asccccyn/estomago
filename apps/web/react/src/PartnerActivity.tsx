@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Inbox, X } from 'lucide-react'
 
-type OpenedEntry = {key: string; label: string; href: string; at: string | null; detail?: string}
+type OpenedEntry = {key: string; label: string; href: string; at: string | null; detail?: string | null}
+type Detail = OpenedEntry & {receipt: string; detail_receipt: string}
 type Entry = OpenedEntry & {receipt: string; pending: boolean}
 type Hint = {receipt: string; label: string}
 type Page = {items: Entry[]; hints: Hint[]; pending_count: number; next_cursor: string | null; unavailable: string[]}
@@ -13,18 +14,27 @@ export function PartnerActivityButton() {
   const [entries, setEntries] = useState<Entry[]>([])
   const [hint, setHint] = useState<Hint>()
   const [pendingCount, setPendingCount] = useState(0)
-  const [selected, setSelected] = useState<OpenedEntry>()
+  const [selected, setSelected] = useState<Detail>()
   const [opening, setOpening] = useState(false)
   const [next, setNext] = useState<string | null>(null)
   const [status, setStatus] = useState('')
   const [loaded, setLoaded] = useState(false)
   const shown = useRef(new Set<string>())
   const unconfirmed = useRef(new Set<string>())
+  const displayedDetails = useRef(new Map<string,string>())
   const generation = useRef(0)
   const anchor = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
 
   const confirm = useCallback(async () => {
+    for (const [receipt, detail_receipt] of displayedDetails.current) {
+      try {
+        const response = await fetch(endpoint+'/opened', {method:'POST',keepalive:true,
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({receipt,detail_receipt})})
+        if (response.ok || response.status === 404) displayedDetails.current.delete(receipt)
+        if (response.ok) setEntries(previous => previous.map(item => item.receipt === receipt ? {...item,pending:false} : item))
+      } catch { /* Retry the same detail receipt on refresh. */ }
+    }
     const ids = [...unconfirmed.current]
     for (let pos = 0; pos < ids.length; pos += 500) {
       const receipts = ids.slice(pos, pos + 500)
@@ -77,6 +87,22 @@ export function PartnerActivityButton() {
     if (open) dialog.current?.showModal()
     else if (dialog.current?.open) dialog.current.close()
   },[open])
+  useEffect(() => {
+    if (!open || !selected) return
+    let first = 0, second = 0
+    const schedule = () => {
+      cancelAnimationFrame(first); cancelAnimationFrame(second)
+      first = requestAnimationFrame(() => { second = requestAnimationFrame(() => {
+        if (dialog.current?.open && document.visibilityState === 'visible') {
+          displayedDetails.current.set(selected.receipt, selected.detail_receipt)
+          void confirm().then(() => load())
+        }
+      }) })
+    }
+    schedule()
+    document.addEventListener('visibilitychange',schedule)
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); document.removeEventListener('visibilitychange',schedule) }
+  },[open,selected,confirm,load])
   function openList() {
     setSelected(undefined); setHint(undefined); setOpen(true); void load()
   }
@@ -87,11 +113,12 @@ export function PartnerActivityButton() {
       const res = await fetch(endpoint + '/open', {method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({receipt})})
       if (!res.ok) throw Error('这条动态暂时无法打开')
-      const entry: OpenedEntry = await res.json()
-      if (typeof entry.label !== 'string' || typeof entry.href !== 'string') throw Error('动态内容不完整')
+      const entry: Detail = await res.json()
+      if (entry.receipt !== receipt || typeof entry.detail_receipt !== 'string' || !entry.detail_receipt || typeof entry.key !== 'string'
+        || (entry.at !== null && typeof entry.at !== 'string') || (entry.detail !== null && typeof entry.detail !== 'string')
+        || typeof entry.label !== 'string' || typeof entry.href !== 'string') throw Error('动态内容不完整')
       setSelected(entry)
-      setEntries(previous => previous.map(item => item.receipt === receipt ? {...item,pending:false} : item))
-      void load()
+
     } catch { setStatus('这条动态暂时无法打开，请从列表重试。'); void load() }
     finally { setOpening(false) }
   }

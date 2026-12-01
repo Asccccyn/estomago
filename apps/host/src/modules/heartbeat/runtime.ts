@@ -7,7 +7,8 @@ import type { EventService, StreamEventRow } from '../../events/service.ts';
 import { contentForward, type ContentClient } from '../../integrations/content/client.ts';
 import { CONTENT_OPERATION_TARGET } from '../../integrations/content/coordinator.ts';
 import { recoverMomentEdits } from '../../integrations/content/moment-edit-outbox.ts';
-import { windowDiaryIds } from '../../memory-surfacing/window-coverage.ts';
+import { unwrapToolInvocation } from '../../capabilities/model-arguments.ts';
+import { windowDiaryIds, windowDiaryDrawExclusions } from '../../memory-surfacing/window-coverage.ts';
 import type { MediaService } from '../../media/assets.ts';
 import { HEARTBEAT_CHAT_REVEAL_SOURCE, type MessageService } from '../../messages/service.ts';
 import type { ManifestEntry } from '../../context/review-policy.ts';
@@ -111,7 +112,7 @@ export class HeartbeatRuntime {
     if (input.signal.aborted) return { mode: 'unprepared', hostText: '' };
     const windowId = input.windowId ?? this.activeWindowId(input.conversationId);
     const run = this.cards.begin({ runId: input.runId, businessDate, candidates,
-      seenDiaries: windowDiaryIds(this.db, windowId) });
+      seenDiaries: windowDiaryDrawExclusions(this.db, windowId) });
     if (!run) return { mode: 'unprepared', hostText: '', unavailable };
     let effectiveMode = run.mode;
     if (input.morningWake && effectiveMode === 'draw' && input.allowDraw === false) {
@@ -170,7 +171,7 @@ export class HeartbeatRuntime {
     const businessDate = heartbeatBusinessDate();
     const candidates = await this.todayCandidates(ctx.roomId, businessDate, ctx.signal ?? new AbortController().signal);
     return this.cards.beginChat({ turnId: ctx.turnId!, conversationId: ctx.roomId, businessDate, candidates,
-      seenDiaries: windowDiaryIds(this.db, ctx.windowId, { requestId: ctx.requestId }) });
+      seenDiaries: windowDiaryDrawExclusions(this.db, ctx.windowId, { requestId: ctx.requestId }) });
   }
 
   private activeWindowId(conversationId: string): string {
@@ -324,7 +325,7 @@ export class HeartbeatRuntime {
       return { ok: false, output: { error_code: 'HEARTBEAT_DRAW_NOT_ACTIVE' } };
     }
     const operation = { runId: drawRoundId(ctx)!, operationId: ctx.toolCallId };
-    const seenDiaries = windowDiaryIds(this.db, ctx.windowId, { requestId: ctx.requestId });
+    const seenDiaries = windowDiaryDrawExclusions(this.db, ctx.windowId, { requestId: ctx.requestId });
     let result = this.cards.claim({ ...operation, cardNumber, seenDiaries });
     if (result.status === 'claimed' || result.status === 'prepared') {
       const signal = AbortSignal.any([ctx.signal ?? new AbortController().signal, AbortSignal.timeout(2000)]);
@@ -362,21 +363,50 @@ export class HeartbeatRuntime {
     return { ok: false, output: { error_code: 'HEARTBEAT_DRAW_' + result.status.toUpperCase() } };
   }
 
-  /** The API continuation can remove an unsent card without losing the
-   * explicit diary read in the same tool batch. Preserve the sent prefix. */
-  omitSeenDiaryCards(runId: string, windowId: string, messages: OrMessage[], sentCount: number): void {
-    const tail = messages.slice(sentCount);
-    const operations = cardOperations(tail);
-    if (!operations.length) return;
-    const seen = windowDiaryIds(this.db, windowId, { nextMessages: messages });
-    for (const operationId of operations) {
-      const operation = { runId, operationId };
-      const draw = this.cards.getDraw(operation);
-      if (draw?.status !== 'prepared' || draw.source.kind !== 'diary' || !seen.has(draw.source.id)) continue;
-      this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
-      const index = messages.findIndex((message, index) =>
-        index >= sentCount && message.role === 'tool' && message.tool_call_id === operationId);
-      messages[index] = { ...messages[index]!, content: '{"error_code":"HEARTBEAT_DIARY_ALREADY_IN_WINDOW","retry_allowed":false}' };
+  /** Common admission for the last mutable copy of a diary result. Native MCP
+   * freezes individual replies before PostToolBatch. An outstanding explicit read
+   * may defer this selection; it never creates a seen fact or consumes the number. */
+  async diaryDrawReceipt(runId: string, windowId: string, operationId: string, messages: OrMessage[],
+    nativeBatch?: {start: number; complete: boolean}, signal?: AbortSignal): Promise<ToolExecResult | null> {
+    const operation = {runId, operationId};
+    const draw = this.cards.getDraw(operation);
+    if (draw?.status !== 'prepared' || draw.source.kind !== 'diary') return null;
+    const seen = windowDiaryIds(this.db,windowId,{nextMessages:messages}).has(draw.source.id);
+    let reason = seen ? 'HEARTBEAT_DIARY_ALREADY_IN_WINDOW' : '';
+    if (!reason && nativeBatch) {
+      const tail = messages.slice(nativeBatch.start);
+      const answered = new Set(tail.filter(m => m.role === 'tool').map(m => m.tool_call_id));
+      if (!nativeBatch.complete) reason = 'HEARTBEAT_TOOL_BATCH_UNCONFIRMED';
+      const deadline = AbortSignal.timeout(1500);
+      const lookupSignal = signal ? AbortSignal.any([deadline,signal]) : deadline;
+      if (nativeBatch.complete) for (const message of tail) {
+        if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) continue;
+        for (const call of message.tool_calls) {
+          if (answered.has(call.id)) continue;
+          try {
+            const action = unwrapToolInvocation(call.function.name.replace(/^mcp__est__/,''),JSON.parse(call.function.arguments));
+            const args = typeof action.arguments === 'string' ? JSON.parse(action.arguments) : action.arguments;
+            if (action.name === 'diary_write' && args?.action === 'create' && typeof args.idempotency_key === 'string'
+                && await this.sources.creationMayReplayDiary(args.idempotency_key,draw.source.id,lookupSignal))
+              reason = 'HEARTBEAT_DIARY_TOOL_PENDING';
+            if (args?.memory_id === draw.source.id && (action.name === 'diary_read' && args.action === 'get'
+                || action.name === 'diary_write' && args.action === 'update')) reason = 'HEARTBEAT_DIARY_TOOL_PENDING';
+          } catch { /* Invalid arguments do not reserve a diary. */ }
+        }
+      }
+    }
+    if (!reason) return null;
+    this.cards.recordDelivery({...operation,outcome:'not_dispatched'});
+    return {ok:false,output:{error_code:reason,retry_allowed:!seen,
+      ...(!seen ? {detail:'本批日记工具尚待完成。如仍需抽卡，可在取得工具结果后再选同一号码。'} : {})}};
+  }
+
+  async omitSeenDiaryCards(runId: string, windowId: string, messages: OrMessage[], sentCount: number): Promise<void> {
+    for (const operationId of cardOperations(messages.slice(sentCount))) {
+      const receipt = await this.diaryDrawReceipt(runId,windowId,operationId,messages);
+      if (!receipt) continue;
+      const index = messages.findIndex((message,index) => index >= sentCount && message.role === 'tool' && message.tool_call_id === operationId);
+      messages[index] = {...messages[index]!,content:JSON.stringify(receipt.output)};
     }
   }
 
@@ -416,7 +446,7 @@ export class HeartbeatRuntime {
         if (deck.source.kind !== 'diary') return;
         const request = this.db.prepare('SELECT window_id FROM provider_requests WHERE id=?').get(providerRequestId) as { window_id: string } | undefined;
         if (!conversationId || !request || this.activeWindowId(conversationId) !== request.window_id
-          || windowDiaryIds(this.db, request.window_id, { nextMessages: messages }).has(deck.source.id)) {
+          || windowDiaryDrawExclusions(this.db, request.window_id, { nextMessages: messages }).has(deck.source.id)) {
           this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
           throw new ContractError('HEARTBEAT_DIARY_WINDOW_INELIGIBLE');
         }
@@ -724,7 +754,7 @@ export class HeartbeatRuntime {
 
   status(conversationId: string) {
     const date = heartbeatBusinessDate();
-    const deck = this.cards.getDeck(conversationId, date, windowDiaryIds(this.db, this.activeWindowId(conversationId)));
+    const deck = this.cards.getDeck(conversationId, date, windowDiaryDrawExclusions(this.db, this.activeWindowId(conversationId)));
     const daily = this.db.prepare(`SELECT selected_at FROM heartbeat_daily_memory_choices WHERE conversation_id=? AND business_date=?`)
       .get(conversationId,date) as {selected_at:string}|undefined;
     const dailyRun = this.db.prepare(`SELECT state,result_code FROM background_runs WHERE conversation_id=? AND kind='heartbeat_memory' AND scheduled_for=?

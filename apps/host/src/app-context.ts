@@ -1,3 +1,4 @@
+import { recoverLegacyDiaryOpenings } from './memory-surfacing/legacy-diary-opening.ts';
 import { SourceBindingService } from './modules/sourcebinding/service.ts';
 import { GlmChatAdapter } from './integrations/glm/chat.ts';
 import { supportsSurfacingTransport } from './memory-surfacing/contracts.ts';
@@ -351,6 +352,8 @@ export class Host {
       baseUrl: opts.config.integrations.mariposa.base_url ?? undefined,
       credentialEnv: opts.config.integrations.mariposa.credential_ref,
     });
+    const legacyPins = await recoverLegacyDiaryOpenings(db, modelMariposaClient);
+    if (legacyPins.verified || legacyPins.unverified) logger.info('diary_legacy_opening_checked', legacyPins);
     // 审计 F11：受限归档凭据缺失时——测试模式允许回退共用（联调）；生产形态直接不给归档客户端
     // 发凭据（ArchiveSyncService 发送将 401，如实 failed），不允许 worker 静默持有主模型业务凭据。
     const archiveSync = new ArchiveSyncService({ db, events, logger, client: archiveMariposaClient, config: opts.config, alerts });

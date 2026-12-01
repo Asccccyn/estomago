@@ -38,6 +38,10 @@ export const HOME_STATIC_FILES: HomeFile[] = [
   ["/home/calendar.html", { file: "home/calendar.html", type: "text/html; charset=utf-8", cache: "no-cache" }],
   ["/home/calendar.js", { file: "home/calendar.js", type: "text/javascript; charset=utf-8", cache: "no-cache" }],
   ["/home/diary-notebook.js", { file: "home/diary-notebook.js", type: "text/javascript; charset=utf-8", cache: "no-cache" }],
+  ...['mjs', 'json'].map((ext): HomeFile => [`/packages/contracts/src/diary-receipts.${ext}`, {
+    file: `../../../packages/contracts/src/diary-receipts.${ext}`,
+    type: ext === 'json' ? 'application/json' : 'text/javascript; charset=utf-8', cache: 'no-cache',
+  }]),
   ["/home/diary-operation.js", { file: "home/diary-operation.js", type: "text/javascript; charset=utf-8", cache: "no-cache" }],
   ["/home/feature.html", { file: "home/feature.html", type: "text/html; charset=utf-8", cache: "no-cache" }],
   ["/home/seasons.css", { file: "home/seasons.css", type: "text/css; charset=utf-8", cache: "no-cache" }],

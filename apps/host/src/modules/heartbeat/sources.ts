@@ -53,7 +53,7 @@ type LocalSource = Extract<HeartbeatSource['kind'], 'album' | 'archive' | 'momen
 type MemorySource = { memory_id: string; version: number; text: string; original_title?: string };
 type SharedStar = { id: string; content: string; author_name?: string; note?: string; state: 'SHARED' };
 type ExternalSources = {
-  memory?: (Pick<MariposaClient, 'memoryGet'> & Partial<Pick<MariposaClient, 'diaryList' | 'diaryGet'>>) | null;
+  memory?: (Pick<MariposaClient, 'memoryGet'> & Partial<Pick<MariposaClient, 'diaryList' | 'diaryGet' | 'diaryOperationReceipt'>>) | null;
   wishstar?: Pick<WishstarClient, 'forward'> | null;
   voice?: Pick<OidoSourceRepository, 'readyTranscript'>;
   extensions?: readonly HeartbeatSourceAdapter[];
@@ -331,6 +331,19 @@ export class HeartbeatSources {
     if (!memory || memory.visibility !== 'active' || memory.representation === 'forgotten_summary' || memory.content_gap
       || typeof memory.memory_id !== 'string' || typeof memory.version !== 'number' || typeof memory.text !== 'string' || !memory.text.trim()) return null;
     return memory as MemorySource;
+  }
+
+  /** The deck already identifies an existing diary. A still-uncommitted creation
+   * gets a new ID. Only a successful replay of this key can refer to that diary. */
+  async creationMayReplayDiary(key: string, id: string, signal?: AbortSignal): Promise<boolean> {
+    const memory = this.external.memory;
+    if (!memory?.diaryOperationReceipt) return true;
+    try {
+      const answer = await memory.diaryOperationReceipt('create',key,false,signal);
+      if (answer.ok) return answer.result.diary_operation_status !== 'unknown'
+        && (typeof answer.result.memory_id !== 'string' || answer.result.memory_id === id);
+      return answer.code !== 'OPERATION_REPLAY_STALE' && answer.detail?.diary_operation_status !== 'not_committed';
+    } catch { return true; }
   }
 
   async acknowledgeDiaryRead(id: string, signal: AbortSignal): Promise<boolean> {

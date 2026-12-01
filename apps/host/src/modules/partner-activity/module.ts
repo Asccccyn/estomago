@@ -16,8 +16,8 @@ export function registerActivity(registry: CapabilityRegistry, feed: PartnerActi
       if (typeof input.receipt === 'string') {
         const item = await feed.open('jiaming', input.receipt);
         if (!item) return {ok:false,output:{error_code:'ACTIVITY_NOT_FOUND'}};
-        return {ok:true,output:{label:item.label, ...(item.at ? {at:item.at} : {}),
-          ...(item.detail ? {detail:item.detail} : {}), related_content:item.open}};
+        return {ok:true,output:{label:item.label, detail_receipt:item.detailReceipt, at:item.at,
+          detail:item.detail ?? null, related_content:item.open}};
       }
       const {rows, unavailable} = await feed.read('jiaming');
       const pos = typeof input.after === 'string' ? rows.findIndex(row => row.key === input.after) : -1;
