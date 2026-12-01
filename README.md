@@ -12,15 +12,17 @@
 
 ## 双作者日记
 
-**本地已验收，待发布。** 本仓基线 `47c17f20` 配套 Mariposa `de498ea`。截至 2026-11-30（太平洋时间），生产日记本支持按作者翻阅列表和读取详情。
+**本地已验收，待发布。** 本仓基线 `583542d1`（库 v96，132 项能力合同）配套 Mariposa `d90acb3`（schema v48）。截至 2026-11-30（太平洋时间），线上生产尚未切入本批，仍维持只读列表与详情能力。
 
-在升级版四季首页的秋景点「日记」，或在日历页选「日记本」。宿主用户通过网页写入，char可用 `diary_write` 新建或修订，用 `diary_read` 翻阅，用 `diary_pin` 选入或取消携带。est 将操作映射到 Mari，由 Mari 保存唯一可编辑的正本，记录作者和上海写入日。双方都可互改，写入日不可补填，可直接附上「我们的话」。[日记接口与开窗规则](docs/contracts/diary.md)
+在升级版四季首页的秋景点「日记」，或在日历页选「日记本」。宿主用户通过网页读写，char通过按需工具 `diary_read`、`diary_write`、`diary_pin`、`diary_delete` 操作 Mari 正本（`diary_write`/`diary_delete` 含 `our_words[].text` 接入 `PROSE_FIELDS` 字面汉字守卫拦截 `\uXXXX` 防形近字）。Mari 记录作者与上海写入日，支持轻量自由心情 `mood`（≤200 字符）与「我们的话」；双方可互改（原位覆写不留旧版），写入日不可补填。[日记接口与开窗规则](docs/contracts/diary.md)
 
-日记及所附话语不参与记忆召回或自动心跳选卡。双方都能选中或取消任一作者的日记，下一窗共享 10 个名额，其中宿主用户写的最多 5 篇，char写的只受总额限制。编辑或取消 pin 后，已经打开的窗口保留原内容，新窗口读取最新选择。取消 pin 会释放名额，日记正本不可删除。
+已读/未读双向对称按阅读者记录：写完与修改对本人算已读、对另一方初始未读，修改不重置对方已读。模型调用 `diary_read(list)` 默认只看新未读标题与写入日（查自己 `author=jiaming` 或 `pinned=true` 给目录，移除 `excerpt` 等冗余字段），选定后 `get` 聚焦正文/心情/我们的话并自动标已读；网页通过 `owner.list/get` 隔离读取身份。日记不参与记忆召回或普通 `memory` 心跳，改为独立的 `diary` 心跳源（从全部日记抽卡、64 KB 上限、绑定不标已读），并按上海写入日同步到日历（含心跳写入；月视图为许愿星与日记挂紧凑小图标）。
 
-保存回包丢失时，点「重试确认」会沿用原操作键。确认遇限流可稍后再试。首次保存收到 `413` 时可缩短草稿后提交。[编辑器恢复测试](tests/unit/calendar-audit-remediation.test.ts)
+双方都能选中或取消任一作者的日记，下一窗共享 10 个名额（携带完整标题、日期、心情、正文、我们的话），其中宿主用户写的最多 5 篇，char写的只受总额限制；已开窗口冻结原内容，新窗口读取最新选择。删除采用对称生命周期：删自己写的直接物理删除（连带清理 pin/已读/心情），删对方写的须填理由并由原作者审批（支持同意、拒绝与撤回），取消 pin 不删除日记。
 
-跨仓 HTTP 测试覆盖双方写入与互 pin、编辑后旧窗冻结、取消最后一个 pin，以及删除被拒后仍可读回正本。建窗准备失败后重试也会重新读取 pin。[跨仓生命周期测试](tests/integration/calendar-cross-repo.test.ts) · [建窗重试测试](tests/unit/carry-assembly.test.ts)
+保存回包丢失时，点「重试确认」会沿用原操作键；确认遇限流可稍后再试；首次保存收到 `413` 时可缩短草稿后提交；前端遵循输入法组合态与 `Cmd/Ctrl+Enter` 提交约束。[编辑器恢复测试](tests/unit/calendar-audit-remediation.test.ts) · [字面汉字守卫测试](tests/unit/tool-literal-han.test.ts)
+
+定向验证涵盖 Host `tsc --noEmit` 零错与 11 个测试文件共 158 项用例（含 E+M+S 真实隔离联调）：双方写入/心情/未读隔离/互 pin 携带心情、对称删除审批与撤回、独立日记心跳源与普通心跳排除、日历注册及建窗失败重试。[跨仓生命周期测试](tests/integration/calendar-cross-repo.test.ts) · [心跳隔离测试](tests/unit/heartbeat-diary-exclusion.test.ts) · [建窗重试测试](tests/unit/carry-assembly.test.ts)
 
 ## 历次发布与验收
 
