@@ -129,17 +129,42 @@ class PlotMesh {
 const turfs=["#bad280","#a7c67c","#a7c989","#bbcf88","#a8c680","#bdd695","#b3ce8a"];
 const bark="#8b6950", barkLight="#bb9268";
 const top=.174;
+function plotLayers(day,collection){
+  return collection?[
+    [.061,.119,.064,collection.base],[.121,.031,.042,collection.rim],[.151,.046,.031,collection.paving(day.date)]
+  ]:[
+    [.060,.118,.067,"#b29b75"],[.123,.037,.040,"#a5b474"],[.153,.042,.031,turfs[seedOf(day.date)%turfs.length]]
+  ];
+}
+function buildPlotBase(builder,day,width,depth,collection){
+  builder.base=0;builder.kind=0;
+  for(const [y,h,inset,paint] of plotLayers(day,collection)){
+    builder.part("cube",0,y,0,width-inset,h,depth-inset,paint);
+  }
+}
+
+// The SVG renderer uses the very same three layers and daylight as the mesh.
+export function plotBaseSvg(world,day){
+  const right=(world.collection?.yaw??-.15)>0;
+  const sideNormal=new Vector3(right?1:-1,0,0),frontNormal=new Vector3(0,0,1);
+  const face=(points,paint,normal)=>{
+    const d="M"+points.map(p=>p.map(v=>v.toFixed(2)).join(" ")).join("L")+"Z";
+    const fill=new Color(paint).multiplyScalar(daylight(normal)).getStyle();
+    return `<path d="${d}" fill="${fill}"/>`;
+  };
+  return plotLayers(day,world.collection).map(([y,h,inset,paint])=>{
+    const margin=(inset+.018)/2;
+    const lo=world.points(day,y-h/2,margin),hi=world.points(day,y+h/2,margin);
+    const [a,b]=right?[1,2]:[0,3];
+    return face([lo[a],lo[b],hi[b],hi[a]],paint,sideNormal)+face([lo[3],lo[2],hi[2],hi[3]],paint,frontNormal)+face(hi,paint,axis);
+  }).join("");
+}
 function miniaturePlot(b,d,depth,width,id,collection,pose){
   const col=collection.paving(d.date);
-  if(id&&!d.spans){
-    b.base=0;b.kind=0;
-    b.part("cube",0,.061,0,width-.064,.119,depth-.064,collection.base);
-    b.part("cube",0,.121,0,width-.042,.031,depth-.042,collection.rim);
-    b.part("cube",0,.151,0,width-.031,.046,depth-.031,col);
-  }
+  if(id||d.spans)buildPlotBase(b,d,width,depth,collection);
+  b.base=top;
+  if(pose.snow)drawSnow(b,pose.snow);
   if(id){
-    b.base=top;
-    if(pose.snow)drawSnow(b,pose.snow);
     const {x,z,scale}=pose.parts[0];
     if(!pose.snow&&scale){
       const large=tier(d.memoryCount)==="trees";
@@ -159,12 +184,7 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
   const choose=items=>items[Math.floor(rand()*items.length)];
   const grass=turfs[seedOf(d.date)%turfs.length];
   const x=.14, z=depth*.025;
-  if(id&&!d.spans){
-    b.base=0;b.kind=0;
-    b.part("cube",0,.060,0,width-.067,.118,depth-.067,"#b29b75");
-    b.part("cube",0,.123,0,width-.040,.037,depth-.040,"#a5b474");
-    b.part("cube",0,.153,0,width-.031,.042,depth-.031,grass);
-  }
+  if(id||d.spans)buildPlotBase(b,d,width,depth,null);
   b.base=id||d.spans?top:0;b.kind=id||d.spans?1:3;
   function tuft(px,pz,s){
     for(let j=0;j<5;j++){
@@ -172,7 +192,8 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
       b.part("frond",px+Math.cos(dir)*s*.18,s*.45,pz+Math.sin(dir)*s*.18,s*.13,s*(.8+.38*rand()),s*.14,choose(["#69934e","#8ea953","#aec96f","#6f9c60"]),Math.sin(dir)*.42,dir,Math.cos(dir)*.43);
     }
   }
-  if(id)for(let j=0;j<6;j++)tuft((rand()-.43)*(width-.28),(rand()-.5)*(depth-.28),.065+.067*rand());
+  if(id||d.spans)for(let j=0;j<6;j++)tuft((rand()-.43)*(width-.28),(rand()-.5)*(depth-.28),.065+.067*rand());
+  b.figureStart=b.day.length;
   function flowers(px,pz,scale,mode,count=5,random=rand){
     for(let j=0;j<5;j++){
       const dx=px+(random()-.5)*.24*scale,dz=pz+(random()-.5)*.24*scale;
@@ -488,10 +509,11 @@ export class Grove {
     const choice=c.accessories[bed];
     const companion=choice&&part(choice.id,accessoryMesh(choice),id?accessoryCorner(w,d,c,day.date,id):[0,0]);
     if(companion)parts.push(companion);
-    if(id)parts.push(...scatterAccents(c,day,id,w,d,companion));
+    if(id||day.spans)parts.push(...scatterAccents(c,day,id,w,d,companion));
     if(day.spans){
       const {dx,dz,scale}=spanPlacement(day,this.pitch,this.depth);
       for(const part of parts){
+        if(part.accent)continue;
         part.x=part.x*scale+dx;part.z=part.z*scale+dz;
         part.y*=scale;part.scale*=scale;
       }
@@ -503,7 +525,8 @@ export class Grove {
         .map(({box:[l,t,r,b]})=>[(l-ox)/k,(t-oy)/k,(r-ox)/k,(b-oy)/k]);
       clearDateInk(parts,near,w,d,c,this.mobile,raised?-this.offsetY()/k*.55:0);
     }
-    const snow=id&&!day.spans&&c.name==="winter"?snowfield(day.date,w,d,origin,id,tier(day.memoryCount)==="trees"):null;
+    const main=id?parts[0]:null;
+    const snow=raised&&c.name==="winter"?snowfield(day.date,w,d,main?[main.x,main.z]:null,id,tier(day.memoryCount)==="trees"):null;
     const pose={key,parts,snow};
     this.poses.set(day.date,pose);return pose;
   }
@@ -521,7 +544,7 @@ export class Grove {
     const active=new Set(),geos=[];
     for(const day of layout.days){
       const id=ids.get(day.date);
-      if(!id&&!day.hasEntry)continue;
+      if(!id&&!day.hasEntry&&!day.spans)continue;
       const bed=day.hasEntry?companionIndex(day.date,id,companions,this.collection):-1;
       const pose=this.collection?this.miniaturePose(day,id,bed):null;
       const placement=this.dateObstacles?pose.parts.map(p=>[p.x,p.z,p.scale].join(",")).join(";"):"";
@@ -532,12 +555,12 @@ export class Grove {
         b.plot(day.number-1,x,z);field(b,day,this.depth-.018,this.pitch-.018,id,bed,this.collection,pose);
         if(day.spans&&!this.collection){
           const {dx,dz,scale}=spanPlacement(day,this.pitch,this.depth);
-          for(let i=0;i<b.position.length;i+=3){
+          for(let i=b.figureStart*3;i<b.position.length;i+=3){
             b.position[i]=x+(b.position[i]-x)*scale+dx;
             b.position[i+1]=top+(b.position[i+1]-top)*scale;
             b.position[i+2]=z+(b.position[i+2]-z)*scale+dz;
           }
-          for(let i=0;i<b.center.length;i+=2){
+          for(let i=b.figureStart*2;i<b.center.length;i+=2){
             b.center[i]=x+(b.center[i]-x)*scale+dx;
             b.center[i+1]=z+(b.center[i+1]-z)*scale+dz;
           }

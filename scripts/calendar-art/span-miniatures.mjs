@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import {makeForm} from '../../apps/web/src/home/grove/woodland.js';
 import {block,disc,lathe,oval,quad,rod} from '../../apps/web/src/home/grove/miniatures.js';
 import {ShapeUtils,Vector2} from '../../apps/web/src/home/grove/v1/three.module.min.js';
+import {spanViews} from '../../apps/web/src/home/grove/spring-spans.js';
 import {winterPlates} from '../../apps/web/src/home/grove/winter-plates.js';
 
 const tau=Math.PI*2;
@@ -65,14 +66,14 @@ function train(){
   return m;
 }
 function coaster(){
-  const m=makeForm(),knots=[[7,13],[105,44],[205,11],[295,34],[385,12],[478,43],[593,15]];
+  const m=makeForm(),knots=[[-8,13],[12,13],[105,44],[205,11],[295,34],[385,12],[478,43],[588,13],[608,13]];
   function height(x){
     const i=knots.findIndex(p=>p[0]>=x);
     if(i<=0)return i===0?knots[0][1]:knots.at(-1)[1];
     const [a,h]=knots[i-1],[b,k]=knots[i],t=(x-a)/(b-a);
     return h+(k-h)*(.5-.5*Math.cos(Math.PI*t));
   }
-  const mid=x=>3.5*Math.sin((x-7)*Math.PI*2/586);
+  const mid=x=>3.5*Math.sin(x*tau/600);
   const rail=(x,side,dy=0)=>[x,height(x)+dy,mid(x)+12.8*side];
   for(const side of [-1,1]){
     let prev;
@@ -83,16 +84,20 @@ function coaster(){
       if(prev&&Math.max(h,height(prev))>20)rod(m,[prev,4,mid(prev)+side*12.8],[x,h-5,z],1.55,'#c1aa88',7);
       prev=x;
     }
-    tube(m,samples(110,t=>rail(7+t*586,side)),2.65,side<0?'#e3a58d':'#de8d75',11);
-    tube(m,samples(110,t=>rail(7+t*586,side,-4.3)),1.5,'#ba886d',8);
+    tube(m,samples(110,t=>rail(-8+t*616,side)),2.65,side<0?'#e3a58d':'#de8d75',11);
+    tube(m,samples(110,t=>rail(-8+t*616,side,-4.3)),1.5,'#ba886d',8);
   }
-  for(let x=11;x<593;x+=11)rod(m,rail(x,-1,-2.7),rail(x,1,-2.7),1.65,brass);
+  for(let x=5;x<600;x+=10)rod(m,rail(x,-1,-2.7),rail(x,1,-2.7),1.65,brass);
   for(const [x,color] of [[80,red],[103,'#76b8ac'],[126,'#e5b864']]){
-    const h=height(x)+2.6,z=mid(x);
-    block(m,x,h+2,z,19,4.5,17.5,color);
-    for(const side of [-1,1])extrude(m,[[-10,2],[-9,9],[-6,10],[-3,6],[4,6],[7,10],[10,10],[9,2]],z+side*7,z+side*9,(u,v,w)=>[x+u,h+v,w],color);
-    block(m,x+2,h+5,z,6,3,11,'#edc6a0');block(m,x+5,h+7,z,2.3,5,12,'#bd8977');
-    for(const a of [-6,6])rod(m,[x+a,h,z+6],[x+a,h,z+9.5],2.4,dark);
+    const car=makeForm();
+    block(car,0,9,0,19,4.5,21,color);
+    for(const side of [-1,1])extrude(car,[[-10,8],[-9,16],[-6,16],[-3,12],[4,12],[7,16],[10,16],[9,8]],side*9,side*11,xy,color);
+    block(car,2,11.5,0,6,3,14,'#edc6a0');block(car,5,13.5,0,2.3,5,14,'#bd8977');
+    for(const axle of [-6,6])for(const side of [-1,1])rod(car,[axle,5.3,side*11],[axle,5.3,side*14],2.9,dark);
+    const slope=(height(x+6)-height(x-6))/12,angle=Math.atan(slope);
+    const turn=(mid(x+6)-mid(x-6))/12;
+    const place=([u,v,w])=>[x+u*Math.cos(angle)-v*Math.sin(angle),height(x)+u*Math.sin(angle)+v*Math.cos(angle),mid(x)+w+u*turn];
+    for(const [a,b,c,paint] of car.faces)m.tri(place(a),place(b),place(c),paint);
   }
   return m;
 }
@@ -136,25 +141,13 @@ function broom(){
 }
 
 function paving(m,x,y,z,rx,rz,h,color,phase){
-  const rings=[[.88,0],[1,.7],[.97,h-.75],[.81,h]].map(([r,dy])=>samples(9,t=>{
+  const rings=[[.88,0],[1,h*.24],[.95,h*.65],[.74,h]].map(([r,dy])=>samples(9,t=>{
     const a=phase+t*tau,variation=1+.075*Math.sin(3*a+.45);
     return [x+rx*r*Math.cos(a)*variation,y+dy,z+rz*r*Math.sin(a)*variation];
   }));
   for(let j=0;j<9;j++){
     for(let k=1;k<rings.length;k++)quad(m,rings[k-1][j],rings[k][j],rings[k][j+1],rings[k-1][j+1],color,true);
     m.tri([x,y+h,z],rings[3][j],rings[3][j+1],color,true);
-  }
-}
-function windingBed(m,spine,width,colors){
-  const count=84;
-  const section=t=>{const x=7+586*t,z=spine(x),w=width(x);
-    return [[x,0,z-w*.95],[x,2.1,z-w],[x,3.8,z-w*.90],[x,3.8,z+w*.90],[x,2.1,z+w],[x,.2,z+w*.93]];
-  };
-  let a=section(0);
-  for(let i=1;i<=count;i++){
-    const b=section(i/count);
-    for(let j=0;j<5;j++)quad(m,a[j],b[j],b[j+1],a[j+1],colors[j],true);
-    a=b;
   }
 }
 function pumpkin(m,x,base,z,r,face=true){
@@ -192,24 +185,23 @@ function lantern(m,x,y,z,s,post=true){
   for(let j=0;j<6;j++){const a=.3+j*tau/6;rod(m,[x+2.8*s*Math.cos(a),y+2*s,z+2.8*s*Math.sin(a)],[x+3.9*s*Math.cos(a),y+9*s,z+3.9*s*Math.sin(a)],.46*s,'#a28967');}
 }
 function walk(){
-  const m=makeForm(),spine=x=>10.8*Math.sin((x-7)*tau/254-.4)+3.8*Math.sin((x-7)*tau/147),width=x=>15.8+1.0*Math.sin(x/31);
-  windingBed(m,spine,width,['#b99887','#c19f91','#cbaaa4','#c19d94','#aa8c83']);
-  const stones=['#e4ba92','#e5cbaa','#ccb5bd','#d7b3a0','#edd1aa'];
-  for(let i=0;i<27;i++){
-    const x=17+i*21.6;
-    for(const side of [-1,1]){
-      const xx=x+(side>0&&i<26?5:0);
-      paving(m,xx,3.4,spine(xx)+side*7.1,9.4+.8*Math.cos(i),6.5,2.8,stones[(i+(side+1))%stones.length],.4+i*.6);
+  const m=makeForm(),spine=x=>8*Math.sin(x*tau/300)+3*Math.sin(x*tau/150);
+  const stones=['#d6b8a3','#dfc9b6','#c8b4b8','#d0b9ad','#e5d2bb','#cfb9a5'];
+  for(let row=-1;row<=1;row++){
+    for(let i=0;i<32;i++){
+      const x=(i+.48)*18.75+(row===0?5:0)+1.4*Math.sin(i*2.1+row);
+      const z=spine(x)+row*8.7+1.4*Math.sin(i*2.6+row);
+      paving(m,x,.06,z,7.4+1.1*Math.cos(i+row),3.7+.45*Math.sin(i*.7),.92,stones[(i*5+row+7)%6],i*.93+row);
     }
   }
-  for(const [i,x] of [48,151,245,332,429,536].entries()){
-    const z=spine(x)-10.4;
-    pumpkin(m,x,1,z,i%2?10.7:13.2);
-    if(i%2===0)pumpkin(m,x+17,.7,z+4.1,7.1,false);
-    if(i===1||i===4)lantern(m,x+18,.2,z-2,1);
+  for(const [i,[x,r]] of [[39,13.6],[115,8.2],[216,10.8],[307,15.8],[425,8.9],[531,12.5]].entries()){
+    const side=i%2?1:-1,z=spine(x)+side*(15+r*.60);
+    pumpkin(m,x,.1,z,r);
+    if(i===0||i===3||i===5)pumpkin(m,x+r+6,.1,z+side*2,i===3?7.5:5.1,false);
+    if(i===2||i===5)lantern(m,x-15,.2,z+side*2,.80);
     for(let j=0;j<3;j++){
-      const xx=x+17+j*5,zz=z+9+j*1.7;
-      m.blade([xx,3.9,zz],[xx+2,5.1,zz-2.4],[xx+6,4.3,zz-3.8],2.5,j%2?'#cc9657':'#cb8854','#a9744e');
+      const xx=x-9-j*5,zz=z-side*(3+j*1.2);
+      m.blade([xx,.35,zz],[xx+2,1.3,zz-2.4],[xx+6,.5,zz-3.8],2.1,j%2?'#cc9657':'#cb8854','#a9744e');
     }
   }
   return m;
@@ -246,8 +238,8 @@ function fir(m,x,y,z,h){
     lathe(m,x,z,[[r*.74,base+h*.13],[r*.76,base+h*.154],[r*.09,tip+h*.025]],9,'#eef4ea',1,.25*i);
   }
 }
-function cottage(m,x,z,s,wall,trim,withTower){
-  const point=(xx,yy,zz)=>[x+s*(xx-zYaw*zz),s*yy,z+s*(zz+zYaw*xx)],zYaw=-.20;
+function cottage(m,x,z,s,wall,trim,withTower,yBase,zYaw){
+  const point=(xx,yy,zz)=>[x+s*(xx-zYaw*zz),yBase+s*yy,z+s*(zz+zYaw*xx)];
   const house=(profile,front,back,paint,edge=paint)=>extrude(m,profile,front,back,point,paint,edge);
   house([[-19,1],[18,1],[18,21],[-2,36],[-19,20]],-14,14,wall);
   for(const profile of [[[-23,18],[-2,39],[0,36],[-20,17]],[[-2,39],[23,21],[22,18],[-2,35]]]){
@@ -275,27 +267,31 @@ function cottage(m,x,z,s,wall,trim,withTower){
   rod(m,point(-19.7,7,-5.8),point(-19.7,7,3.8),s*.8,snow,8);
   if(withTower){
     const [tx,,tz]=point(18,0,-2);
-    block(m,tx,14*s,tz,8*s,28*s,9*s,'#d5bda3');
-    lathe(m,tx,tz,[[8.2*s,28*s],[8.3*s,30*s],[.6*s,47*s]],4,'#8998a5',1,.78);
-    lathe(m,tx,tz,[[6.2*s,34*s],[.4*s,48*s]],4,snow,1,.78);
+    block(m,tx,yBase+14*s,tz,8*s,28*s,9*s,'#d5bda3');
+    lathe(m,tx,tz,[[8.2*s,yBase+28*s],[8.3*s,yBase+30*s],[.6*s,yBase+47*s]],4,'#8998a5',1,.78);
+    lathe(m,tx,tz,[[6.2*s,yBase+34*s],[.4*s,yBase+48*s]],4,snow,1,.78);
   }
 }
 function village(){
-  const m=makeForm(),spine=x=>6+8*Math.sin((x-7)*tau/240);
-  windingBed(m,spine,x=>17.5+2.4*Math.cos(x*.047),['#b5cbd3','#cbdee1','#edf0e9','#d7e4e4','#c1d4d9']);
-  for(const [i,x] of [46,161,278,401,541].entries()){
-    const z=spine(x)-14.3;
-    oval(m,x,1.4,z,30,3.4,17,'#e0e9e7',14);
-    fir(m,x+22,1,z-9,i%2?25:21);
-    cottage(m,x,z,i%2?1.08:.99,i%2?'#d6a58a':'#c9b99e',i%2?'#ad7667':'#8c9ca4',i===1||i===4);
-    fir(m,x+47,.5,z+4,i%2?19:26);
-    oval(m,x-12,3.0,spine(x)+5.5,11,2.1,4.0,'#ebf1ed',12);
+  const m=makeForm();
+  const cottages=[[48,-14,1.00,4.3,-.24],[153,15,.77,3.0,.26],
+    [269,-14,1.03,6.4,-.37],[410,11,.87,3.6,.17],[537,-8,.97,5.2,-.15]];
+  for(const [i,[x,z,s,rise,turn]] of cottages.entries()){
+    const wall=['#cfb194','#d6a28a','#c5b69b','#cfa79a','#c8b596'][i];
+    const trim=i%2?'#aa766b':'#8c9aa5';
+    // Irregular drifts sit on the calendar's existing wind-carved snow surface.
+    oval(m,x,.30,z,30*s,rise+1.3,21*s,'#e4ecec',18);
+    oval(m,x-8,rise*.56,z+4,20*s,rise*.63,12*s,'#f5f7ee',15);
+    cottage(m,x,z,s,wall,trim,i===2||i===4,rise,turn);
+    const side=i%2?-1:1;
+    fir(m,x+22,.7,z-side*11,i%2?18:25);
+    if(i!==1)fir(m,x+45,.5,z+side*6,i%2?16:21);
     if(i%2===0){
-      const px=x+30,pz=z+11;rod(m,[px,.5,pz],[px,13,pz],1.1,'#92978b',7);lantern(m,px,12,pz,.62,false);
+      const px=x-25,pz=z+12;rod(m,[px,.5,pz],[px,13,pz],1.2,'#92978b',7);lantern(m,px,12,pz,.66,false);
     }
-    for(let j=0;j<3;j++){
-      const xx=x+9+j*4.8,zz=spine(xx)+6-j*1.6;
-      oval(m,xx,3.9,zz,1.8,.25,1.1,'#c5d3d7',8);
+    for(let j=0;j<5;j++){
+      const xx=x+(i%2?-1:1)*(4+j*3.3),zz=z+17+j*1.4+(j%2?1.6:-1.6);
+      oval(m,xx,.45,zz,1.7,.32,1.15,'#c7d5db',8);
     }
   }
   return m;
@@ -307,4 +303,4 @@ if(name==='reindeer-sleigh'){
   const deer=winterPlates.match(/<symbol id="art-bell-deer"[\s\S]*?<\/symbol>/)[0];
   overlay='<defs>'+deer+'</defs><use href="#art-bell-deer" x="22" y="-60" width="78" height="70"/>';
 }
-fs.writeFileSync(file,JSON.stringify({faces:form.faces,overlay}));
+fs.writeFileSync(file,JSON.stringify({faces:form.faces,overlay,view:spanViews[name]}));

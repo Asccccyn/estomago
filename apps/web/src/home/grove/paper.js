@@ -1,3 +1,4 @@
+import {plotBaseSvg} from "./grove.js";
 import {snowWashes} from "./snowfield.js";
 import {collectionFor,companionIndex} from "./seasons.js";
 import {weekdayDateGap,aprilIncline,aprilPose} from "./april-design.js";
@@ -23,10 +24,18 @@ function weekdayWash(left,right,y,h){
     T${point(.015,.48)} L${point(0,.34)} L${point(.009,.21)} Z`;
   return `<path aria-hidden="true" pointer-events="none" d="${edge}" fill="url(#weekday-pigment)"/>`;
 }
+export function paintedPlot(world,day,pose){
+  let ground=plotBaseSvg(world,day);
+  if(pose?.snow){
+    const [cx,cz]=world.cell(day.col,day.row);
+    ground+=`<g data-snow-cover="${day.date}">${snowWashes(pose.snow,([x,y,z])=>world.project(cx+x,.174+y,cz+z))}</g>`;
+  }
+  return ground;
+}
 export function renderGrid(base,board,world,layout,ids,selected,mobile,companions,period){
   const {width:w,height:h,pitch,depth}=world;
   for(const svg of [base,board])svg.setAttribute("viewBox",`0 0 ${w} ${h}`);
-  const strokes=[],washes=[],buttons=[],figures=[],crossings=[];
+  const strokes=[],washes=[],buttons=[],figures=[],landscapes=[],crossings=[];
   // Use each column's first legal date, including partial opening weeks.
   // Put the weekday directly above the numeral using a stable screen-space gap.
   buttons.push(`<defs><linearGradient id="weekday-pigment"><stop stop-color="#f4e4b1" stop-opacity=".22"/><stop offset=".09" stop-color="#f8e8bc" stop-opacity=".64"/><stop offset=".62" stop-color="#f4e5b5" stop-opacity=".57"/><stop offset=".93" stop-color="#f7e9c4" stop-opacity=".61"/><stop offset="1" stop-color="#f4e4b1" stop-opacity=".19"/></linearGradient></defs>`);
@@ -63,13 +72,13 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
     let fallback="";
     if(d.spans){
       const scene=spanArt(world,d);
-      washes.push(`<g id="wash-${d.date}" class="wash" data-span-ground="${d.date}">${scene.ground}</g>`);
+      landscapes.push(`<g id="landscape-${d.date}" data-span-ground="${d.date}" pointer-events="none" aria-hidden="true">${scene.ground}</g>`);
       if(scene.front)crossings.push(`<g id="span-front-${d.date}" pointer-events="none" aria-hidden="true">${scene.front}</g>`);
     }
-    if((art||d.hasEntry)&&!is3d){
-      let drawing,ground="";
+    if((art||d.hasEntry||d.spans)&&!is3d){
+      let drawing,pose;
       if(collection){
-        const pose=world.miniaturePose(d,art,bedIndex);
+        pose=world.miniaturePose(d,art,bedIndex);
         // Paint from the far edge to the near edge at the same anchors as the 3D board.
         const ordered=pose.parts.filter(part=>part.scale>0).sort((a,b)=>(a.z+a.x*collection.yaw)-(b.z+b.x*collection.yaw));
         drawing=ordered.map(part=>{
@@ -77,7 +86,6 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
           if(part.accent)return `<g data-accent="${part.id}">${image}</g>`;
           return `<g data-model="${part.id===art?'main':'companion'}">${image}</g>`;
         }).join("");
-        if(pose.snow)ground=snowWashes(pose.snow,([x,y,z])=>world.project(center[0]+x,y,center[1]+z));
       }else{
         const bed=companionBeds[bedIndex];
         drawing=art?`<g data-model="main">${specimen(art,anchor[0]-size/2,anchor[1]-size*.87,size)}</g>`:"";
@@ -88,7 +96,7 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
         const [x,z]=center,[ox,oy]=world.project(x,0,z),[nx,ny]=world.project(x+dx,art?0:.174,z+dz);
         drawing=`<g transform="translate(${nx} ${ny}) scale(${scale}) translate(${-ox} ${-oy})">${drawing}</g>`;
       }
-      if(art&&!d.spans)washes.push(`<g id="wash-${d.date}" class="wash"><path d="${poly(outline)}" fill="${collection?collection.paving(d.date):'#b1c88a'}"/>${ground}</g>`);
+      if(art||d.spans)washes.push(`<g id="wash-${d.date}" class="wash">${paintedPlot(world,d,pose)}</g>`);
       fallback=`<defs><g class="growth" id="artwork-${d.date}">${drawing}</g></defs>`;
       figures.push(`<g id="figure-${d.date}" data-figure="${d.date}" aria-hidden="true"><use href="#artwork-${d.date}"/></g>`);
     }
@@ -103,7 +111,7 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
       <text class="day-number" data-col="${d.col}" text-anchor="middle" dominant-baseline="central" x="${f(pos[0])}" y="${f(pos[1])}">${d.number}</text></g>`);
   }
   const protectDates=world.dateObstacles&&layout.days.some(day=>day.spans);
-  base.innerHTML=(protectDates?spanInkClip(world,"span-ground-clear"):"")+strokes.join("")+washes.join("");
-  board.innerHTML=(protectDates?spanInkClip(world,"span-front-clear"):"")+crossings.join("")+buttons.join("")+figures.join("");
+  base.innerHTML=strokes.join("")+washes.join("");
+  board.innerHTML=(protectDates?spanInkClip(world,"span-front-clear"):"")+landscapes.join("")+crossings.join("")+buttons.join("")+figures.join("");
   world.syncInk(board);
 }

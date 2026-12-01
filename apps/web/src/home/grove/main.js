@@ -97,7 +97,10 @@ function animateMonth(){
     if(world.renderer&&el.dataset.tier)run(el.querySelector(".selection"),[{transform:"translateY(0px)"},{transform:"translateY("+world.offsetY()+"px)"}],{delay,duration:360,fill:"backwards",easing:"ease-in-out"});
     run($("wash-"+el.dataset.date),[{opacity:0},{opacity:1}],{delay,duration:360,fill:"backwards",easing:"ease-out"});
     grow($("figure-"+el.dataset.date),delay+140);
-    if(el.dataset.span)run($("span-front-"+el.dataset.date),[{opacity:0},{opacity:1}],{delay,duration:360,fill:"backwards"});
+    if(el.dataset.span){
+      for(const prefix of ["landscape-","span-front-"])
+        run($(prefix+el.dataset.date),[{opacity:0},{opacity:1}],{delay,duration:360,fill:"backwards"});
+    }
   });
   world.play(delays);
 }

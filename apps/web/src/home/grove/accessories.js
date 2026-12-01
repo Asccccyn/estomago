@@ -414,7 +414,7 @@ function dimensions(mesh){
 // Choose a free part of the ground at both supported camera inclinations. The
 // camera never enters the seed, so the same arrangement survives a rotation.
 function scatterSpot(collection,id,rng,size,scale,taken){
-  const {yaw}=collection,edges=outlineBands(collection.mesh(id),yaw);
+  const {yaw}=collection,edges=id?outlineBands(collection.mesh(id),yaw):null;
   const candidates=shuffle([...pockets,[-.25,.26],[-.16,.34],[.21,-.18],[-.23,-.10],[.18,.27],[-.20,.17],[.22,.12],[.045,.20]],rng);
   const rx=size.rx*scale,rz=size.rz*scale,height=size.height*scale;
   let best,highest=-Infinity;
@@ -430,7 +430,7 @@ function scatterSpot(collection,id,rng,size,scale,taken){
       const [,bottom]=project(cx,0,cz,yaw,elevation);
       const halfWidth=(rx+Math.abs(yaw)*rz)/Math.hypot(1,yaw),padY=(rz+Math.abs(yaw)*rx)*.65;
       for(let j=Math.floor((sx-halfWidth)/strip);j<=Math.floor((sx+halfWidth)/strip);j++){
-        const band=edges[k].get(j);
+        const band=edges?.[k].get(j);
         if(band)clearance=Math.min(clearance,Math.max(top-padY-band.bottom,band.top-bottom-padY));
       }
       for(const prev of taken){

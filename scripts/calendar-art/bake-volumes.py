@@ -14,15 +14,7 @@ HERE = Path(__file__).resolve().parent
 DEST = HERE.parents[1] / "apps/web/src/home/grove/v1"
 SCALE = 3
 TOP, HEIGHT = -62, 90
-# Elevation above the board, horizontal turn, width in plot units.
-CAMERAS = {
-    "park-train": (31, .36, 240),
-    "coaster": (31, .25, 600),
-    "witch-broom": (32, .23, 240),
-    "pumpkin-walk": (32, .23, 600),
-    "reindeer-sleigh": (31, .31, 240),
-    "snow-village": (30, .36, 600),
-}
+SCENES = ("park-train","coaster","witch-broom","pumpkin-walk","reindeer-sleigh","snow-village")
 
 
 def unit(vector):
@@ -41,13 +33,13 @@ def trace(image, temp):
 
 
 def plate(name, temp):
-    angle, yaw, width = CAMERAS[name]
-    angle = math.radians(angle)
+    subprocess.run(["node", str(HERE/"span-miniatures.mjs"), name, str(temp/"mesh.json")], check=True)
+    model = json.loads((temp/"mesh.json").read_text())
+    view = model["view"]
+    angle, yaw, width = math.radians(view["elevation"]), view["yaw"], view["width"]
     rise = math.sin(angle) * math.hypot(1, yaw)
     eye = unit(np.array([-yaw, rise/math.cos(angle), 1.]))
     sun = unit(np.array([-.51, .82, .32]))
-    subprocess.run(["node", str(HERE/"span-miniatures.mjs"), name, str(temp/"mesh.json")], check=True)
-    model = json.loads((temp/"mesh.json").read_text())
     vertices = np.asarray([f[:3] for f in model["faces"]])
     paints = np.asarray([[int(f[3][i:i+2], 16) for i in (1,3,5)] for f in model["faces"]])
     normals = unit(np.cross(vertices[:,1]-vertices[:,0], vertices[:,2]-vertices[:,0]))
@@ -113,7 +105,7 @@ def plate(name, temp):
     shade=trace(shadow,temp)
     paths=f'<g transform="translate(0 {TOP}) scale({1/SCALE:.8f})"><g opacity=".18">{shade}</g>{body}</g>'
     svg=f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{HEIGHT}" viewBox="0 {TOP} {width} {HEIGHT}">{paths}{model["overlay"]}</svg>'
-    out=DEST/f'span-{name}-v2.svg'
+    out=DEST/f'span-{name}-v{view["version"]}.svg'
     out.write_text(svg)
     pix=Image.fromarray(pixels)
     print(name,len(svg),'bytes; visible bounds at 3x',pix.getbbox(),flush=True)
@@ -121,5 +113,5 @@ def plate(name, temp):
 
 if __name__=="__main__":
     with TemporaryDirectory() as directory:
-        for scene in CAMERAS:
+        for scene in SCENES:
             plate(scene,Path(directory))

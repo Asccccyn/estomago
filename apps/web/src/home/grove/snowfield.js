@@ -36,8 +36,8 @@ export function snowfield(date,width,depth,root,material,large){
       const t=lanes[i],v=span*t-.5,u=s-.5;
       const [x,,z]=ground(u,v,0);
       const tint=Math.max(0,i-(lanes.length-edgeColours.length)),white=edgeColours[tint];
-      const dx=x-root[0],dz=z-root[1];
-      const shade=Math.exp(-2.6*((dx/shadowX)**2+((dz+(deer?.17:0)*dx)/shadowZ)**2));
+      const dx=root?x-root[0]:0,dz=root?z-root[1]:0;
+      const shade=root?Math.exp(-2.6*((dx/shadowX)**2+((dz+(deer?.17:0)*dx)/shadowZ)**2)):0;
       const y=.0025+.014*Math.exp(-((t-.946)**2)/.0025)*(.82+.18*Math.cos(s*7+phase));
       points.push([x,y,z]);inks.push(pigment(white,shade));
     }

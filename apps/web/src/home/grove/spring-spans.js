@@ -69,8 +69,18 @@ export function spanPlacement(day,pitch,depth){
 // The dated cells and enlarged illustrations share these immutable vector plates.
 const pairedScenes={summer:'park-train',autumn:'witch-broom',winter:'reindeer-sleigh'};
 const continuousScenes={summer:'coaster',autumn:'pumpkin-walk',winter:'snow-village'};
+// For the three ground-level strips the horizontal turn is the inverse of
+// the board camera's X/Z ratio. Share the authored view with the offline baker.
+export const spanViews={
+  'park-train':{elevation:7,yaw:0,width:240,version:3},
+  'coaster':{elevation:41,yaw:-.20,width:600,version:3},
+  'witch-broom':{elevation:32,yaw:.23,width:240,version:2},
+  'pumpkin-walk':{elevation:41,yaw:.25,width:600,version:3},
+  'reindeer-sleigh':{elevation:31,yaw:.31,width:240,version:2},
+  'snow-village':{elevation:41,yaw:-.17,width:600,version:3}
+};
 export function seasonalSpanSymbols(name){
-  const plate=(id,width)=>`<g id="span-${id}"><image x="0" y="-62" width="${width}" height="90" href="/home/grove/v1/span-${id}-v2.svg"/></g>`;
+  const plate=(id,width)=>`<g id="span-${id}"><image x="0" y="-62" width="${width}" height="90" href="/home/grove/v1/span-${id}-v${spanViews[id].version}.svg"/></g>`;
   return `<g id="span-library-${name}">${plate(pairedScenes[name],DAY*2)}${plate(continuousScenes[name],DAY*5)}</g>`;
 }
 
@@ -89,7 +99,12 @@ function image(name,x,width,mirror=false,season){
 // turn at a shared end post, so a break at Sunday or at a month boundary
 // always reveals the same section. Work only on the current day's viewport.
 function fenceSlice(span,index,season){
-  const length=span.length,tile=!season&&length>=19?29:5,sourceWidth=tile*DAY;
+  if(season){
+    // Keep transverse lines true to the ground plane. Reversing or stretching a
+    // baked strip would reverse or stretch the depth axis at the next join.
+    return image('fence-5',Math.floor(index/5)*5*DAY,5*DAY,false,season);
+  }
+  const length=span.length,tile=length>=19?29:5,sourceWidth=tile*DAY;
   const repeats=Math.max(1,Math.round(length/tile)),total=length*DAY;
   const step=sourceWidth-14,stretch=total/(repeats*step+14);
   const left=index*DAY,right=left+DAY;
@@ -104,7 +119,18 @@ function slice(world,day,start,content,fence){
   const z=cz-(fence?world.depth*.05:0);
   const L=world.project(cx-world.pitch/2,.174,z),R=world.project(cx+world.pitch/2,.174,z);
   const a=(R[0]-L[0])/DAY,b=(R[1]-L[1])/DAY;
-  return `<g transform="matrix(${a} ${b} 0 ${a} ${L[0]} ${L[1]})"><svg x="0" y="-62" width="120" height="90" viewBox="${offset*DAY} -62 120 90" overflow="hidden">${content}</svg></g>`;
+  let slope=b,vertical=a,baseY=L[1];
+  if(fence&&world.collection){
+    const view=spanViews[continuousScenes[world.collection.name]];
+    const Z=world.project(cx-world.pitch/2,.174,z+world.pitch);
+    const bakedRise=Math.sin(view.elevation*Math.PI/180)*Math.hypot(1,view.yaw);
+    vertical=((Z[1]-L[1])/DAY-b*view.yaw)/bakedRise;
+  }else if(!fence&&world.collection?.name==="summer"){
+    // Both halves of the side-on train sit on one level axle line.
+    slope=0;
+    baseY=world.project(cx+(.5-offset)*world.pitch,.174,z)[1];
+  }
+  return `<g transform="matrix(${a} ${slope} 0 ${vertical} ${L[0]} ${baseY})"><svg x="0" y="-62" width="120" height="90" viewBox="${offset*DAY} -62 120 90" overflow="hidden">${content}</svg></g>`;
 }
 
 // Reserve the same measured numeral bounds used for the freestanding miniatures.
@@ -114,11 +140,8 @@ export function spanInkClip(world,id){
   return `<defs><clipPath id="${id}"><path d="${outer+holes}" clip-rule="evenodd"/></clipPath></defs>`;
 }
 
-export function spanArt(world,day){
-  const low=world.points(day,0,.033),top=world.points(day,.174,.033);
+export function spanArt(world,day,protectInk=true){
   const theme=world.collection;
-  const sides=path(contour([low[0],low[3],top[3],top[0]],true),theme?.base??'#b5a78c')+path(contour([low[3],low[2],top[2],top[3]],true),theme?.rim??'#aab899');
-  const surface=sides+path(contour(top,true),theme?.paving(day.date)??'#bed19c');
   let ground='',front='';
   const [cx,cz]=world.cell(day.col,day.row);
   for(const span of day.bridges){
@@ -131,9 +154,9 @@ export function spanArt(world,day){
     const span=day.fence,offset=ordinal(day.date)-ordinal(span.start);
     ground+=slice(world,day,span.start,fenceSlice(span,offset,theme?.name),true);
   }
-  if(world.dateObstacles){
-    if(ground)ground=`<g clip-path="url(#span-ground-clear)">${ground}</g>`;
+  if(protectInk&&world.dateObstacles){
+    if(ground)ground=`<g clip-path="url(#span-front-clear)">${ground}</g>`;
     if(front)front=`<g clip-path="url(#span-front-clear)">${front}</g>`;
   }
-  return {ground:surface+ground,front};
+  return {ground,front};
 }
