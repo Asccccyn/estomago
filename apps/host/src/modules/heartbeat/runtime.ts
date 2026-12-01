@@ -78,6 +78,7 @@ export class HeartbeatRuntime {
   readonly cards: HeartbeatCards;
   readonly sources: HeartbeatSources;
   private diaryReadWork: Promise<void> | null = null;
+  private diaryReadPending = false;
   private readonly diaryReadStop = new AbortController();
   private readonly liveImages = new Map<string, { conversationId: string; ids: string[] }>();
   private readonly sourceGates = new Map<string, Promise<void>>();
@@ -174,7 +175,7 @@ export class HeartbeatRuntime {
     this.liveImages.delete(turnId);
     const round = this.cards.getRun(turnId);
     if (round?.origin !== 'chat') return;
-    this.cards.closeRun(turnId);
+    if (this.cards.closeRun(turnId)) this.scheduleDiaryReads();
     this.finishChatProjection(turnId, round.businessDate);
   }
 
@@ -532,7 +533,7 @@ export class HeartbeatRuntime {
     this.liveImages.delete(runId);
     // Media projection can replace the original card result with an error.
     // The draw ledger, not the presence of card text in the final packet, owns settlement.
-    this.cards.closeRun(runId);
+    if (this.cards.closeRun(runId)) this.scheduleDiaryReads();
     for (const operationId of cardOperations(messages)) {
       const operation = { runId, operationId };
       const draw = this.cards.getDraw(operation);
@@ -725,32 +726,44 @@ export class HeartbeatRuntime {
   }
 
   recoverDiaryReads(): Promise<void> {
-    if (!this.diaryReadWork && !this.diaryReadStop.signal.aborted) {
-      this.diaryReadWork = Promise.resolve().then(() => this.flushDiaryReads())
-        .finally(() => { this.diaryReadWork = null; });
+    if (this.diaryReadStop.signal.aborted) return Promise.resolve();
+    this.diaryReadPending = true;
+    if (!this.diaryReadWork) {
+      this.diaryReadWork = Promise.resolve().then(async () => {
+        while (this.diaryReadPending && !this.diaryReadStop.signal.aborted) {
+          this.diaryReadPending = false;
+          if (await this.flushDiaryReads()) this.diaryReadPending = true;
+        }
+      }).finally(() => { this.diaryReadWork = null; });
     }
-    return this.diaryReadWork ?? Promise.resolve();
+    return this.diaryReadWork;
   }
 
   async stopDiaryReads(): Promise<void> {
+    this.diaryReadPending = false;
     this.diaryReadStop.abort();
     await this.diaryReadWork;
   }
 
-  private async flushDiaryReads(): Promise<void> {
+  private async flushDiaryReads(): Promise<boolean> {
     const retryBefore = new Date(Date.now() - 60_000).toISOString();
     const rows = this.db.prepare("SELECT id,payload_ref FROM outbox WHERE target=? AND state='pending' AND (attempt=0 OR updated_at<=?) ORDER BY updated_at,id LIMIT 10")
       .all(DIARY_READ_TARGET, retryBefore) as { id: string; payload_ref: string }[];
+    let anyAcked = false;
     for (const row of rows) {
-      if (this.diaryReadStop.signal.aborted) return;
+      if (this.diaryReadStop.signal.aborted) return false;
       let acknowledged = false;
       try {
         acknowledged = await this.sources.acknowledgeDiaryRead(row.payload_ref,
           AbortSignal.any([this.diaryReadStop.signal, AbortSignal.timeout(1500)]));
       } catch { /* Retry the same read with the existing maintenance pass. */ }
+      // Never poison startup retry backoff when interrupted by graceful shutdown.
+      if (!acknowledged && this.diaryReadStop.signal.aborted) return false;
+      if (acknowledged) anyAcked = true;
       this.db.prepare("UPDATE outbox SET state=?,attempt=attempt+1,updated_at=? WHERE id=? AND state='pending'")
         .run(acknowledged ? 'acked' : 'pending', new Date().toISOString(), row.id);
     }
+    return rows.length === 10 && anyAcked;
   }
 
   async recoverProjections(limit: number): Promise<void> {

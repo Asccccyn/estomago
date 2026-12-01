@@ -971,3 +971,53 @@ test('网页在正本已删时释放编辑器，审批丢响应后以原决定�
   assert.deepEqual(JSON.parse(calls[2]!.payload), { decision: 'reject', rejection_reason: '这篇我想留着' });
   assert.equal(panel.textContent, '');
 });
+
+test('删除申请与审批的确定性 4xx 拒绝不误锁重试，网络中断锁定理由并复用原键', async () => {
+  const peer = { memory_id: 'jm-diary', author: 'jiaming', original_title: '对方日记',
+    text: '正文', version: 1, written_date: '2026-11-30', pinned: false, unread: false };
+  const req = { request_id: 'req-unknown-author', author: 'qiaosheng', approver_principal: 'qiaosheng',
+    memory_id: 'legacy-unknown', original_title: '旧日记', reason: '测试' };
+  const calls: Array<{ key: string; payload: string; route: string }> = [];
+  const response = (data: unknown, status = 200) => ({ ok: status < 400, status, json: async () => data });
+  let deleteCalls = 0;
+  let pendingRequests = [req];
+  const { byId } = runCalendarJs(async (raw, init) => {
+    const route = new URL(raw, 'http://localhost').pathname.split('/calendar/').pop()!;
+    if (init?.method === 'POST') {
+      calls.push({ route, key: (init.headers as Record<string, string>)['Idempotency-Key'], payload: String(init.body) });
+      if (route === 'diary/delete-requests/req-unknown-author/decide') {
+        return response({ error: { code: 'DIARY_AUTHOR_UNKNOWN', message: '作者待核实' } }, 409);
+      }
+      if (route === 'diary/jm-diary/delete') {
+        deleteCalls += 1;
+        if (deleteCalls === 1) throw new TypeError('network lost');
+        return response({ status: 'pending_approval', deleted: false, request_id: 'req-new' });
+      }
+    }
+    if (route === 'diary/delete-requests') return response({ items: pendingRequests });
+    if (route === 'diary') return response({ items: [peer] });
+    return response({});
+  });
+  const button = (el: MiniElement, title: string) => el.findAll(n => n.tagName === 'BUTTON' && n.textContent === title)[0]!;
+  await byId.get('tab-diary')!.onclick!(); await flush();
+  // 1) DIARY_AUTHOR_UNKNOWN 属于首次明确拒绝，不得锁死审批区
+  const panel = byId.get('diary-delete-requests')!;
+  await button(panel, '同意删除').onclick!(); await flush();
+  const rejectReason = panel.findAll(el => el.getAttribute('aria-label') === '拒绝删除理由')[0]!;
+  assert.equal(rejectReason.readOnly, false);
+  assert.equal(button(panel, '拒绝删除').disabled, false);
+
+  // 2) 卡片级删除对方日记：丢响应后锁定理由并切换「重试确认」，重试复用同一 Idempotency-Key 与理由
+  const list = byId.get('diary-items')!;
+  await button(list, '申请删除').onclick!();
+  const reqInput = list.findAll(el => el.getAttribute('aria-label') === '删除申请理由')[0]!;
+  reqInput.value = '内容重复';
+  await button(list, '提交删除申请').onclick!();
+  assert.equal(reqInput.readOnly, true);
+  assert.equal(button(list, '取消').disabled, true);
+  assert.ok(button(list, '重试确认'));
+  await button(list, '重试确认').onclick!(); await flush();
+  const delCalls = calls.filter(c => c.route === 'diary/jm-diary/delete');
+  assert.equal(delCalls.length, 2);
+  assert.deepEqual(delCalls[0], delCalls[1]);
+});

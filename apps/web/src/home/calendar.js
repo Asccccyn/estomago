@@ -102,6 +102,7 @@ async function request(url, options) {
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
     const error = new Error(data.error?.message ?? "日历请求失败（HTTP " + res.status + "）")
+    error.status = res.status
     error.code = data.error?.code
     error.detail = data.error?.detail
     throw error

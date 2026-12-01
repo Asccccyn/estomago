@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { migrate } from '../../apps/host/src/db/migrations.ts';
-import { HeartbeatCards, type HeartbeatSource } from '../../apps/host/src/modules/heartbeat/service.ts';
+import { HeartbeatCards, DIARY_READ_TARGET, type HeartbeatSource } from '../../apps/host/src/modules/heartbeat/service.ts';
+import { HeartbeatRuntime } from '../../apps/host/src/modules/heartbeat/runtime.ts';
 import { sha256Hex } from '../../apps/host/src/util/id.ts';
 
 const DAY = '2026-11-20';
@@ -292,6 +293,70 @@ test('后台日记在发送后中断，收尾从实际发送凭据仅补一条�
   markSent();
   // A host restart closes the previously dispatched operation before its live observer can run.
   end('diary-interrupted');
-  cards.closeRun('diary-interrupted');
+  assert.equal(cards.closeRun('diary-interrupted'), false);
   assert.deepEqual(outbox().map(r => [r.payload_ref, r.state]), [['synthetic', 'pending']]);
+});
+
+test('日记标读队列：停机中断不污染退避，单飞期间新送达同轮排空', async t => {
+  const { db } = fixture(t);
+  const enqueue = (id: string) => db.prepare(
+    "INSERT INTO outbox(id,operation_key,target,payload_ref,state,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?)",
+  ).run(`ob-${id}`, `jiaming:${id}`, DIARY_READ_TARGET, id, AT, AT);
+
+  // 1) stopDiaryReads() 中断在途请求时不递增 attempt，重启后可立即恢复
+  enqueue('d-shutdown');
+  let started!: () => void;
+  const inflight = new Promise<void>(r => { started = r; });
+  const rt1 = new HeartbeatRuntime(db, null, null as any, null as any, null as any, null as any, {
+    memory: {
+      diaryGet: async (_id, opts) => {
+        started();
+        await new Promise<void>((_, reject) => {
+          opts?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+        return { ok: false, httpStatus: 503, code: 'ABORTED' };
+      },
+    } as any,
+  });
+  const pendingFlush = rt1.recoverDiaryReads();
+  await inflight;
+  await rt1.stopDiaryReads();
+  await pendingFlush;
+  const afterAbort = db.prepare("SELECT state,attempt,updated_at FROM outbox WHERE id='ob-d-shutdown'")
+    .get() as { state: string; attempt: number; updated_at: string };
+  assert.equal(afterAbort.state, 'pending');
+  assert.equal(afterAbort.attempt, 0);
+  assert.equal(afterAbort.updated_at, AT);
+
+  // 2) 重启后立即标读成功，且在途期间新增的第 2 条同轮排空无需等 60s
+  const seen: string[] = [];
+  let releaseFirst!: () => void;
+  const waitFirst = new Promise<void>(r => { releaseFirst = r; });
+  let firstStarted!: () => void;
+  const onFirstStart = new Promise<void>(r => { firstStarted = r; });
+  const rt2 = new HeartbeatRuntime(db, null, null as any, null as any, null as any, null as any, {
+    memory: {
+      diaryGet: async (id) => {
+        seen.push(id);
+        if (id === 'd-shutdown') {
+          firstStarted();
+          await waitFirst;
+        }
+        return { ok: true, httpStatus: 200, result: { memory_id: id, unread: false } };
+      },
+    } as any,
+  });
+  const drain = rt2.recoverDiaryReads();
+  await onFirstStart;
+  enqueue('d-concurrent');
+  void rt2.recoverDiaryReads();
+  releaseFirst();
+  await drain;
+  assert.deepEqual(seen, ['d-shutdown', 'd-concurrent']);
+  const states = db.prepare("SELECT payload_ref,state FROM outbox WHERE target=? ORDER BY payload_ref")
+    .all(DIARY_READ_TARGET) as Array<{ payload_ref: string; state: string }>;
+  assert.deepEqual(states.map(r => [r.payload_ref, r.state]), [
+    ['d-concurrent', 'acked'],
+    ['d-shutdown', 'acked'],
+  ]);
 });

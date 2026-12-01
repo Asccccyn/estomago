@@ -395,7 +395,7 @@ export class HeartbeatCards {
   }
 
   /** Live confirmation and restart recovery both hold the draw transaction here. */
-  private commitDelivery(operation: OperationRow, sentAt: string, requestId: string): void {
+  private commitDelivery(operation: OperationRow, sentAt: string, requestId: string): boolean {
     this.db.prepare("UPDATE heartbeat_draw_operations SET state='delivered',delivered_at=?,provider_request_id=? WHERE run_id=? AND operation_id=?")
       .run(sentAt, requestId, operation.run_id, operation.operation_id);
     const card = this.card(operation.deck_id!, operation.card_number!);
@@ -404,27 +404,30 @@ export class HeartbeatCards {
       // Read state is per reader and diary. Multiple deliveries converge on one acknowledgement.
       this.db.prepare("INSERT OR IGNORE INTO outbox(id,operation_key,target,payload_ref,state,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?)")
         .run(genId('ob'), 'jiaming:' + source.id, DIARY_READ_TARGET, source.id, sentAt, sentAt);
+      return true;
     }
+    return false;
   }
 
-  /** The normal terminal path and startup recovery both settle the open selection by run identity. */
-  closeRun(runId: string): void {
-    tx(this.db, () => {
+  /** The normal terminal path and startup recovery both settle the open selection by run identity.
+   *  Returns true when fallback settlement confirmed a diary delivery and enqueued a read sync. */
+  closeRun(runId: string): boolean {
+    return tx(this.db, () => {
       const operation = this.db.prepare(`
         SELECT * FROM heartbeat_draw_operations WHERE run_id=? AND state IN ('claimed','prepared','dispatching')
       `).get(runId) as OperationRow | undefined;
-      if (!operation) return;
+      if (!operation) return false;
       if (operation.state === 'dispatching') {
         const request = this.deliveredRequest({ runId, operationId: operation.operation_id });
         if (request) {
-          this.commitDelivery(operation, request.sentAt, request.requestId);
-          return;
+          return this.commitDelivery(operation, request.sentAt, request.requestId);
         }
       }
       this.db.prepare(`
         UPDATE heartbeat_draw_operations SET state=?
         WHERE run_id=? AND operation_id=?
       `).run(operation.state === 'dispatching' ? 'unknown' : 'not_dispatched', runId, operation.operation_id);
+      return false;
     });
   }
 

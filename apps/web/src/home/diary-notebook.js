@@ -7,7 +7,26 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
   let loadingMore = false
   let unconfirmedEditor = null
   const decisionAttempts = new Map()
-  const definiteRejection = (error) => /^(SCHEMA_VIOLATION|INVALID_.*|VERSION_CONFLICT|ORIGINAL_TITLE_.*|DIARY_(TEXT_REQUIRED|DATE_IMMUTABLE|CATEGORY_IMMUTABLE|FIELD_NOT_ALLOWED|OWNER_HOST_REQUIRED|NOT_ACTIVE|MOOD_TOO_LONG|DELETE_REASON_REQUIRED)|FORBIDDEN|UNAUTHORIZED|UNAUTHENTICATED|NOT_FOUND|OWNER_MISMATCH|CONFLICT|ALREADY_DECIDED|LEGACY_CONTENT_GAP|IDEMPOTENCY_(KEY_REQUIRED|CONFLICT)|RATE_LIMITED|QUOTA_EXCEEDED|MARIPOSA_NOT_CONFIGURED|BODY_TOO_LARGE|payload_too_large|invalid_json|bad_request)$/.test(error.code || "")
+  const deleteAttempts = new Map()
+  const UNCERTAIN_ERROR_CODES = new Set([
+    "OUTCOME_UNKNOWN",
+    "DIARY_OUTCOME_UNKNOWN",
+    "IDEMPOTENCY_IN_PROGRESS",
+    "MARIPOSA_UNREACHABLE",
+    "INTERNAL",
+    "SERVICE_UNAVAILABLE",
+    "GATEWAY_TIMEOUT",
+    "BAD_GATEWAY",
+  ])
+  const isDefiniteRejection = (error, confirming) => {
+    if (!error || typeof error !== "object") return false
+    if (error.detail?.diary_operation_status === "not_committed") return true
+    if (confirming) return false
+    if (typeof error.status === "number" && (error.status < 400 || error.status >= 500)) return false
+    const code = typeof error.code === "string" ? error.code : ""
+    if (!code || UNCERTAIN_ERROR_CODES.has(code) || /^5\d\d$/.test(code)) return false
+    return true
+  }
 
   const make = (tag, text, className) => {
     const node = document.createElement(tag)
@@ -43,6 +62,32 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       headers: { "Content-Type": "application/json", "Idempotency-Key": attempt.key },
       body: payload,
     })
+  }
+  const submitIdempotent = async (attemptsMap, mapKey, path, method, args) => {
+    const attempt = attemptsMap.get(mapKey) || {}
+    attemptsMap.set(mapKey, attempt)
+    if (attempt.uncertain && JSON.stringify(args) !== attempt.payload) {
+      throw new Error("请先用原决定和理由确认上次提交。")
+    }
+    try {
+      const result = await write(path, method, args, attempt)
+      attemptsMap.delete(mapKey)
+      attempt.payload = null; attempt.uncertain = false
+      return result
+    } catch (error) {
+      if (error.code === "DELETION_ALREADY_DECIDED" || error.code === "NOT_FOUND") {
+        attemptsMap.delete(mapKey)
+        attempt.payload = null; attempt.uncertain = false
+        void load()
+      } else if (isDefiniteRejection(error, Boolean(attempt.uncertain))) {
+        attemptsMap.delete(mapKey)
+        attempt.payload = null; attempt.uncertain = false
+        if (error.code === "CONFLICT") void loadDeleteRequests()
+      } else {
+        attempt.uncertain = true
+      }
+      throw error
+    }
   }
 
   function editor(entry, onSaved, onCancel) {
@@ -163,8 +208,7 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
           savedId = typeof error.detail?.memory_id === "string" ? error.detail.memory_id : record?.memory_id
           setRecovery("stale")
           status.textContent = "这次保存已经完成，日记随后又有修改。请读取现有日记核对；你的草稿仍保留。"
-        } else if (error.detail?.diary_operation_status === "not_committed"
-          || !recovery && definiteRejection(error)) {
+        } else if (isDefiniteRejection(error, Boolean(recovery))) {
           setRecovery(null); attempt.payload = null; attempt.key = null
           status.textContent = ["BODY_TOO_LARGE", "payload_too_large"].includes(error.code)
             ? "日记内容超过请求大小上限，请缩短后再保存。" : errorText(error)
@@ -243,32 +287,15 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
         const status = make("p", "", "warn")
         status.setAttribute("role", "status")
         const acts = make("div", undefined, "actions")
-        const attempt = decisionAttempts.get(req.request_id) || {}
-        const decide = async (action, args) => {
-          decisionAttempts.set(req.request_id, attempt)
-          if (attempt.uncertain && JSON.stringify(args) !== attempt.payload) throw new Error("请先用原决定和理由确认上次提交。")
-          try {
-            const result = await write("diary/delete-requests/" + encodeURIComponent(req.request_id) + "/" + action, "POST", args, attempt)
-            decisionAttempts.delete(req.request_id)
-            return result
-          } catch (error) {
-            if (error.code === "DELETION_ALREADY_DECIDED") {
-              decisionAttempts.delete(req.request_id)
-              void load()
-            } else if (error.detail?.diary_operation_status === "not_committed" || (!attempt.uncertain && definiteRejection(error))) {
-              decisionAttempts.delete(req.request_id)
-              attempt.payload = null; attempt.uncertain = false
-            } else attempt.uncertain = true
-            throw error
-          }
-        }
+        const decide = (action, args) =>
+          submitIdempotent(decisionAttempts, req.request_id,
+            "diary/delete-requests/" + encodeURIComponent(req.request_id) + "/" + action, "POST", args)
         if (isApprover) {
           const rejectReason = make("input")
           rejectReason.type = "text"
           rejectReason.maxLength = 500
           rejectReason.setAttribute("aria-label", "拒绝删除理由")
           rejectReason.placeholder = "拒绝时请填写理由"
-          if (attempt.uncertain && attempt.payload) rejectReason.value = JSON.parse(attempt.payload).rejection_reason || ""
           const verifiedAuthor = ["jiaming", "qiaosheng"].includes(req.author)
           const approveBtn = makeButton("同意删除", async () => {
             approveBtn.disabled = true; rejectBtn.disabled = true
@@ -294,7 +321,8 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
             }
           })
           function syncDecisionControls() {
-            const sent = attempt.uncertain && attempt.payload ? JSON.parse(attempt.payload) : null
+            const active = decisionAttempts.get(req.request_id)
+            const sent = active?.uncertain && active.payload ? JSON.parse(active.payload) : null
             approveBtn.disabled = !verifiedAuthor || sent?.decision === "reject"
             rejectBtn.disabled = sent?.decision === "approve"
             rejectReason.readOnly = Boolean(sent)
@@ -346,7 +374,6 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     let editing = false
     let busy = false
     const pinAttempt = {}
-    const delAttempt = {}
     const read = makeButton("阅读全文", async () => {
       if (busy) return
       if (!detailBox.hidden) { detailBox.hidden = true; read.textContent = "阅读全文"; return }
@@ -404,11 +431,13 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
     const delBtn = makeButton(!knownAuthor ? "作者待核实" : isOwnDiary ? "删除日记" : "申请删除", async () => {
       if (!knownAuthor || busy || editing || unconfirmedEditor) return
       if (isOwnDiary) {
-        if (typeof window !== "undefined" && typeof window.confirm === "function"
+        const pendingSelf = deleteAttempts.get(item.memory_id)
+        if (!pendingSelf?.uncertain && typeof window !== "undefined" && typeof window.confirm === "function"
           && !window.confirm(`确定彻底删除日记「${item.original_title}」吗？删除后无法恢复。`)) return
         busy = true; delBtn.disabled = true; status.textContent = "正在删除…"
         try {
-          const result = await write("diary/" + encodeURIComponent(item.memory_id) + "/delete", "POST", {}, delAttempt)
+          const result = await submitIdempotent(deleteAttempts, item.memory_id,
+            "diary/" + encodeURIComponent(item.memory_id) + "/delete", "POST", {})
           if (result.pin_summary) showSummary(result.pin_summary)
           onMutated?.()
           void load()
@@ -422,20 +451,35 @@ export function createDiaryNotebook({ request, element, fmtLocalDay, authorLabel
       reasonInput.type = "text"; reasonInput.maxLength = 500
       reasonInput.setAttribute("aria-label", "删除申请理由")
       reasonInput.placeholder = "请说明为什么想删除char的这篇日记（需对方审批）"
+      const syncRequestControls = () => {
+        const active = deleteAttempts.get(item.memory_id)
+        const sent = active?.uncertain && active.payload ? JSON.parse(active.payload) : null
+        reasonInput.readOnly = Boolean(sent)
+        if (sent?.reason) reasonInput.value = sent.reason
+        submitReq.textContent = sent ? "重试确认" : "提交删除申请"
+        cancelReq.disabled = busy || Boolean(sent)
+      }
       const submitReq = makeButton("提交删除申请", async () => {
-        const reason = reasonInput.value.trim()
+        const active = deleteAttempts.get(item.memory_id)
+        const sent = active?.uncertain && active.payload ? JSON.parse(active.payload) : null
+        const reason = sent ? sent.reason : reasonInput.value.trim()
         if (!reason) { status.textContent = "请填写删除申请理由。"; return }
-        busy = true; submitReq.disabled = true; status.textContent = "正在提交删除申请…"
+        busy = true; submitReq.disabled = true; cancelReq.disabled = true; status.textContent = "正在提交删除申请…"
         try {
-          const result = await write("diary/" + encodeURIComponent(item.memory_id) + "/delete", "POST", { reason }, delAttempt)
+          const result = await submitIdempotent(deleteAttempts, item.memory_id,
+            "diary/" + encodeURIComponent(item.memory_id) + "/delete", "POST", { reason })
           detailBox.hidden = true
           status.textContent = result.status === "pending_approval" ? "删除申请已提交，等待char审批。" : "删除申请已处理。"
           if (result.deleted) { onMutated?.(); void load() }
           void loadDeleteRequests()
         } catch (error) { status.textContent = errorText(error) }
-        finally { busy = false; submitReq.disabled = false }
+        finally { busy = false; submitReq.disabled = false; syncRequestControls() }
       })
-      const cancelReq = makeButton("取消", () => { detailBox.hidden = true; detailBox.replaceChildren() })
+      const cancelReq = makeButton("取消", () => {
+        if (deleteAttempts.get(item.memory_id)?.uncertain) return
+        detailBox.hidden = true; detailBox.replaceChildren()
+      })
+      syncRequestControls()
       const reqActions = make("div", undefined, "actions")
       reqActions.append(submitReq, cancelReq)
       detailBox.replaceChildren(make("h4", "向char申请删除这篇日记"), reasonInput, reqActions)
