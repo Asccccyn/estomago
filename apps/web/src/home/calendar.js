@@ -277,7 +277,7 @@ async function loadMonth() {
     if (problems.length) {
       element("month-error").textContent = "部分来源暂不可用或未配置：" + problems.join("；")
     }
-    spanMonth = { month, rows: /^\d{4}-0[345]$/.test(month) && Array.isArray(res.jiaming_spans) ? res.jiaming_spans : [] }
+    spanMonth = { month, rows: Array.isArray(res.jiaming_spans) ? res.jiaming_spans : [] }
     showSpanningRecords()
     renderPlanGapsBar(res.plan_gaps)
   } catch (err) {

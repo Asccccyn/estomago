@@ -10,7 +10,7 @@ import {
   BufferAttribute, ReplaceStencilOp, Float32BufferAttribute, Vector3, BoxGeometry, CylinderGeometry, IcosahedronGeometry,
   DodecahedronGeometry, Color, Euler, Matrix4, Matrix3, Quaternion, Raycaster, Vector2
 } from "./v1/three.module.min.js";
-import {springPlacement} from "./spring-spans.js";
+import {spanPlacement} from "./spring-spans.js";
 import {seedOf,seeded,tier,firstTreeCount} from "./calendar.js";
 import {companionBeds} from "./art.js";
 
@@ -131,11 +131,13 @@ const bark="#8b6950", barkLight="#bb9268";
 const top=.174;
 function miniaturePlot(b,d,depth,width,id,collection,pose){
   const col=collection.paving(d.date);
-  if(id){
+  if(id&&!d.spans){
     b.base=0;b.kind=0;
     b.part("cube",0,.061,0,width-.064,.119,depth-.064,collection.base);
     b.part("cube",0,.121,0,width-.042,.031,depth-.042,collection.rim);
     b.part("cube",0,.151,0,width-.031,.046,depth-.031,col);
+  }
+  if(id){
     b.base=top;
     if(pose.snow)drawSnow(b,pose.snow);
     const {x,z,scale}=pose.parts[0];
@@ -144,7 +146,7 @@ function miniaturePlot(b,d,depth,width,id,collection,pose){
       b.groundShadow(x,z,(large?.43:.32)*scale,(large?.26:.19)*scale,col);
     }
   }
-  b.base=id?top:0;b.kind=id?1:3;
+  b.base=id||d.spans?top:0;b.kind=id||d.spans?1:3;
   for(const part of pose.parts){
     if(!part.scale)continue;
     const point=([x,y,z])=>[part.x+x*part.scale,part.y+y*part.scale,part.z+z*part.scale];
@@ -487,19 +489,27 @@ export class Grove {
     const companion=choice&&part(choice.id,accessoryMesh(choice),id?accessoryCorner(w,d,c,day.date,id):[0,0]);
     if(companion)parts.push(companion);
     if(id)parts.push(...scatterAccents(c,day,id,w,d,companion));
+    if(day.spans){
+      const {dx,dz,scale}=spanPlacement(day,this.pitch,this.depth);
+      for(const part of parts){
+        part.x=part.x*scale+dx;part.z=part.z*scale+dz;
+        part.y*=scale;part.scale*=scale;
+      }
+    }
+    const raised=!!(id||day.spans);
     if(this.dateObstacles){
-      const [cx,cz]=this.cell(day.col,day.row),[ox,oy]=this.project(cx,id?top:0,cz),k=this.screenScale;
+      const [cx,cz]=this.cell(day.col,day.row),[ox,oy]=this.project(cx,raised?top:0,cz),k=this.screenScale;
       const near=this.dateObstacles.filter(({day:other})=>Math.abs(day.col-other.col)<=2&&Math.abs(day.row-other.row)<=2)
         .map(({box:[l,t,r,b]})=>[(l-ox)/k,(t-oy)/k,(r-ox)/k,(b-oy)/k]);
-      clearDateInk(parts,near,w,d,c,this.mobile,id?-this.offsetY()/k*.55:0);
+      clearDateInk(parts,near,w,d,c,this.mobile,raised?-this.offsetY()/k*.55:0);
     }
-    const snow=id&&c.name==="winter"?snowfield(day.date,w,d,origin,id,tier(day.memoryCount)==="trees"):null;
+    const snow=id&&!day.spans&&c.name==="winter"?snowfield(day.date,w,d,origin,id,tier(day.memoryCount)==="trees"):null;
     const pose={key,parts,snow};
     this.poses.set(day.date,pose);return pose;
   }
   spriteBox(day,part){
     const [cx,cz]=this.cell(day.col,day.row),px=this.screenScale*part.scale;
-    const [ox,oy]=this.project(cx+part.x,(day.memoryCount?top:0)+part.y,cz+part.z);
+    const [ox,oy]=this.project(cx+part.x,(day.memoryCount||day.spans?top:0)+part.y,cz+part.z);
     const b=projectedModel(part.mesh,this.collection,this.mobile),w=(b.right-b.left)*px,h=(b.bottom-b.top)*px;
     // The icon baker fits the ink into 88% x 82% and rests its foot at 90%.
     // Contain the swatch within the same model rectangle as WebGL.
@@ -520,8 +530,8 @@ export class Grove {
       if(!this.cache.has(key)){
         const b=new PlotMesh(),[x,z]=this.cell(day.col,day.row);
         b.plot(day.number-1,x,z);field(b,day,this.depth-.018,this.pitch-.018,id,bed,this.collection,pose);
-        if(day.spans){
-          const {dx,dz,scale}=springPlacement(day,this.pitch,this.depth);
+        if(day.spans&&!this.collection){
+          const {dx,dz,scale}=spanPlacement(day,this.pitch,this.depth);
           for(let i=0;i<b.position.length;i+=3){
             b.position[i]=x+(b.position[i]-x)*scale+dx;
             b.position[i+1]=top+(b.position[i+1]-top)*scale;

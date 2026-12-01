@@ -309,6 +309,8 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
   #journal[data-season="winter"] .mast,#journal[data-season="winter"] .rule,#journal[data-season="winter"] .editor,#journal[data-season="winter"] .gesture{flex:none}
   #journal[data-season="winter"] .sheet{flex:1;min-height:0;padding-top:clamp(16px,48vh - 25vw,92px)}
   #journal[data-season="winter"] #field{height:100%;min-height:0}
+  /* A second tap stays on the same tile when the material picker opens. */
+  #journal[data-season="winter"] #month-view[data-has-spans] .editor{min-height:66px}
   #journal[data-season="winter"] .editor .swatch svg{height:32px}
   #journal[data-season="winter"] .editor .swatch{padding-block:0 3px}
 }

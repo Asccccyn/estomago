@@ -8,7 +8,7 @@ import {readEstomagoMonth} from "./calendar-entries.js";
 import {dateInkBounds} from "./date-ink.js";
 import {renderGrid} from "./paper.js";
 import {setupArrangement} from "./arrangement.js";
-import {arrangeSpringSpans} from "./spring-spans.js";
+import {arrangeSpans,seasonalSpanSymbols} from "./spring-spans.js";
 import {Grove} from "./grove.js";
 
 const $=id=>document.getElementById(id), board=$("board");
@@ -243,7 +243,13 @@ function render(animate=true){
   stopAnimation();lastTap=null;monthDate=todayInChina();nav();
   const snapshot=snapshots.get(month);
   layout=monthLayout(month,snapshot?.counts??new Map(),snapshot?monthDate:"",snapshot?.writtenDays,snapshot?.unverifiedCounts);
-  if(!collectionFor(month))arrangeSpringSpans(layout.days,snapshot?.spans??[]);
+  arrangeSpans(layout.days,snapshot?.spans??[]);
+  const hasSpans=layout.days.some(d=>d.spans);
+  $("month-view").toggleAttribute("data-has-spans",hasSpans);
+  const theme=collectionFor(month)?.name;
+  if(hasSpans&&theme&&!$("span-library-"+theme)){
+    $("ink-library").firstElementChild.insertAdjacentHTML("beforeend",seasonalSpanSymbols(theme));
+  }
   artByDate=assignArt();
   if(!layout.days.some(d=>d.date===selected)){
     const last=[...layout.days].reverse();

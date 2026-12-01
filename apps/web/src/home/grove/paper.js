@@ -1,7 +1,7 @@
 import {snowWashes} from "./snowfield.js";
 import {collectionFor,companionIndex} from "./seasons.js";
 import {weekdayDateGap,aprilIncline,aprilPose} from "./april-design.js";
-import {spanArt,springPlacement} from "./spring-spans.js";
+import {spanArt,spanPlacement,spanInkClip} from "./spring-spans.js";
 import {weekdays,tier} from "./calendar.js";
 import {specimen,companionBeds} from "./art.js";
 const f=n=>Number(n.toFixed(2));
@@ -83,8 +83,8 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
         drawing=art?`<g data-model="main">${specimen(art,anchor[0]-size/2,anchor[1]-size*.87,size)}</g>`:"";
         if(bed)drawing+=`<g data-model="companion">${specimen(bed.left,anchor[0]-size*.44,anchor[1]-size*.16,size*.30)}${specimen(bed.right,anchor[0]+size*.17,anchor[1]-size*.10,size*.23)}</g>`;
       }
-      if(d.spans){
-        const {dx,dz,scale}=springPlacement(d,pitch,depth);
+      if(d.spans&&!collection){
+        const {dx,dz,scale}=spanPlacement(d,pitch,depth);
         const [x,z]=center,[ox,oy]=world.project(x,0,z),[nx,ny]=world.project(x+dx,art?0:.174,z+dz);
         drawing=`<g transform="translate(${nx} ${ny}) scale(${scale}) translate(${-ox} ${-oy})">${drawing}</g>`;
       }
@@ -102,7 +102,8 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
       <path d="${corners}" class="selection" style="transform:translateY(${offset}px)" fill="none" stroke="#476a4e" stroke-width="2"/>
       <text class="day-number" data-col="${d.col}" text-anchor="middle" dominant-baseline="central" x="${f(pos[0])}" y="${f(pos[1])}">${d.number}</text></g>`);
   }
-  base.innerHTML=strokes.join("")+washes.join("");
-  board.innerHTML=crossings.join("")+buttons.join("")+figures.join("");
+  const protectDates=world.dateObstacles&&layout.days.some(day=>day.spans);
+  base.innerHTML=(protectDates?spanInkClip(world,"span-ground-clear"):"")+strokes.join("")+washes.join("");
+  board.innerHTML=(protectDates?spanInkClip(world,"span-front-clear"):"")+crossings.join("")+buttons.join("")+figures.join("");
   world.syncInk(board);
 }
