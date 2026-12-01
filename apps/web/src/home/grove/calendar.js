@@ -28,7 +28,8 @@ export function monthLayout(period,counts,today=todayInChina(),writtenDays=new S
   });
   return {days,rows:Math.ceil((first+length)/7),columnRanges};
 }
-export const tier=count=>count>=5?"trees":count>=3?"wood":count>=1?"flowers":"";
+export const firstTreeCount=4;
+export const tier=count=>count>=firstTreeCount?"trees":count===3?"wood":count>=1?"flowers":"";
 export function seedOf(text){
   let n=2166136261;
   for(const char of text)n=Math.imul(n^char.charCodeAt(0),16777619);
@@ -40,8 +41,6 @@ export function shuffle(items,r=Math.random){
   for(let i=a.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[a[i],a[j]]=[a[j],a[i]];}
   return a;
 }
-// April's art-direction palette maps each approved design to its visual tier only.
-export const aprilCounts=[1,6,0,3,2,5,1,8,0,4,7,2,5,1,6,3,0,8,2,4,9,1,0,6,3,2,7,1,5,8];
 // The assignments in the reviewed April demo are also the seasonal rotation palette.
 export const localMaterial={
   "2026-04-01": "butter",

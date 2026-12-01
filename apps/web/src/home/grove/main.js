@@ -2,7 +2,7 @@ import {parkPlates} from "./park-plates.js";
 import {winterPlates} from "./winter-plates.js";
 import {halloweenPlates} from "./halloween-plates.js";
 import {collectionFor,companionIndex} from "./seasons.js";
-import {todayInChina,monthsEN,monthsCN,shiftMonth,validMonth,weekdays,monthLayout,aprilCounts,localMaterial,seeded,seedOf,shuffle,tier} from "./calendar.js";
+import {todayInChina,monthsEN,monthsCN,shiftMonth,validMonth,weekdays,monthLayout,localMaterial,seeded,seedOf,shuffle,tier} from "./calendar.js";
 import {artDefs,library,specimen,companionBeds} from "./art.js";
 import {readEstomagoMonth} from "./calendar-entries.js";
 import {dateInkBounds} from "./date-ink.js";
@@ -46,8 +46,9 @@ function assignArt(){
   }else{
     palette={flowers:new Set(),wood:new Set(),trees:new Set()};
     for(const [date,defaultArt] of Object.entries(localMaterial)){
-      const t=tier(aprilCounts[Number(date.slice(-2))-1]),chosen=overrides[date];
-      palette[t].add(library[t].some(([id])=>id===chosen)?chosen:defaultArt);
+      const type=Object.keys(library).find(kind=>library[kind].some(([id])=>id===defaultArt));
+      const chosen=overrides[date];
+      palette[type].add(library[type].some(([id])=>id===chosen)?chosen:defaultArt);
     }
   }
   for(const type of Object.keys(palette))orders[type]=shuffle(palette[type],seeded(seedOf(month+type)));

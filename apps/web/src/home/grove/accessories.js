@@ -1,7 +1,7 @@
 // Hand-selectable companions and date-seeded seasonal placement in plot units.
 import {winterAccents,accentViews} from "./seasonal-accents.js";
 import {makeForm} from "./woodland.js";
-import {seeded,seedOf,shuffle} from "./calendar.js";
+import {seeded,seedOf,shuffle,tier} from "./calendar.js";
 import {quad,rod,block,disc,oval,lathe} from "./miniatures.js";
 const tau=2*Math.PI,gold="#e5b675",cream="#fff0d1",wood="#b28767",coral="#eb9782",mint="#8ac6b6";
 
@@ -458,7 +458,8 @@ export function scatterAccents(collection,day,id,width,depth,companion){
     const {rx,rz}=dimensions(companion.mesh);
     taken.push({u:companion.x/width,v:companion.z/depth,rx,rz});
   }
-  const chance=day.memoryCount<=2?.22:day.memoryCount<=4?.68:.50;
+  const type=tier(day.memoryCount);
+  const chance=type==="flowers"?.22:type==="wood"?.68:.50;
   const count=1+Number(rng()<chance+.17);
   for(let i=0;i<count;i++){
     const variants=accentViews(bag[i]),accent=variants[Math.floor(rng()*variants.length)],mesh=accessoryMesh(accent);

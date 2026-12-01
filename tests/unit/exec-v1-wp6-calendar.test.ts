@@ -199,3 +199,9 @@ test('四季界面：主素材合并同一事件日已确认和待核实的数�
   assert.equal(oldSource.eventsReady,false);
   assert.deepEqual([...oldSource.counts],[]);
 });
+
+test('各季主素材按普通记忆分档，正好三段中景，第四段起大景', async () => {
+  const { tier } = await import(new URL('../../apps/web/src/home/grove/calendar.js', import.meta.url).href);
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 12].map(tier),
+    ['', 'flowers', 'flowers', 'wood', 'trees', 'trees', 'trees']);
+});

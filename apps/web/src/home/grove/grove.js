@@ -10,7 +10,7 @@ import {
   BufferAttribute, ReplaceStencilOp, Float32BufferAttribute, Vector3, BoxGeometry, CylinderGeometry, IcosahedronGeometry,
   DodecahedronGeometry, Color, Euler, Matrix4, Matrix3, Quaternion, Raycaster, Vector2
 } from "./v1/three.module.min.js";
-import {seedOf,seeded,tier} from "./calendar.js";
+import {seedOf,seeded,tier,firstTreeCount} from "./calendar.js";
 import {companionBeds} from "./art.js";
 
 const primitives = {
@@ -138,7 +138,10 @@ function miniaturePlot(b,d,depth,width,id,collection,pose){
     b.base=top;
     if(pose.snow)drawSnow(b,pose.snow);
     const {x,z,scale}=pose.parts[0];
-    if(!pose.snow&&scale)b.groundShadow(x,z,(d.memoryCount>=5?.43:.32)*scale,(d.memoryCount>=5?.26:.19)*scale,col);
+    if(!pose.snow&&scale){
+      const large=tier(d.memoryCount)==="trees";
+      b.groundShadow(x,z,(large?.43:.32)*scale,(large?.26:.19)*scale,col);
+    }
   }
   b.base=id?top:0;b.kind=id?1:3;
   for(const part of pose.parts){
@@ -208,7 +211,7 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
     }
   }
   const bed=companionBeds[bedIndex];
-  const isTree=tier(d.memoryCount)==="trees";
+  const type=tier(d.memoryCount),isTree=type==="trees";
   if(bed||isTree){
     // Preserve the approved tree's random sequence even on an undecorated day.
     // The smaller main models use a separate stream for optional flowers.
@@ -219,13 +222,13 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
   if(!id)return;
   const model=woodlandMesh(id);
   if(model){
-    b.groundShadow(x,z,d.memoryCount<=2?.26:.32,d.memoryCount<=2?.15:.19,grass);
+    b.groundShadow(x,z,type==="flowers"?.26:.32,type==="flowers"?.15:.19,grass);
     for(const [a,c,e,color] of model){
       b.surface([x+a[0],a[1],z+a[2]],[x+c[0],c[1],z+c[2]],[x+e[0],e[1],z+e[2]],color);
     }
     return;
   }
-  if(d.memoryCount<=2){
+  if(type==="flowers"){
     b.groundShadow(x,z,.24,.15,grass);
     if(id==="clover"||id==="tulip"){
       const n=id==="tulip"?2:3;
@@ -253,7 +256,7 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
         b.part("leaf",px+dx*pos-dz*sx,cy+Math.sin(ang)*rad,pz+dz*pos+dx*sx,rad*.40,.009,rad*.13,"#767566",0,-angle+.2,0);}
     }else{for(let j=0;j<4;j++){const off=-.13+j*.06;b.part("leaf",px+dx*off,cy+rad*.93,pz+dz*off,.09,.027,.067,choose(["#9fa86b","#84985d","#a2b575"]),0,-angle,0);}}
   }
-  if(d.memoryCount<=4){
+  if(type==="wood"){
     b.groundShadow(x,z,.30,.17,grass);
     if(id==="sproutlog"){
       log(x,z,.70,.146,.72,"classic");
@@ -299,7 +302,7 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
     return;
   }
   // Tree silhouettes and branch structures differ by species. All foliage is geometry.
-  const s=(.99+rand()*.14+.031*Math.min(6,d.memoryCount-5));
+  const s=(.99+rand()*.14+.031*Math.min(6,d.memoryCount-firstTreeCount));
   const P=(dx,h,dz)=>[x+dx*s,h*s,z+dz*s];
   const limb=(a,c,r,col=bark)=>b.branch(P(...a),P(...c),r*s,col);
   function crown(dx,h,dz,rx,ry,rz,color,rotation=0){
@@ -489,7 +492,7 @@ export class Grove {
         .map(({box:[l,t,r,b]})=>[(l-ox)/k,(t-oy)/k,(r-ox)/k,(b-oy)/k]);
       clearDateInk(parts,near,w,d,c,this.mobile,id?-this.offsetY()/k*.55:0);
     }
-    const snow=id&&c.name==="winter"?snowfield(day.date,w,d,origin,id,day.memoryCount>=5):null;
+    const snow=id&&c.name==="winter"?snowfield(day.date,w,d,origin,id,tier(day.memoryCount)==="trees"):null;
     const pose={key,parts,snow};
     this.poses.set(day.date,pose);return pose;
   }
