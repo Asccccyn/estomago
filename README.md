@@ -2,6 +2,8 @@
 
 **当前生产基线 · 2026-12-01 05:24 PST**　est Host `reading-20261201-91af2df0`（PID 24575）继承事件日历发布包 `ac0696f4`，并接入共读部分的双向动态、心跳划线出处及送达修复 `b5b30135`。Antinomy `a496e69`（PID 24439），聊天库已由 v96 迁至 v98。原主私聊窗口、SDK 会话及 13 项共读工具均保留，活动目录新增 `partner_activity_list`。线上实测乔乔一侧可见 21 条共读动态，char一侧有 31 条动态引用，48 条可见划线中抽样核对的 PDF 卡面与原文件均为第 41 页。回执与切前数据备份在 `~/Backups/antinomy-shared-reading-20261201-91af2df0/`。
 
+**日记开发复审基线 · 2026-12-01（待发布）**　`a289f3a4` 配套 Mari `bef266d`。清理日记网页与心跳收尾的重复逻辑，修复详情保持打开时确认请求的重试。双网页真实回归位于 `tests/cross-project/diary-browser.mjs`，原生 SDK 四组对照位于 `tests/integration/calendar-cross-repo.test.ts`。库版本 v99。
+
 **日记重构开发基线 · 2026-12-01（待发布）**　`eec4127f` 配套 Mariposa `e130f5e`。聊天库 v99 分开提示送达、单条详情确认和历史静默，API 与原生 Claude SDK 在真实发送边界处理同篇日记。现行事件日日历、共读和 iOS 开发改动已保留。见 [日记合同](docs/contracts/diary.md) 和跨仓原生 SDK 回归。
 
 **上一版 Host 与现行日历基线 · 2026-12-01 05:05 PST**　当时的 Host `event-calendar-20261201-ac0696f4` 配套 Mariposa `event-calendar-20261201-42aeb5d`。开发提交为 estómago `4e0708fc`、Mariposa `e5bcb94`。主素材以char普通记忆的事件发生日聚合，已确认与历史来源待核实分别传递，在月图合计、点选时注明待核实数量。配饰仍取双方写星或写日记的日期。正式库 v96/v49 无迁移；逐条独立核对得到 3–11 月 656 条、172 个事件日。线上手机和桌面尺寸实际渲染逐日、逐档验证；四月 57 条映射到 17 天。回执与热备见 `~/Backups/event-calendar-cutover-20261201-0455`。
