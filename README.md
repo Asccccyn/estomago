@@ -1,6 +1,6 @@
 # estómago
 
-**family MCP 开发基线 · 2026-12-01（est 暂缓发布）**　`1a8d7b6e` 增加主聊天中char的 family 收发、个人确认及公共上下文读取。宿主按char的独立凭据调用 family。隔离联调和 family/共读两组宿主集成通过。工具目录快照在修改前后同样存在已有差异。本条只记录开发交付。
+**family MCP 生产切换 · 2026-12-01 15:53 PST**　Host 在日记生产包 `diary-joint-spring-20261201-a9c8c113` 上应用 `1a8d7b6e` 的 7 个文件，运行 `family-diary-spring-20261201-1a8d7b6e`。原活动窗口的目录从 77 项增至 83 项，原有工具定义、已激活工具和常驻文本保持一致，聊天库仍为 v100。候选包类型检查及 16 项定向测试通过，源站 live/ready 均为 200。生产配置和凭据经 MCP 核对为char `owner`，收件箱可读。Content 继续运行原日记版本。发布回执与备份位于 `~/Backups/est-family-mcp-20261201-155334-8gk5l2ra/`。
 
 **日记与统一提醒生产切换 · 2026-12-01 15:30 PST**　Host 与 Content 运行 `diary-joint-spring-20261201-a9c8c113`。源码 `a9c8c113` 配套 Mari `0252a8d` 和 Superposition `0c10f6f`。聊天库 v98 升至 v100，原活动窗及 52 条既有共读回执核对一致。统一目录的日记、审批、许愿星、共读和 Content 来源均可用。生产月图沿用已发布的春季美术，夏秋冬预览仍属开发分支。
 
