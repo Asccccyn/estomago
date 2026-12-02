@@ -14,7 +14,7 @@ import {migrate} from '../../apps/host/src/db/migrations.ts';
 import {sha256Hex} from '../../apps/host/src/util/id.ts';
 import {ActivitySourceUnavailable,PartnerActivity} from '../../apps/host/src/modules/partner-activity/service.ts';
 
-test('双方从原保存入口写入，网页展示与模型的首次实际投递各自确认，旧回执不消耗新修改',async t => {
+test('双方原保存入口遵循五分钟等待，普通修订保留提醒回执，网页与模型分别确认',async t => {
   const root=tempRoot('partner-activity-');
   writeApprovedIdentity(root);
   const content=new ContentServer({stateRoot:path.join(root,'content'),port:0});
@@ -48,6 +48,8 @@ test('双方从原保存入口写入，网页展示与模型的首次实际投�
     headers:{'Idempotency-Key':'activity-model-post'}});
   assert.equal(posted.status,201);
   assert.equal((await fetch(base+feed)).status,401);
+  assert.equal((await web(feed)).pending_count,0);
+  t.mock.timers.enable({apis:['Date'],now:Date.now()+301_000});
   const list=await web(feed);
   assert.equal(list.pending_count,1);
   assert.match(list.items[0].href,/post=/);
@@ -61,8 +63,8 @@ test('双方从原保存入口写入，网页展示与模型的首次实际投�
   await web(feed+'/received','POST',{receipts:[list.hints[0].receipt]});
   const updated=await web(feed);
   assert.equal(updated.pending_count,1);
-  assert.notEqual(updated.hints[0].receipt,list.hints[0].receipt);
-  await web(feed+'/received','POST',{receipts:[updated.hints[0].receipt]});
+  assert.equal(updated.items[0].receipt,list.items[0].receipt);
+  assert.equal(updated.hints.length,0);
   const finished=await web(feed);
   assert.equal(finished.hints.length,0);
   assert.equal(finished.pending_count,1, '提示送达仍待打开');
