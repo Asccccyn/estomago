@@ -1,5 +1,5 @@
 import {shiftMonth,validMonth} from "./calendar.js";
-import {aprilPose,phonePose,headerPins} from "./april-design.js";
+import {aprilPose,phonePose,approvedPhoneMonths,headerPins} from "./april-design.js?layout=6";
 // A draft belongs to the displayed year/month and viewport. The legacy shared
 // preferences are a read-only starting point for devices upgrading in place.
 const empty=()=>({x:0,y:0,scale:1,angle:0});
@@ -17,22 +17,26 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
   const viewport=()=>mobile.matches?"phone":"wide";
   const key=()=>"estomago.calendar.layout.v4."+viewport()+"."+view.dataset.month;
   const applied=new Map();
-  let values={},profile="",editing=false,selected="year",drag=null,dirty=false;
+  let monthPose=null,values={},profile="",editing=false,selected="year",drag=null,dirty=false;
   function read(){
     if(!view.dataset.month||profile===key())return;
     if(profile&&editing)persist();
     if(drag){const pid=drag.pid;drag=null;if(view.hasPointerCapture(pid))view.releasePointerCapture(pid);}
     profile=key();values={};dirty=false;applied.clear();
     const period=view.dataset.month;
+    monthPose=mobile.matches?approvedPhoneMonths[period]:null;
     if(periodInput){
       periodInput.value=period;
       $("layout-prev").disabled=period==="0001-01";
       $("layout-next").disabled=period==="9999-12";
-      storageStatus.textContent="本月尚未单独保存";
+      storageStatus.textContent=monthPose?"本月已定稿":"本月尚未单独保存";
     }
     try{
       const previous="estomago.calendar.layout.";
       const monthly=localStorage.getItem(profile);
+      // A device-specific dated edit can refine the approved pose. A legacy
+      // all-months draft has no authority over a reviewed individual month.
+      if(monthly===null&&monthPose)return;
       if(monthly!==null&&storageStatus)storageStatus.textContent="本月已保存";
       const current=monthly??localStorage.getItem(previous+"v3."+viewport());
       const data=JSON.parse(current??localStorage.getItem(previous+"v2."+viewport())
@@ -79,7 +83,7 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
     const v=view.getBoundingClientRect(),f=field.getBoundingClientRect();
     return {l:v.left+4,r:v.right-4,t:v.top+4,b:Math.max(f.bottom+13,v.bottom-4,innerHeight-(parseFloat(getComputedStyle($("journal")).paddingBottom)||0)-4),w:v.width,h:Math.max(1,f.bottom-v.top)};
   }
-  const defaults=id=>(mobile.matches?phonePose[id]:null)??aprilPose[id];
+  const defaults=id=>monthPose?.[id]??(mobile.matches?phonePose[id]:null)??aprilPose[id];
   const setting=id=>values[id]??defaults(id)??empty();
   const incline=id=>Number(node(id)?.dataset.incline??0);
   function correction(id,box,z,scale){

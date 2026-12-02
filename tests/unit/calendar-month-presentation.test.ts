@@ -29,3 +29,16 @@ test('monthly scenery caps, chronological separation, wrapped intervals and firs
   assert.equal([...april,...may].reduce((sum,d)=>sum+d.memoryCount,0),ranges.length);
   assert.deepEqual(month('2026-04',date(14)),april.slice(0,14));
 });
+
+test('the printed month is complete before loading and future plots cannot gain memory or accessories', async () => {
+  const {monthLayout}=await import(new URL('../../apps/web/src/home/grove/calendar.js',import.meta.url).href);
+  const future='2026-12-25',counts=new Map([[future,5]]);
+  const printed=monthLayout('2026-12',counts,'',new Set([future]));
+  const today=monthLayout('2026-12',counts,'2026-12-02',new Set([future]));
+  assert.deepEqual(printed.plots,today.plots);
+  assert.equal(printed.plots.length,31);
+  assert.deepEqual(printed.plots[0],{date:'2026-12-01',number:1,col:2,row:0});
+  assert.equal(printed.days.length,0);
+  assert.deepEqual(today.days.map((d:{date:string})=>d.date),['2026-12-01','2026-12-02']);
+  assert.equal(monthLayout('2028-02',counts,'2026-12-02').plots.length,29);
+});

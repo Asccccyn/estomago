@@ -2,12 +2,12 @@ import {parkPlates} from "./park-plates.js";
 import {winterPlates} from "./winter-plates.js";
 import {halloweenPlates} from "./halloween-plates.js";
 import {collectionFor,companionIndex} from "./seasons.js";
-import {todayInChina,monthsEN,monthsCN,shiftMonth,validMonth,weekdays,monthLayout,localMaterial,seeded,seedOf,shuffle,tier} from "./calendar.js";
+import {todayInChina,monthsEN,monthsCN,shiftMonth,validMonth,weekdays,monthLayout,localMaterial,seeded,seedOf,shuffle,tier} from "./calendar.js?layout=6";
 import {artDefs,library,specimen,companionBeds} from "./art.js";
 import {readEstomagoMonth} from "./calendar-entries.js";
 import {dateInkBounds} from "./date-ink.js";
-import {renderGrid} from "./paper.js?layout=5";
-import {setupArrangement} from "./arrangement.js?layout=5";
+import {renderGrid} from "./paper.js?layout=6";
+import {setupArrangement} from "./arrangement.js?layout=6";
 import {arrangeSpans,seasonalSpanSymbols} from "./spring-spans.js";
 import {Grove} from "./grove.js";
 
@@ -336,6 +336,7 @@ $("swatches").onclick=e=>{
   if(b.dataset.bedChoice!==undefined)swapCompanion(b.dataset.bedChoice);else swap(b.dataset.art);
 };
 board.addEventListener("click",e=>{
+  if(e.target.closest(".paper-date")){lastTap=null;return;}
   const figure=e.target.closest("[data-figure]");
   let el=figure?board.querySelector('[data-date="'+figure.dataset.figure+'"]'):e.target.closest(".cell");
   if(e.detail!==0){

@@ -82,11 +82,11 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 .month-tools{margin:0;padding:0}
 .month-tools nav button{font:400 17px/1 "Calendar Ink",var(--round);letter-spacing:0}
 .weekday{font:600 clamp(16px,1.36vw,20px)/1 "Calendar Brush",var(--script);font-kerning:none;font-variant-ligatures:none;font-feature-settings:"calt" 0;letter-spacing:0;fill:#535943;stroke:none;pointer-events:none}
-.cell .day-number{font:400 clamp(15px,1.25vw,19px)/1 "Calendar Ink",var(--round);fill:#405b42;letter-spacing:-.015em;stroke:none;pointer-events:all}
+:is(.cell,.paper-date) .day-number{font:400 clamp(15px,1.25vw,19px)/1 "Calendar Ink",var(--round);fill:#405b42;letter-spacing:-.015em;stroke:none;pointer-events:all}
 .weekday[data-col="0"]{fill:#87564e}
 .weekday[data-col="6"]{fill:#665678}
 .picker{top:110px}
-@media(max-width:700px){.month-title{gap:8px}.month-title > #year{font-size:22px}.month-title > button #month-name{font-size:45px}.month-tools nav button{font-size:16px}.weekday{font-size:16px}.cell .day-number{font-size:clamp(14px,3.55vw,17px)}.picker{top:110px}}
+@media(max-width:700px){.month-title{gap:8px}.month-title > #year{font-size:22px}.month-title > button #month-name{font-size:45px}.month-tools nav button{font-size:16px}.weekday{font-size:16px}:is(.cell,.paper-date) .day-number{font-size:clamp(14px,3.55vw,17px)}.picker{top:110px}}
 
 .mast{position:relative}.arrange-toggle{position:absolute;right:clamp(15px,4vw,56px);top:23px;border:1px solid #a7b79a99;border-radius:18px;min-height:34px;padding:4px 12px;background:#f4f5e3d9;color:#526b50;font-size:12px}
 .arrange-toggle:hover,.arrange-toggle[aria-expanded=true]{background:#e1ebd3}

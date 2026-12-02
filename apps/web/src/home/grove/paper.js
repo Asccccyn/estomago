@@ -64,12 +64,18 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
       <text class="weekday" data-col="${col}" dx="${inkOffset}em" text-anchor="middle" dominant-baseline="central" aria-label="星期${name}" x="${f(x)}" y="${f(y)}">${word}</text></g></g>`);
   });
   let floorBottom=0;
-  for(const d of layout.days){
-    const {strokes,washes,buttons,figures,landscapes,crossings}=weeks[d.row];
-    const outline=world.points(d,0,.016),[a,b,c,e]=outline;
+  for(const plot of layout.plots){
+    const {strokes,washes,buttons,figures,landscapes,crossings}=weeks[plot.row];
+    const outline=world.points(plot,0,.016),[a,b,c,e]=outline;
     floorBottom=Math.max(floorBottom,...outline.map(point=>point[1]));
     strokes.push(`<path d="${poly(outline)}" class="bare-plot" fill="#edf0cb" fill-opacity=".63" stroke="#a8b99c" stroke-opacity=".73" stroke-width=".9"/><path d="M${xy(e)}L${xy(a)}L${xy(b)}" fill="none" class="bare-highlight" stroke="#f2f2d7" stroke-opacity=".77" stroke-width="1.12"/>`);
-    const hit=world.points(d),pos=world.dateAnchor(d);
+    const hit=world.points(plot),pos=world.dateAnchor(plot);
+    const numeral=`<text class="day-number" data-col="${plot.col}" text-anchor="middle" dominant-baseline="central" x="${f(pos[0])}" y="${f(pos[1])}">${plot.number}</text>`;
+    const d=layout.days[plot.number-1];
+    if(!d){
+      buttons.push(`<g class="paper-date" data-date="${plot.date}" role="img" aria-label="${plot.date} 星期${weekdays[plot.col]}"><path class="hit" fill="transparent" d="${poly(hit)}"/>${numeral}</g>`);
+      continue;
+    }
     const is3d=!!world.renderer,art=ids.get(d.date),offset=(art||d.spans)&&is3d?f(world.offsetY()):0;
     const cellWidth=Math.hypot(b[0]-a[0],b[1]-a[1]),size=cellWidth*.83;
     const center=world.cell(d.col,d.row),anchor=world.project(center[0]+pitch*.05,0,center[1]+depth*.16);
@@ -113,7 +119,7 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
     buttons.push(`<g class="cell" role="button" tabindex="0" data-date="${d.date}" data-tier="${art?tier(d.memoryCount):""}" ${d.spans?'data-span="'+d.spans.length+'"':""} data-material="${art||""}" data-bed="${bedIndex}" aria-label="${d.date} 星期${weekdays[d.col]}，按发生日计入 ${d.eventCount??d.memoryCount} 段${d.spans?"，跨天记忆 "+d.spans.length+" 段":""}${d.unverifiedCount?"，其中 "+d.unverifiedCount+" 段来源待核实":""}${d.hasEntry?"，有许愿星或日记写入":""}" aria-pressed="${d.date===selected}">
       <path class="hit" d="${poly(hit)}" fill="transparent"/>${fallback}
       <path d="${corners}" class="selection" style="transform:translateY(${offset}px)" fill="none" stroke="#476a4e" stroke-width="2"/>
-      <text class="day-number" data-col="${d.col}" text-anchor="middle" dominant-baseline="central" x="${f(pos[0])}" y="${f(pos[1])}">${d.number}</text></g>`);
+      ${numeral}</g>`);
   }
   const protectDates=world.dateObstacles&&layout.days.some(day=>day.spans);
   base.replaceChildren();
