@@ -141,13 +141,19 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
       const publication = starPost || i.kind === 'star_reply';
       const base = {key:'star:' + i.id, revision:publication ? 'created' : i.revision,
         at:i.created_at ?? i.changed_at ?? null, checksBeforeDelivery:publication,
-        ...(starPost ? {group:'star-source:' + i.star_id, remindAgain:i.kind === 'star_again'} : {})};
+        ...(starPost ? {group:'star-source:' + i.star_id, remindAgain:i.kind === 'star_again',
+          ...(Number.isSafeInteger(i.source_order) && i.source_order > 0 ? { sourceOrder: Number(i.source_order) } : {})} : {})};
       if (i.kind === 'bottle') return {...base, label:author(viewer) + '的私人瓶子有了新星',
         href:url('view=observatory'), open:tool('wishstar_read',{what:'bottle'})};
-      if (publication) return {...base,
-        label:author(viewer) + (i.kind === 'star_again' ? '请你再看一次这颗星' : starPost ? '分享了一颗星'
-          : i.reply_to_viewer === false ? '给一颗星留了回复' : '回应了你的星星'),
-        href:url('view=shared&star_id=' + enc(i.star_id)), open:tool('wishstar_read',{what:'shared',star_id:i.star_id})};
+      if (publication) {
+        const responseId = i.kind === 'star_reply' && typeof i.response_id === 'string' ? i.response_id : null;
+        return {...base,
+          label:author(viewer) + (i.kind === 'star_again' ? '请你再看一次这颗星' : starPost ? '分享了一颗星'
+            : i.reply_to_viewer === false ? '给一颗星留了回复' : '回应了你的星星'),
+          ...(i.kind === 'star_reply' && !responseId ? { detail: '历史提醒没有可核实的具体回应标识。' } : {}),
+          href:url('view=shared&star_id=' + enc(i.star_id) + (responseId ? '&response_id=' + enc(responseId) : '')),
+          open:tool('wishstar_read',{what:'shared',star_id:i.star_id,...(responseId ? {response_id:responseId} : {})})};
+      }
       return {...base, label:author(viewer) + (i.kind === 'offer' ? '递来了一颗星' : '更新了许愿星互动'),
         href:url('view=flows'), open:tool('wishstar_read',{what:i.kind === 'offer' ? 'offers' : 'requests'})};
     };
@@ -189,7 +195,7 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
         const page = i.display_page ? '书中第 ' + i.display_page + ' 页' : '章内第 ' + i.page + ' 页';
         const label = author(viewer) + (i.action === 'remind_again' ? '请你再看一次这条共读内容' : review ? '在读后感里写了留言' : i.kind === 'annotation'
             ? '在' + page + '批注了一段原文' : '回复了' + page + '的讨论');
-        return {...source,label,href:new URL(path,webOrigin).href,open:tool('reading_get_thread',{thread_id:i.thread_id})};
+        return {...source,label,href:new URL(path,webOrigin).href,open:tool('reading_get_thread',{thread_id:i.thread_id,message_id:messageId})};
       };
       return {page,project};
     };

@@ -8,36 +8,43 @@ import { tx } from '../db/connection.ts';
 import type { OrMessage } from './or-payload.ts';
 import type { PrevBoundary } from './cache-plan.ts';
 import type { ManifestEntry } from '../context/review-policy.ts';
+import { HEARTBEAT_SOURCE_KINDS, isHeartbeatExtensionKind } from '../../../../packages/contracts/src/heartbeat.ts';
 
 export type TrajectoryRow = { windowId: string; messages: OrMessage[]; lastBoundary: PrevBoundary | null; manifest: ManifestEntry[] | null; pendingManifest: ManifestEntry[] }; // manifest=null：v11 前旧行未知（F27：不当作空清单）
 
-/** A publication may be withdrawn after a draw. The live tool result is
- * available to that draw, while every subsequent turn replays only its receipt. */
+/** A card's authorization and revision apply to its live draw, not to a
+ * later turn. All card kinds, even a frozen archive slice or album asset, have
+ * a revocable source relationship. Keep the protocol identity, never its body
+ * or attached media, in later history. Actual wire and delivery ledgers remain
+ * evidence; independently published user/assistant messages are untouched. */
 export function retainPublicationReceipts(messages: OrMessage[]): OrMessage[] {
-  const receipt = (text: string, id: string): string => {
-    if (!text.includes('"ext:living-room"')) return text;
+  const receipt = (text: string, id: string): string | null => {
+    if (!text.includes('"heartbeat_card"')) return null;
     try {
       const card = JSON.parse(text)?.heartbeat_card;
-      if (card?.operation_id === id && card.source_kind === 'ext:living-room') {
-        return JSON.stringify({ heartbeat_card_reference: { operation_id:id, card_number:card.card_number, source_kind:'ext:living-room' } });
+      if (card?.operation_id === id && Number.isInteger(card.card_number)
+        && (HEARTBEAT_SOURCE_KINDS.some(kind => kind === card.source_kind) || isHeartbeatExtensionKind(card.source_kind))) {
+        return JSON.stringify({ heartbeat_card_reference: { operation_id:id, card_number:card.card_number, source_kind:card.source_kind } });
       }
     } catch { /* Other tool results retain their original representation. */ }
-    return text;
+    return null;
   };
   return messages.map(message => {
     if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') return message;
     const id = message.tool_call_id;
     if (typeof message.content === 'string') {
       const content = receipt(message.content, id);
-      return content === message.content ? message : { ...message, content };
+      return content === null ? message : { ...message, content };
     }
     if (!Array.isArray(message.content)) return message;
-    const content = message.content.map(block => {
-      if (block.type !== 'text' || typeof block.text !== 'string') return block;
+    // toolResultContent emits the card JSON followed by its image references
+    // (materialized images in the wire record). Both belong to this result.
+    for (const block of message.content) {
+      if (block.type !== 'text' || typeof block.text !== 'string') continue;
       const text = receipt(block.text, id);
-      return text === block.text ? block : { ...block, text };
-    });
-    return { ...message, content };
+      if (text !== null) return { ...message, content: [{ ...block, text }] };
+    }
+    return message;
   });
 }
 

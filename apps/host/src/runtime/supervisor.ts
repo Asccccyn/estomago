@@ -1152,19 +1152,18 @@ export class TurnSupervisor {
             AND ((p.purpose='chat' AND t.state='completed') OR (b.retention='retained' AND b.trajectory_committed_at IS NOT NULL))
           ORDER BY p.dispatch_started_at DESC,p.rowid DESC LIMIT 1`).get(o.windowId, Number(usesScopedToolProfiles), fingerprint.tools_hash) as { payload_wire_json: string } | undefined;
         if (anchor) {
-          const recorded = JSON.parse(anchor.payload_wire_json) as Record<string, unknown>;
+          const wire = JSON.parse(anchor.payload_wire_json) as Record<string, unknown>;
+          const recorded = { ...wire, messages: retainPublicationReceipts(wire.messages as OrMessage[]),
+            ...(Array.isArray(wire.tools) ? { tools: modelToolsAfterBindingRetirement(wire.tools) } : {}) } as Record<string, unknown>;
           if (this.drv()?.kind === 'deepseek' && legacyDsReasoningGap(recorded, this.buildPayloadFrom(runEnvelope))) {
             return failedLoop({ outcome: 'error', errorClassified: null, errorCode: 'DS_PROTOCOL_HISTORY_REQUIRES_NEW_WINDOW', errorMessage: '旧窗口缺少已发送的模型协议内容，请通过正常手动换窗选择原文后继续；已有历史保持不变。', sessionId: null, requestId: null });
           }
           // Stored redacted image payloads cannot be compared as exact wire bytes.
           if (!hasStorageImageRedaction(recorded)) {
             // Compare with the same publication receipts as the retained trajectory.
-            previousPayload = projectModelHistory({ ...recorded, messages: retainPublicationReceipts(recorded.messages as OrMessage[]) });
-            // Only the retired binding surface may disappear from a legacy
-            // provider tool list. The recorded wire and message prefix stay intact.
-            if (Array.isArray(previousPayload.tools)) previousPayload = {
-              ...previousPayload, tools: modelToolsAfterBindingRetirement(previousPayload.tools),
-            };
+            // The same compatibility projection applies to previous wire and
+            // live tools (retired binding / additive exact activity targets).
+            previousPayload = projectModelHistory({ ...recorded, messages: recorded.messages as OrMessage[] });
           }
         }
       }
@@ -3276,7 +3275,7 @@ export class TurnSupervisor {
           // 成 CORRUPTED…仍照发）。两侧按 DS 发送同态归一：块数组拍平为文本（镜像
           // buildDeepSeekPayload），图块（traj=asset_image 引用 / wire=image 物化+存储脱敏）
           // 统一占位——字节身份由资产不可变性与存储指纹另行保障；键序无关（canonical 序列化）。
-          const wireNorm = withoutCacheMarkers({ messages: wireMsgs }).messages as Array<Record<string, unknown>>;
+          const wireNorm = withoutCacheMarkers({ messages: retainPublicationReceipts(wireMsgs as OrMessage[]) }).messages as Array<Record<string, unknown>>;
           const flatten = (content: unknown): unknown => {
             if (!Array.isArray(content)) return content ?? null;
             return content.map((b) => {

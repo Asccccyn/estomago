@@ -297,6 +297,13 @@ for (const order of ['delete-before-gate', 'delete-before-transport-handoff', 'd
             assert.ok(!reread.text.includes(beforeReveal));
             assert.ok(!reread.text.includes(secret));
           }
+          const rebound = (await runtime.sources.choose('primary', source => runtime.cards.isSourceEligible(source), AbortSignal.timeout(3000)))
+            .find(source => source.identity === replay.identity);
+          assert.ok(rebound, 'a new deck can bind the surviving original at its new revision');
+          assert.notEqual(rebound.revision, replay.revision);
+          const next = await runtime.sources.resolve(rebound, 'primary', AbortSignal.timeout(3000));
+          assert.equal(next.status,'available');
+          if (next.status==='available') assert.ok(next.text.includes('源已修改后的正文') && next.text.includes(afterReveal));
         }
       }
       return;
@@ -415,8 +422,9 @@ for (const order of ['delete-before-gate', 'delete-before-transport-handoff', 'd
       }
       await chat('下一条自然输入', 'chat-after');
       assert.equal(host.db.prepare('SELECT COUNT(*) AS n FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId)?.n, 1);
-      assert.equal(JSON.stringify(wire.at(-1)).includes(secret), state === 'delivered');
-      assert.equal(JSON.stringify(wire.at(-1)).includes('专页改后的真实留言'), false, '既有协议不改写');
+      assert.equal(JSON.stringify(wire.at(-1)).includes(secret), false, '后续请求只保留揭牌身份，不重送旧正文');
+      if (state === 'delivered') assert.equal(JSON.parse(String(wire.at(-1)!.find(m=>m.tool_call_id===drawId)?.content)).heartbeat_card_reference.operation_id,drawId);
+      assert.equal(JSON.stringify(wire.at(-1)).includes('专页改后的真实留言'), false, '历史回执不自动重读现态');
       return;
     }
     const sourceDeletion = await request(notePath, 'DELETE', undefined, 'delete-note', 1);
@@ -457,7 +465,8 @@ for (const order of ['delete-before-gate', 'delete-before-transport-handoff', 'd
     await chat('下一条自然输入', 'chat-after');
     const after = wire.at(-1)!;
     assert.equal(after.filter(message => message.tool_call_id === drawId).length, 1);
-    assert.equal(JSON.stringify(after).includes(secret), deliveredState === 'delivered');
+    assert.equal(JSON.stringify(after).includes(secret), false);
+    if (deliveredState === 'delivered') assert.equal(JSON.parse(String(after.find(m=>m.tool_call_id===drawId)?.content)).heartbeat_card_reference.operation_id,drawId);
     assert.equal(host.db.prepare('SELECT COUNT(*) AS n FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId)?.n, 1);
   });
 }

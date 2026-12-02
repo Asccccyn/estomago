@@ -8,6 +8,7 @@ import { toolAbility } from './tool-catalog-search.ts';
 import { includesInitialDefinition, recoverInitialGroups, resolveToolGroups, renderToolContext } from './tool-initial-visible.ts';
 // P01.4/P01.1：只依赖叶类型（capabilities/contracts），不再从 host-tools 导入。
 import type { HostToolSpec } from '../capabilities/contracts.ts';
+import { projectActivityTarget } from '../capabilities/activity-target-schema.ts';
 export const DISCOVERY_NAMES = ['tool_catalog','tool_define','tool_invoke'] as const;
 export function buildDeferredTools(): HostToolSpec[] {
   return [
@@ -25,6 +26,7 @@ export function buildDeferredTools(): HostToolSpec[] {
 /** Remove the retired binding surface from newly advertised tools. The
  * persisted schema still proves what an earlier request actually delivered. */
 export function modelDefinitionAfterBindingRetirement(spec: HostToolSpec): HostToolSpec | null {
+  spec = projectActivityTarget(spec);
   const definition = spec.function;
   if (definition.name === 'memory_source_bind') return null;
   const properties = definition.parameters.properties as Record<string, Record<string, unknown>> | undefined;

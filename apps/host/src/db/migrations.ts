@@ -2274,4 +2274,12 @@ MIGRATIONS.push({
       WHERE delivered=0 AND opened=0 AND superseded_by IS NULL;`,
 });
 
+MIGRATIONS.push({
+  version: 103, name: 'partner-activity-source-order',
+  sql: `ALTER TABLE partner_activity_delivery ADD COLUMN source_order INTEGER;
+    ALTER TABLE partner_activity_delivery ADD COLUMN remind_again INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX idx_partner_activity_source_order ON partner_activity_delivery(viewer,group_key,source_order)
+      WHERE source_order IS NOT NULL;`,
+});
+
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

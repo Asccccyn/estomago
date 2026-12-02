@@ -28,6 +28,8 @@ import { HeartbeatCards, type HeartbeatSource } from '../../apps/host/src/module
 import { windowCoverage, windowDiaryIds } from '../../apps/host/src/memory-surfacing/window-coverage.ts';
 
 import { HeartbeatRuntime, heartbeatBusinessDate } from '../../apps/host/src/modules/heartbeat/runtime.ts';
+import { PartnerActivity } from '../../apps/host/src/modules/partner-activity/service.ts';
+import { activitySources } from '../../apps/host/src/modules/partner-activity/sources.ts';
 import { MessageService } from '../../apps/host/src/messages/service.ts';
 import { EventService } from '../../apps/host/src/events/service.ts';
 
@@ -202,6 +204,44 @@ after(async () => {
   for (const dir of [eRoot, mRoot, sRoot]) {
     if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('较早的星回应提醒从正本原动作经旧窗口工具合同精确读取', {skip:!CAN_RUN_CROSS_REPO}, async t=>{
+  const {db,root}=makeDb();t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  const owner=async(path:string,body:object,key:string)=>{
+    const out=await fetch(sBase+path,{method:'POST',headers:{Authorization:'Bearer '+S_QS_TOKEN,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify(body)});
+    assert.ok(out.ok,await out.clone().text());return out.json() as Promise<any>;
+  };
+  const star=await owner('/api/stars',{content:'合成提醒定位',visibility:'visible'},'exact-star');
+  const ids:string[]=[];
+  for(let i=0;i<13;i++) ids.push((await owner('/api/stars/'+star.id+'/responses',{type:'text',text:'合成独立回复 '+i},'exact-star-reply-'+i)).id);
+  const ws=new WishstarClient({enabled:true,base_url:sBase,web_url:sBase,readonly_token_env:'CROSS_S_RO_TOKEN',jiaming_token_env:'CROSS_S_JM_TOKEN',qiaosheng_token_env:'CROSS_S_QS_TOKEN',upcoming_days:3});
+  db.prepare("UPDATE partner_activity_start SET started_at='2000-01-01'").run();
+  t.mock.timers.enable({apis:['Date'],now:Date.now()+301000});
+  const feed=new PartnerActivity(db,activitySources(db,{stars:ws}));
+  const rows=(await feed.read('jiaming')).rows.filter(r=>r.open?.arguments.star_id===star.id && typeof r.open.arguments.response_id==='string');
+  assert.equal(rows.length,13);assert.equal(new Set(rows.map(r=>r.href)).size,13);
+  const old=rows.find(r=>r.open?.arguments.response_id===ids[0])!;
+  const opened=await feed.open('jiaming',old.receipt);
+  assert.deepEqual(opened?.open?.arguments,{what:'shared',star_id:star.id,response_id:ids[0]});
+  const {tools,registry}=assembleTestTools({db,wishstar:ws});
+  const roomId='star-exact-room',windowId='star-exact-old-window';
+  db.prepare("INSERT INTO conversations(id,created_at) VALUES(?,datetime('now'))").run(roomId);
+  db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE','now','now')").run(windowId,roomId);
+  const historic=registry.currentCatalog().map(spec=>{
+    if(spec.function.name!=='wishstar_read') return spec;
+    const {response_id:_,...properties}=spec.function.parameters.properties as Record<string,unknown>;
+    const {dependencies:__,...params}=spec.function.parameters;
+    return {...spec,function:{...spec.function,description:'读取共享星。',parameters:{...params,properties}}};
+  });
+  freezeWindowTools(db,windowId,historic,'deferred');
+  const ctx={roomId,windowId,turnId:null,requestId:'exact-star-request',toolCallId:'exact-star-tool',activeReviewId:null,purpose:'chat' as const,seenSequence:0,seenMessages:[]};
+  const def=await tools.execute('tool_define',{name:'wishstar_read'},ctx);
+  assert.ok(def.ok&&JSON.stringify(def.output).includes('response_id'));
+  const read=await tools.execute('tool_invoke',{name:'wishstar_read',arguments:opened!.open!.arguments},ctx);
+  assert.ok(read.ok,JSON.stringify(read.output));
+  assert.deepEqual({id:read.output.response.id,text:read.output.response.text},{id:ids[0],text:'合成独立回复 0'});
+  assert.equal(read.output.responses,undefined);
 });
 
 test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/计划操作、隐藏星匿名占位与独立日记', { skip: !CAN_RUN_CROSS_REPO }, async () => {

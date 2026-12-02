@@ -429,12 +429,13 @@ for (const lane of ['api', 'sdk'] as const) {
     const parts = ['我看到牌了。', '还想到一件事。', '最后这句也是看完牌才说的。🙌\n\n再说一句，晚上见。'];
     const prompt = '带图的预留合成留言。';
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBz0AAAAASUVORK5CYII=', 'base64');
-    const request = (host: Host, route: string, method = 'GET', body?: string | Uint8Array, contentType?: string, key?: string) => {
+    const request = (host: Host, route: string, method = 'GET', body?: string | Uint8Array, contentType?: string, key?: string, revision?: number) => {
       const base = `http://127.0.0.1:${host.port}`;
       const token = fs.readFileSync(path.join(ctx.root, 'config/auth.token'), 'utf8').trim();
       const headers: Record<string, string> = { Origin: base, Authorization: `Bearer ${token}` };
       if (contentType) headers['Content-Type'] = contentType;
       if (key) headers['Idempotency-Key'] = key;
+      if (revision !== undefined) headers['If-Match'] = `"${revision}"`;
       return fetch(base + '/api/v1' + route, { method, headers, ...(body === undefined ? {} : { body }) });
     };
     const upload = await request(ctx.host, '/assets?purpose=chat_image', 'POST', new Uint8Array(png), 'image/png', 'reserved-photo-upload');
@@ -495,8 +496,22 @@ for (const lane of ['api', 'sdk'] as const) {
     assert.deepEqual(ctx.projectionOf(turn), projection, '真实 Host 重启按已发布修订恢复同一投影');
     await verifyFeed(reloaded);
 
+    // A previously delivered reference remains a receipt even after restart;
+    // the source and the independent words in the chat have separate lives.
+    const revisedPrompt = '已经修订的预留合成留言。';
+    const edited = await request(reloaded, '/content/future-notes/' + noteId!, 'PUT',
+      JSON.stringify({body:revisedPrompt}), 'application/json', 'reserved-photo-edit', 1);
+    assert.equal(edited.status, 200, await edited.clone().text());
+
     t.mock.timers.setTime(Date.parse('2026-11-25T13:00:00+08:00'));
     await ctx.chat('固定第二天牌组', [{ calls: draw('next-invalid-number', 0) }, { text: '请换个有效号码。' }]);
+    if (lane === 'api') {
+      const historical = ctx.apiWire.at(-1)!.find(m=>m.tool_call_id==='reserved-photo-draw')!;
+      const retained = JSON.stringify(historical.content);
+      assert.ok(retained.includes('heartbeat_card_reference'));
+      assert.ok(!retained.includes(prompt) && !retained.includes(png.toString('base64')));
+      assert.ok(JSON.stringify(ctx.apiWire.at(-1)).includes(parts[0]!), 'independent assistant speech is retained');
+    }
     const replayCard = reloaded.db.prepare(`SELECT card_number AS number FROM heartbeat_cards
       WHERE json_extract(source_ref_json,'$.replay')='first_reserved_response'`).get() as { number: number } | undefined;
     assert.ok(replayCard, '首次回应允许随原留言再次入池');
@@ -506,7 +521,7 @@ for (const lane of ['api', 'sdk'] as const) {
     const reply = (replay as Array<{ type: string; text?: string }>).find(block => block.type === 'text')?.text;
     assert.ok(reply);
     const result = JSON.parse(reply) as { heartbeat_card: { text: string } };
-    assert.equal(result.heartbeat_card.text, ['先前留下的话', prompt, ...parts.map(part => 'char：' + part)].join('\n\n'));
+    assert.equal(result.heartbeat_card.text, ['先前留下的话', revisedPrompt, ...parts.map(part => 'char：' + part)].join('\n\n'));
   });
 }
 
@@ -571,6 +586,13 @@ test('聊天里抽到许愿星：可以直接回应这颗星，再继续聊天�
   });
   const shared: HeartbeatSource = { kind: 'wishstar', namespace: 'superposition', id: star.id, revision: sha256Hex(JSON.stringify([star.content, star.author_name, star.note])),
     identity: `superposition:star:${star.id}`, permissionScope: 'primary' };
+  // This local fixture represents the same source permit already covered by
+  // the real Superposition HTTP integration; the mock must implement it too.
+  t.mock.method(WishstarClient.prototype,'starDispatch',async(action:string,operationId:string,id:string,revision:string|undefined)=>{
+    assert.equal(id,star.id);
+    if(action==='acquire') assert.equal(revision,shared.revision);
+    return {status:200,body:{operation_id:operationId,phase:action==='acquire'?'active':'released'}};
+  });
   t.mock.method(HeartbeatSources.prototype, 'choose', async (conversationId: string) => [
     shared, ...Array.from({ length: 9 }, (_, index): HeartbeatSource => ({ kind: 'moments', namespace: 'content', id: `fixture-card-${index + 2}`, revision: 1,
       identity: `content:moments:fixture-card-${index + 2}`, permissionScope: conversationId })),
