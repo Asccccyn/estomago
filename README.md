@@ -1,5 +1,7 @@
 # estómago
 
+**四季日历生产基线 · 2026-12-02 03:17 PST**　Host `season-calendar-20261202-507c168b` 已载入定稿的春季交错草甸、夏季彩釉步道、秋季枫叶层，以及夏秋冬的两日与连续多日景物。普通记忆格与跨天覆盖格共用本季地表，冬季沿用雪面。源站全年逐月与正本核对通过。
+
 **手机大图预览 · 2026-12-01**　线上已应用 `9646d7c5`。聊天、相册及工作台图片共用带关闭和原图下载操作的全屏预览。移动触摸浏览器和系统 WebKit 的本机验收通过，生产源站回读 JS、CSS 与验收包一致。
 
 **私聊图片回放修复 · 2026-12-01**　聊天 Host 已切到 `sdk-image-replay-20261201-17ecdadd`。修复 `17ecdadd` 保留助手发图的归属和合法看图结果，支持原会话重试。用两次失败请求的脱敏结构离线回放，非法助手图片块从 1 降到 0。定向测试 57 项通过，生产 live 与 ready 均为 200。
@@ -81,6 +83,8 @@
 **扩展与核验。** 新网页或 MCP 复用已接入的正本保存路径，同类内容自动出现在动态中。新增内容类型时，登记谁能发现、怎样区分修订，以及从哪里打开。标已读、改 pin 和保存阅读进度保持静默。est 按收件人、内容引用、版本记录送达。审计可从网页的可见回执和模型首个请求的送达凭据分别核对，两端都要验证旧回执不会消耗新版本。模型每批显示最多四条提示，只有实际显示的条目随提供方请求确认投递。[来源登记](apps/host/src/modules/partner-activity/sources.ts) · [送达与去重](apps/host/src/modules/partner-activity/service.ts) · [双向写入回归](tests/integration/partner-activity.test.ts) · [心跳送达回归](tests/integration/heartbeat-v12-orchestration.test.ts) · [划线候选与卡面](apps/host/src/modules/heartbeat/reading-source.ts)
 
 ## 历次发布与验收
+
+- 2026-12-02 03:17 PST（已上线）· 在当前 SDK 图片回放发布包上单独移入日历 `991d4ed0`、`9f12002b`、`c822b405`、`507c168b` 的 20 个运行文件。正式页面以真实月份核验，iPhone 15 Pro Max 模拟器上的原生 WebKit 以隔离样例核验四季，顶部安全区 59 点。宿主切换前后聊天库 v100。
 
 - 2026-12-02（本地已验，待发布）· `b5774396` 补齐 Content 的传输交接、相册 A/B/C 窗回归及配套明确再提醒接口。配套 Mariposa `5dc5ae7`、superposition `de9fddc` 和 Antinomy `e269ee9`。
 
