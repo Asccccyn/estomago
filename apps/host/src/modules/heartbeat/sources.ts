@@ -56,7 +56,7 @@ type MemorySource = { memory_id: string; version: number; text: string; original
 type SharedStar = { id: string; content: string; author_name?: string; note?: string; state: 'SHARED' };
 type ExternalSources = {
   memory?: (Pick<MariposaClient, 'memoryGet'> & Partial<Pick<MariposaClient, 'diaryList' | 'diaryGet' | 'diaryOperationReceipt' | 'diaryDispatch'>>) | null;
-  wishstar?: Pick<WishstarClient, 'forward'> | null;
+  wishstar?: (Pick<WishstarClient, 'forward'> & Partial<Pick<WishstarClient, 'starDispatch'>>) | null;
   voice?: Pick<OidoSourceRepository, 'readyTranscript'>;
   extensions?: readonly HeartbeatSourceAdapter[];
   dailyMemorySelection?: HeartbeatDailyMemorySelection;
@@ -77,6 +77,8 @@ export type HeartbeatSourceAdapter = {
   enabled(conversationId: string): boolean;
   list(conversationId: string, signal: AbortSignal): Promise<readonly HeartbeatSource[] | null>;
   resolve(source: HeartbeatSource, conversationId: string, signal: AbortSignal, actor: SourceActor): Promise<CardPayload>;
+  dispatch?(action: 'acquire' | 'release', operationId: string, id: string, revision: string | undefined,
+    signal: AbortSignal): Promise<'confirmed' | 'stale' | 'unavailable'>;
 };
 
 /** The daily owner (Sol) has frozen exactly one memory at Shanghai midnight.
@@ -221,8 +223,14 @@ export class HeartbeatSources {
     return pages.every(page => page !== null) ? pages.flatMap(page => page ?? []) : null;
   }
 
+  async resolveForDispatch(source: HeartbeatSource, conversationId: string, signal: AbortSignal,
+    lockRelatedSource?: (source: HeartbeatSource) => Promise<void>): Promise<CardPayload> {
+    return await readWithin(signal, () => this.resolve(source, conversationId, signal, 'jiaming', 'resolve', lockRelatedSource))
+      ?? { status: 'unavailable' };
+  }
+
   async resolve(source: HeartbeatSource, conversationId: string, signal: AbortSignal, actor: SourceActor = 'jiaming',
-    phase: 'bind' | 'resolve' | 'history' = 'resolve'): Promise<CardPayload> {
+    phase: 'bind' | 'resolve' | 'history' = 'resolve', lockRelatedSource?: (source: HeartbeatSource) => Promise<void>): Promise<CardPayload> {
     if (source.permissionScope !== conversationId) return { status: 'forbidden' };
     if (isHeartbeatExtensionKind(source.kind)) {
       const adapter = this.extensions.get(source.kind);
@@ -231,7 +239,10 @@ export class HeartbeatSources {
       // Only the authorized historical display route skips candidate admission;
       // it still must read this exact revision under the actor's current grant.
       if (phase !== 'history' && !adapter.enabled(conversationId)) return { status: 'unavailable' };
-      try { return await adapter.resolve(source, conversationId, signal, actor); }
+      try {
+        const payload = await adapter.resolve(source, conversationId, signal, actor);
+        return signal.aborted || phase !== 'history' && !adapter.enabled(conversationId) ? { status: 'unavailable' } : payload;
+      }
       catch { return { status: 'unavailable' }; }
     }
     if (source.kind === 'memory' && source.namespace === 'mariposa') {
@@ -319,6 +330,7 @@ export class HeartbeatSources {
           || (typeof source.revision === 'number' ? projection.version !== source.revision || !replay.legacyExact : replay.revision !== source.revision)) {
           return { status: 'revision_unavailable' };
         }
+        await lockRelatedSource?.(replay.original);
         const letter = await this.resolve(replay.original, conversationId, signal, actor, phase);
         if (letter.status !== 'available') return letter;
         return this.payload(['先前留下的话', letter.text, ...replay.replies.map(reply => 'char：' + reply.text)].join('\n\n'),
@@ -377,14 +389,30 @@ export class HeartbeatSources {
     return reply.httpStatus === 410 && reply.code === 'DIARY_DELETED' ? 'source_deleted' : 'retry';
   }
 
-  async setDiaryDispatch(action: 'acquire' | 'release', operationId: string, id: string, version: number | undefined,
-    signal: AbortSignal): Promise<'confirmed' | 'stale' | 'unavailable'> {
+  async setMariposaDispatch(action: 'acquire' | 'release', operationId: string, id: string, version: number | undefined,
+    signal: AbortSignal, kind: 'diary' | 'memory'): Promise<'confirmed' | 'stale' | 'unavailable'> {
     if (!this.external.memory?.diaryDispatch) return 'unavailable';
-    const reply = await this.external.memory.diaryDispatch(action, operationId, id, version, signal);
-    if (!reply.ok) return reply.httpStatus === 404 || reply.code === 'DIARY_DISPATCH_STALE' || reply.code === 'DIARY_DISPATCH_CLOSED'
+    const reply = await this.external.memory.diaryDispatch(action, operationId, id, version, signal, kind);
+    const code = kind === 'diary' ? 'DIARY' : 'MEMORY';
+    if (!reply.ok) return reply.httpStatus === 404 || reply.code === code + '_DISPATCH_STALE' || reply.code === code + '_DISPATCH_CLOSED'
       ? 'stale' : 'unavailable';
     return reply.result.operation_id === operationId && reply.result.phase === (action === 'acquire' ? 'active' : 'released')
       ? 'confirmed' : 'unavailable';
+  }
+
+  async setWishstarDispatch(action: 'acquire' | 'release', operationId: string, id: string, revision: string | undefined,
+    signal: AbortSignal): Promise<'confirmed' | 'stale' | 'unavailable'> {
+    const reply = await this.external.wishstar?.starDispatch?.(action, operationId, id, revision, signal);
+    if (reply?.status !== 200 || reply.body.operation_id !== operationId) return 'unavailable';
+    if (reply.body.phase === 'stale') return 'stale';
+    return reply.body.phase === (action === 'acquire' ? 'active' : 'released') ? 'confirmed' : 'unavailable';
+  }
+
+  async setReadingDispatch(action: 'acquire' | 'release', operationId: string, id: string, revision: string | undefined,
+    signal: AbortSignal): Promise<'confirmed' | 'stale' | 'unavailable'> {
+    const adapter = this.extensions.get('ext:reading-highlight');
+    return adapter?.namespace === 'antinomy' && adapter.dispatch
+      ? adapter.dispatch(action, operationId, id, revision, signal) : 'unavailable';
   }
 
   private async diaryCandidates(conversationId: string, signal: AbortSignal): Promise<HeartbeatSource[] | null> {

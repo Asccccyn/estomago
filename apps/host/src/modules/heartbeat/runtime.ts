@@ -30,6 +30,11 @@ import { heartbeatActions } from './actions.ts';
 export { HEARTBEAT_DRAW_TOOL } from './service.ts';
 const PROJECTION_TARGET = 'content_heartbeat_projection';
 const DIARY_DISPATCH_TARGET = 'mariposa.heartbeat_diary_dispatch';
+const MEMORY_DISPATCH_TARGET = 'mariposa.heartbeat_memory_dispatch';
+const WISHSTAR_DISPATCH_TARGET = 'superposition.heartbeat_star_dispatch';
+const READING_DISPATCH_TARGET = 'antinomy.heartbeat_highlight_dispatch';
+const SOURCE_DISPATCH_TARGETS = [DIARY_DISPATCH_TARGET, MEMORY_DISPATCH_TARGET, WISHSTAR_DISPATCH_TARGET, READING_DISPATCH_TARGET] as const;
+type RemoteDispatchTarget = typeof SOURCE_DISPATCH_TARGETS[number];
 
 /** Host tail event. The clock is read when this run is prepared for dispatch; the
  *  frozen system prefix is never rebuilt to carry a time. */
@@ -82,7 +87,7 @@ export class HeartbeatRuntime {
   readonly cards: HeartbeatCards;
   readonly sources: HeartbeatSources;
   private latestAlbumContext: { requestId: string; seen: Set<string> } | undefined;
-  private readonly liveDiaryDispatches = new Set<string>();
+  private readonly liveSourceDispatches = new Set<string>();
   private readonly contentDispatches = new Map<string, () => void>();
   private diaryReadWork: Promise<void> | null = null;
   private diaryReadPending = false;
@@ -391,7 +396,7 @@ export class HeartbeatRuntime {
     let result = this.cards.claim({ ...operation, cardNumber, seenDiaries });
     if (result.status === 'claimed' || result.status === 'prepared') {
       const signal = AbortSignal.any([ctx.signal ?? new AbortController().signal, AbortSignal.timeout(2000)]);
-      const payload = await this.sources.resolve(result.source, ctx.roomId, signal);
+      const payload = await this.sources.resolveForDispatch(result.source, ctx.roomId, signal);
       const fits = payload.status === 'available' && Buffer.byteLength(payload.text) <= Math.min(heartbeatCardByteLimit(result.source.kind), ctx.remainingResultBytes?.() ?? Infinity)
         && payload.imageIds.length <= 4;
       result = this.cards.recordSource({ ...operation, seenDiaries, result: fits ? 'ready'
@@ -517,74 +522,98 @@ export class HeartbeatRuntime {
           throw new ContractError('HEARTBEAT_DIARY_WINDOW_INELIGIBLE');
         }
       };
-      const recheck = async (): Promise<void> => {
+      const gateSignal = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
+      const releases: Array<() => void> = [];
+      const lockSourceForRead = async (source: HeartbeatSource): Promise<void> => {
+        const path = heartbeatContentSourcePath(source);
+        if (!path) return;
+        const release = await this.lockSource(path, gateSignal);
+        // The read may have expired while the adapter was acquiring a nested source.
+        if (gateSignal.aborted) {
+          release();
+          throw new ContractError('HEARTBEAT_SOURCE_INVALID_BEFORE_DISPATCH');
+        }
+        releases.push(release);
+        // A timed-out mutation may still be completing in Content. A read of
+        // the older revision cannot establish send order while it is pending.
+        const pending = this.db.prepare(`
+          SELECT json_extract(payload_ref,'$.method') AS method FROM outbox
+          WHERE target=? AND state IN ('pending','unknown_outcome')
+            AND json_extract(payload_ref,'$.method') IN ('PUT','DELETE')
+            AND json_extract(payload_ref,'$.path')=? LIMIT 1
+        `).get(CONTENT_OPERATION_TARGET, path);
+        if (pending) {
+          throw new ContractError(pending.method === 'DELETE' ? 'HEARTBEAT_SOURCE_DELETE_PENDING' : 'HEARTBEAT_SOURCE_MUTATION_PENDING');
+        }
+      };
+      try {
+        if (heartbeatContentSourcePath(deck.source)) await lockSourceForRead(deck.source);
         checkDiaryWindow();
-        const payload = conversationId ? await this.sources.resolve(deck.source, conversationId, signal) : { status: 'unavailable' as const };
+        const payload = conversationId
+          ? await this.sources.resolveForDispatch(deck.source, conversationId, gateSignal, lockSourceForRead)
+          : { status: 'unavailable' as const };
         checkDiaryWindow();
-        if (payload.status !== 'available' || signal.aborted) {
+        if (payload.status !== 'available' || gateSignal.aborted) {
           if (payload.status === 'deleted' || payload.status === 'not_found' || payload.status === 'forbidden' || payload.status === 'revision_unavailable') {
             this.cards.recordSource({ ...operation, result: 'invalid' });
           }
-          this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
           throw new ContractError('HEARTBEAT_SOURCE_INVALID_BEFORE_DISPATCH');
         }
-        if (deck.source.kind === 'diary') {
-          const permission = await this.acquireDiaryDispatch(providerRequestId, deck.source, signal);
-          if (permission !== 'confirmed' || signal.aborted) {
+        const target = this.dispatchTarget(deck.source);
+        if (target) {
+          const permission = await this.acquireSourceDispatch(providerRequestId, target, deck.source, gateSignal);
+          if (permission !== 'confirmed' || gateSignal.aborted) {
             if (permission === 'stale') this.cards.recordSource({ ...operation, result: 'invalid' });
-            this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
             throw new ContractError('HEARTBEAT_SOURCE_INVALID_BEFORE_DISPATCH');
           }
           checkDiaryWindow();
         }
-        try {
-          beforeStartDispatch?.();
-        } catch (error) {
-          this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
-          throw error;
-        }
+        beforeStartDispatch?.();
         if (!this.cards.startDispatch({ ...operation, providerRequestId })) {
-          this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
           throw new ContractError('HEARTBEAT_DISPATCH_NOT_ADMITTED');
         }
-      };
-      const path = heartbeatContentSourcePath(deck.source);
-      if (path) {
-        const release = await this.lockSource(path, signal);
-        try {
-          // A timed-out source deletion can still be completing. Wait for its
-          // authoritative result instead of dispatching from a racing read.
-          const unresolvedDeletion = this.db.prepare(`
-            SELECT 1 FROM outbox WHERE target=? AND state IN ('pending','unknown_outcome')
-              AND json_extract(payload_ref,'$.method')='DELETE' AND json_extract(payload_ref,'$.path')=? LIMIT 1
-          `).get(CONTENT_OPERATION_TARGET, path);
-          if (unresolvedDeletion) {
-            this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
-            throw new ContractError('HEARTBEAT_SOURCE_DELETE_PENDING');
-          }
-          await recheck();
-          this.contentDispatches.set(providerRequestId, release);
-        } catch (error) {
-          release();
-          throw error;
-        }
-      } else {
-        await recheck();
+        if (releases.length) this.contentDispatches.set(providerRequestId, () => releases.forEach(release => release()));
+      } catch (error) {
+        releases.forEach(release => release());
+        this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
+        throw error;
       }
       admitted = true;
     }
     return admitted;
   }
 
-  private async acquireDiaryDispatch(requestId: string, source: HeartbeatSource, signal: AbortSignal) {
-    if (typeof source.revision !== 'number') return 'stale';
-    this.liveDiaryDispatches.add(requestId);
+  private dispatchTarget(source: HeartbeatSource): RemoteDispatchTarget | undefined {
+    if (source.namespace === 'mariposa') {
+      if (source.kind === 'diary') return DIARY_DISPATCH_TARGET;
+      if (source.kind === 'memory') return MEMORY_DISPATCH_TARGET;
+    }
+    if (source.namespace === 'superposition' && source.kind === 'wishstar') return WISHSTAR_DISPATCH_TARGET;
+    if (source.namespace === 'antinomy' && source.kind === 'ext:reading-highlight') return READING_DISPATCH_TARGET;
+  }
+
+  private setSourceDispatch(action: 'acquire' | 'release', target: RemoteDispatchTarget, requestId: string, id: string,
+    signal: AbortSignal, revision?: HeartbeatSource['revision']): Promise<'confirmed' | 'stale' | 'unavailable'> {
+    if (target === WISHSTAR_DISPATCH_TARGET || target === READING_DISPATCH_TARGET) {
+      if (action === 'acquire' && typeof revision !== 'string') return Promise.resolve('stale');
+      const fingerprint = typeof revision === 'string' ? revision : undefined;
+      return target === WISHSTAR_DISPATCH_TARGET
+        ? this.sources.setWishstarDispatch(action, requestId, id, fingerprint, signal)
+        : this.sources.setReadingDispatch(action, requestId, id, fingerprint, signal);
+    }
+    if (action === 'acquire' && typeof revision !== 'number') return Promise.resolve('stale');
+    return this.sources.setMariposaDispatch(action, requestId, id, typeof revision === 'number' ? revision : undefined,
+      signal, target === DIARY_DISPATCH_TARGET ? 'diary' : 'memory');
+  }
+
+  private async acquireSourceDispatch(requestId: string, target: RemoteDispatchTarget, source: HeartbeatSource, signal: AbortSignal) {
+    this.liveSourceDispatches.add(requestId);
     const now = new Date().toISOString();
     this.db.prepare(`INSERT OR IGNORE INTO outbox(id,operation_key,target,payload_ref,state,attempt,created_at,updated_at)
-      VALUES(?,?,?,?,'pending',0,?,?)`).run(genId('ob'), requestId, DIARY_DISPATCH_TARGET, source.id, now, now);
+      VALUES(?,?,?,?,'pending',0,?,?)`).run(genId('ob'), requestId, target, source.id, now, now);
     try {
-      return await this.sources.setDiaryDispatch('acquire', requestId, source.id, source.revision,
-        AbortSignal.any([signal, AbortSignal.timeout(1000)]));
+      return await this.setSourceDispatch('acquire', target, requestId, source.id,
+        AbortSignal.any([signal, AbortSignal.timeout(1000)]), source.revision);
     } catch { return 'unavailable'; }
   }
 
@@ -593,7 +622,7 @@ export class HeartbeatRuntime {
     let released = false;
     for (const request of requests) {
       this.releaseContentDispatch(request);
-      released = this.liveDiaryDispatches.delete(request) || released;
+      released = this.liveSourceDispatches.delete(request) || released;
     }
     if (released) await this.recoverDiaryReads().catch(() => {});
   }
@@ -932,7 +961,7 @@ export class HeartbeatRuntime {
         const retryBefore = new Date(Date.now() - 60_000).toISOString();
         while (this.diaryReadPending && !this.diaryReadStop.signal.aborted) {
           this.diaryReadPending = false;
-          await this.flushDiaryDispatches(retryBefore);
+          await this.flushSourceDispatches(retryBefore);
           if (await this.flushDiaryReads(retryBefore)) this.diaryReadPending = true;
         }
       }).finally(() => { this.diaryReadWork = null; });
@@ -946,18 +975,18 @@ export class HeartbeatRuntime {
     await this.diaryReadWork;
   }
 
-  private async flushDiaryDispatches(retryBefore: string): Promise<void> {
-    const rows = this.db.prepare(`SELECT id,operation_key,payload_ref FROM outbox
-      WHERE target=? AND state='pending' AND (attempt=0 OR updated_at<=?)
+  private async flushSourceDispatches(retryBefore: string): Promise<void> {
+    const rows = this.db.prepare(`SELECT id,operation_key,target,payload_ref FROM outbox
+      WHERE target IN (SELECT value FROM json_each(?)) AND state='pending' AND (attempt=0 OR updated_at<=?)
       AND operation_key NOT IN (SELECT value FROM json_each(?)) ORDER BY updated_at,id LIMIT 10`)
-      .all(DIARY_DISPATCH_TARGET, retryBefore, JSON.stringify([...this.liveDiaryDispatches])) as Array<{
-        id: string; operation_key: string; payload_ref: string;
+      .all(JSON.stringify(SOURCE_DISPATCH_TARGETS), retryBefore, JSON.stringify([...this.liveSourceDispatches])) as Array<{
+        id: string; operation_key: string; target: RemoteDispatchTarget; payload_ref: string;
       }>;
     for (const row of rows) {
       if (this.diaryReadStop.signal.aborted) return;
       let settled = false;
       try {
-        settled = await this.sources.setDiaryDispatch('release', row.operation_key, row.payload_ref, undefined,
+        settled = await this.setSourceDispatch('release', row.target, row.operation_key, row.payload_ref,
           AbortSignal.any([this.diaryReadStop.signal, AbortSignal.timeout(700)])) === 'confirmed';
       } catch { /* The startup and periodic worker retry the same durable release. */ }
       this.db.prepare("UPDATE outbox SET state=?,attempt=attempt+1,updated_at=? WHERE id=? AND state='pending'")

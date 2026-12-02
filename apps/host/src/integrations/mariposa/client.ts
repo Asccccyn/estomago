@@ -664,8 +664,8 @@ export class MariposaClient {
   }
 
   async diaryDispatch(action: 'acquire' | 'release', operationId: string, memoryId: string, version: number | undefined,
-    signal: AbortSignal): Promise<MariposaCallResult> {
-    return this.transport('memory.diary.get', { action, operation_id: operationId, memory_id: memoryId, version },
+    signal: AbortSignal, kind: 'diary' | 'memory' = 'diary'): Promise<MariposaCallResult> {
+    return this.transport(kind === 'diary' ? 'memory.diary.get' : 'memory.get', { action, operation_id: operationId, memory_id: memoryId, version },
       signal, undefined, { diaryDispatch: true });
   }
 

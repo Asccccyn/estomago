@@ -177,15 +177,19 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
           open:tool('reading_inbox')};
         const review = i.kind === 'review';
         const messageId = i.message_id ?? i.id;
+        const source = {key:'reading:'+i.id, revision:'created', at:i.created_at ?? i.changed_at, checksBeforeDelivery:true,
+          group:'reading-message:'+messageId, remindAgain:i.action === 'remind_again'};
+        if (i.deleted_at) {
+          const actor = i.deleted_by === 'qiaoqiao' ? '乔乔' : i.deleted_by === 'owner' ? 'char' : null;
+          return {...source, label:author(viewer)+'留过一条共读动态', href:'', open:null,
+            detail:actor ? '这条共读动态已被'+actor+'删除。' : '这条共读动态已删除。'};
+        }
         const path = review ? '/reviews/' + enc(i.book_id) + '?message_id=' + enc(messageId) + '#' + enc(i.thread_id)
           : '/read/' + enc(i.book_id) + '/' + enc(i.chapter) + '?page=' + enc(i.page) + '&annotation_id=' + enc(i.thread_id) + '&message_id=' + enc(messageId);
         const page = i.display_page ? '书中第 ' + i.display_page + ' 页' : '章内第 ' + i.page + ' 页';
         const label = author(viewer) + (i.action === 'remind_again' ? '请你再看一次这条共读内容' : review ? '在读后感里写了留言' : i.kind === 'annotation'
             ? '在' + page + '批注了一段原文' : '回复了' + page + '的讨论');
-        const base = {key:'reading:'+i.id, revision:'created', at:i.created_at ?? i.changed_at, checksBeforeDelivery:true, label,
-          group:'reading-message:'+messageId, remindAgain:i.action === 'remind_again'};
-        return i.deleted_at ? {...base,href:'',open:null,detail:'这条共读动态已删除。'}
-          : {...base,href:new URL(path,webOrigin).href,open:tool('reading_get_thread',{thread_id:i.thread_id})};
+        return {...source,label,href:new URL(path,webOrigin).href,open:tool('reading_get_thread',{thread_id:i.thread_id})};
       };
       return {page,project};
     };

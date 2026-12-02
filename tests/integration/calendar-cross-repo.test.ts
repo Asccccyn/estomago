@@ -641,6 +641,118 @@ test('日记提醒以保存动作计时，改正文保持旧状态，明确再�
   await api('/opened', { receipt: next.receipt, detail_receipt: deleted.detail_receipt, receipt_scope: deleted.receipt_scope });
 });
 
+test('许愿星正本按共享版本确认派发，编辑与释放均走正式接口', { skip: !CAN_RUN_CROSS_REPO }, async () => {
+  const ws = new WishstarClient({ enabled: true, base_url: sBase, web_url: sBase,
+    readonly_token_env: 'CROSS_S_RO_TOKEN', jiaming_token_env: 'CROSS_S_JM_TOKEN',
+    qiaosheng_token_env: 'CROSS_S_QS_TOKEN', upcoming_days: 3 });
+  const created = await ws.forward('POST', '/api/stars', { content: '合成星星“旧版” 🌟', note: '一条注释', visibility: 'visible' }, 'star-dispatch-source');
+  assert.ok(created.status >= 200 && created.status < 300, JSON.stringify(created));
+  const shared = await ws.forward('GET', '/api/stars/shared');
+  const item = (shared.body.items as Array<Record<string, unknown>>).find(row => row.id === created.body.id)!;
+  assert.ok(item);
+  const id = String(item.id);
+  const { sha256Hex } = await import('../../apps/host/src/util/id.ts');
+  const revision = sha256Hex(JSON.stringify([item.content, item.author_name, item.note]));
+  const request = 'provider-request-star';
+  const signal = AbortSignal.timeout(5000);
+  const requestEdit = async () => fetch(sBase + '/api/stars/' + id, {
+    method: 'PATCH', headers: { Authorization: 'Bearer ' + S_JM_TOKEN, 'Content-Type': 'application/json', 'Idempotency-Key': 'star-edit-fence' },
+    body: JSON.stringify({ content: '合成星星“现版”' }),
+  });
+  assert.equal((await ws.starDispatch('acquire', request, id, revision, signal)).body.phase, 'active');
+  assert.equal((await requestEdit()).status, 409);
+  assert.equal((await ws.starDispatch('release', request, id, undefined, signal)).body.phase, 'released');
+  assert.equal((await requestEdit()).status, 200);
+  assert.equal((await ws.starDispatch('acquire', 'provider-stale-star', id, revision, signal)).body.phase, 'stale');
+  assert.equal((await ws.starDispatch('acquire', request, id, revision, signal)).body.phase, 'stale');
+  const casualCaller = await ws.forward('POST', '/api/internal/heartbeat/star-dispatch', { action: 'release', operation_id: request, star_id: id });
+  assert.equal(casualCaller.status, 403);
+});
+
+test('普通记忆最后一份旧回包和真正续请求之间受正本派发许可保护', { skip: !CAN_RUN_CROSS_REPO }, async t => {
+  const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' }).withOriginTrigger('chat');
+  const fillers: HeartbeatSource[] = [];
+  for (let i = 0; i < 9; i++) {
+    const saved = await m.diaryWrite('create', { original_title: '牌组配套日记', text: '合成样本' }, 'memory-fence-diary-' + i, true);
+    assert.ok(saved.ok, JSON.stringify(saved));
+    const id = String(saved.result.memory_id);
+    fillers.push({ kind: 'diary', namespace: 'mariposa', id, revision: 1, identity: 'diary:' + id, permissionScope: 'primary' });
+  }
+  for (const writerWins of [true, false]) {
+    const name = writerWins ? 'writer-first' : 'dispatch-first';
+    const body = '待验证的合成旧正文 ' + name;
+    const created = await m.memoryHold({ operationId: 'memory-draw-' + name, holdPayload: {
+      original_title: '用于隔离测试的普通记忆', text: body, categories: ['daily'], creation_mode: 'retrospective',
+      memory_date: '2026-10-20', occurred_start: '2026-10-19', occurred_end: '2026-10-21',
+    } });
+    assert.ok(created.ok && created.receipt, JSON.stringify(created));
+    const id = created.receipt.memory_id;
+    const update = () => m.memoryUpdate({ memory_id: id, expected_version: 1, text: '当前合成正文 ' + name });
+    const root = tempRoot(name);
+    writeApprovedIdentity(root);
+    let local: Host | undefined;
+    let turnId = '', wire: unknown;
+    const runner = new OpenRouterRunner({ providerOnly: ['anthropic'], allowFallbacks: false, requireParameters: true, retryMax: 0 }, async payload => {
+      const result = payload.messages.find(message => message.role === 'tool' && message.tool_call_id === name);
+      let delta: object;
+      if (result) {
+        wire = result.content;
+        const concurrent = await update();
+        assert.ok(!concurrent.ok && concurrent.code === 'MEMORY_DISPATCH_PENDING', JSON.stringify(concurrent));
+        delta = { content: '结束这个合成测试' };
+      } else {
+        (local as unknown as { heartbeat: HeartbeatRuntime }).heartbeat.cards.beginChat({ turnId, conversationId: 'primary', businessDate: heartbeatBusinessDate(), candidates: [
+          { kind: 'memory', namespace: 'mariposa', id, revision: 1, identity: 'memory:' + id, permissionScope: 'primary' }, ...fillers,
+        ] });
+        const card = local!.db.prepare("SELECT card_number FROM heartbeat_cards WHERE source_kind='memory'").get();
+        assert.ok(card);
+        delta = { tool_calls: [{ index: 0, id: name, type: 'function',
+          function: { name: 'heartbeat_draw', arguments: JSON.stringify({ card_number: card.card_number }) } }] };
+      }
+      return { status: 200, headers: new Headers(), body: Readable.from([
+        'data: ' + JSON.stringify({ id: name, choices: [{ delta }] }) + '\n\n',
+        'data: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: result ? 'stop' : 'tool_calls' }],
+          usage: { prompt_tokens: 100, completion_tokens: 5 } }) + '\n\n',
+        'data: [DONE]\n\n',
+      ]) };
+    });
+    try {
+      const ready = readyRuntimePatch();
+      local = await Host.create({ stateRoot: root, logDir: null, port: 0, bind: '127.0.0.1', runnerOverride: runner,
+        config: buildConfig({ ...ready, runtime: { ...ready.runtime, provider: 'mock', tool_schema_mode: 'direct' },
+          openrouter: { model: 'anthropic/claude-fixture' }, integrations: { mariposa: { base_url: mBase, credential_ref: 'CROSS_M_TOKEN' } } }) });
+      makeFixtureToolsResident(local.db, ['heartbeat_draw']);
+      let paused = false;
+      const source = (local as unknown as { heartbeat: HeartbeatRuntime }).heartbeat.sources;
+      const resolve = source.resolve.bind(source);
+      const observer = t.mock.method(source, 'resolve', async (...args: Parameters<typeof source.resolve>) => {
+        const result = await resolve(...args);
+        if (writerWins && !paused && args[0].id === id && result.status === 'available'
+          && local!.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(name)?.state === 'prepared') {
+          paused = true;
+          assert.ok((await update()).ok);
+        }
+        return result;
+      });
+      await local.start();
+      ({ turnId } = local.messages.submitUserMessageWithTurn({ conversationId: 'primary', content: '抽合成测试牌', clientMessageId: name }));
+      local.supervisor.enqueue(turnId);
+      await local.supervisor.waitIdle();
+      assert.ok(observer.mock.callCount());
+      const state = local.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(name)?.state;
+      if (writerWins) {
+        assert.ok(paused);
+        assert.equal(wire, undefined, '最后一次旧读已返回正文也不能越过已提交的编辑');
+        assert.equal(state, 'rejected');
+      } else {
+        assert.match(JSON.stringify(wire), new RegExp(body));
+        assert.equal(state, 'delivered');
+        assert.ok((await update()).ok, '实际请求收口后正本编辑可完成');
+      }
+    } finally { await local?.stop(); fs.rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
 test('独立日记心跳交付 30 KB：校验与预算拒绝保留未读，确认后可恢复标读', { skip: !CAN_RUN_CROSS_REPO }, async t => {
   const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' });
   const { db, root } = makeDb();

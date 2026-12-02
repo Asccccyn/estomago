@@ -188,6 +188,19 @@ export class WishstarClient {
     return result;
   }
 
+  async starDispatch(action: 'acquire' | 'release', operationId: string, id: string, revision: string | undefined,
+    signal: AbortSignal): Promise<WishstarResult> {
+    const token = this.token(this.readonlyEnv);
+    if (!token) return { status: 503, body: { error_code: 'WISHSTAR_NOT_CONFIGURED' } };
+    const response = await (this.deps.fetch ?? globalThis.fetch.bind(globalThis))(
+      this.baseUrl + '/api/internal/heartbeat/star-dispatch', {
+        method: 'POST', redirect: 'error', signal,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, operation_id: operationId, star_id: id, revision }),
+      });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  }
+
   /** 模型面：以 jiaming 身份转发（幂等键由调用方派生；可携带受信触发来源头；错误原样上抛状态码）。
    *  P7（四仓审计 20261106）：signal 贯穿 fetch 与响应体读取——取消只停止本地等待
    *  与读取，不撤回已发出的写；已发出但响应未读完=结果未知，由调用方沿幂等键接管。 */

@@ -40,5 +40,12 @@ export function readingHighlightSource(client: Pick<AntinomyClient, 'call'>): He
       const text = '乔乔在《' + item.book_title + '》' + page + '划下的书中原文：\n' + item.selected_text;
       return {status: 'available', text, assetIds: [], imageIds: []};
     },
+    async dispatch(action, operationId, id, revision, signal) {
+      const result = await client.call('shared_reading_highlight_dispatch',
+        { action, operation_id: operationId, highlight_id: id, ...(revision ? { revision } : {}) }, true, signal);
+      if (!result.ok || result.value.operation_id !== operationId) return 'unavailable';
+      if (result.value.phase === 'stale') return 'stale';
+      return result.value.phase === (action === 'acquire' ? 'active' : 'released') ? 'confirmed' : 'unavailable';
+    },
   };
 }
