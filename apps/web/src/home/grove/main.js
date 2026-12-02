@@ -6,8 +6,8 @@ import {todayInChina,monthsEN,monthsCN,shiftMonth,validMonth,weekdays,monthLayou
 import {artDefs,library,specimen,companionBeds} from "./art.js";
 import {readEstomagoMonth} from "./calendar-entries.js";
 import {dateInkBounds} from "./date-ink.js";
-import {renderGrid} from "./paper.js";
-import {setupArrangement} from "./arrangement.js";
+import {renderGrid} from "./paper.js?layout=4";
+import {setupArrangement} from "./arrangement.js?layout=4";
 import {arrangeSpans,seasonalSpanSymbols} from "./spring-spans.js";
 import {Grove} from "./grove.js";
 
@@ -33,7 +33,7 @@ let companionPrefs={};
 try{const saved=JSON.parse(localStorage.getItem(companionKey)||"{}");if(saved&&typeof saved==="object"&&!Array.isArray(saved))companionPrefs=saved;}catch{}
 let overrides={};
 try{const value=JSON.parse(localStorage.getItem(storageKey)||"{}");if(value&&typeof value==="object"&&!Array.isArray(value))overrides=value;}catch{}
-const composition=setupArrangement({view:$("month-view"),field:$("field"),mobile,onEnter:()=>{
+const composition=setupArrangement({view:$("month-view"),field:$("field"),mobile,onMonth:changeMonth,onEnter:()=>{
   closePicker();stopAnimation();lastTap=null;
 }});
 const localDay=()=>layout.days.find(d=>d.date===selected);

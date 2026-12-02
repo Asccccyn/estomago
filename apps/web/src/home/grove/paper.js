@@ -50,8 +50,9 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
   const rimGap=Math.round(mobile?46*w/430:57*w/1070);
   weekdays.forEach((name,col)=>{
     const [word,inkOffset]=weekdayHeadings[col],row=layout.columnRanges[col].firstRow;
-    const [a,b]=world.points({col,row},0,.016);
-    const x=(a[0]+b[0])/2,y=(a[1]+b[1])/2-rimGap;
+    const [a,b,c]=world.points({col,row},0,.016);
+    // Opposite corners locate the centre of the entire projected tile.
+    const x=(a[0]+c[0])/2,y=(a[1]+b[1])/2-rimGap;
     const halfWidth=(b[0]-a[0])*.47;
     const incline=Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI;
     const left=x-halfWidth,right=x+halfWidth;

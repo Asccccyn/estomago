@@ -1,29 +1,42 @@
+import {shiftMonth,validMonth} from "./calendar.js";
 import {aprilPose,phonePose,headerPins,aprilQuickWidth} from "./april-design.js";
-// Display offsets are relative to the default artwork, shared by months in a
-// viewport profile. Only pointer/keyboard edits persist; the model data is untouched.
+// A draft belongs to the displayed year/month and viewport. The legacy shared
+// preferences are a read-only starting point for devices upgrading in place.
 const empty=()=>({x:0,y:0,scale:1,angle:0});
 const bound=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
 const wrapAngle=n=>n>180?n-360:n< -180?n+360:n;
 const pagePieces={title:"calendar 标题",subtitle:"关于我们的月份",divider:"分割线",grid:"整张日期格",materials:"素材替换栏",footer:"底部记录入口"};
 const weekNames=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
-export function setupArrangement({view,field,mobile,onEnter}){
+export function setupArrangement({view,field,mobile,onMonth,onEnter}){
   const $=id=>document.getElementById(id);
   view.tabIndex=-1;
   const toggle=$("arrange"),panel=$("layout-panel"),target=$("layout-target"),slider=$("layout-size");
   const angleSlider=$("layout-angle");
-  const key=()=>"estomago.calendar.layout.v3."+(mobile.matches?"phone":"wide");
+  const periodInput=$("layout-period"),storageStatus=$("layout-storage");
+  const viewport=()=>mobile.matches?"phone":"wide";
+  const key=()=>"estomago.calendar.layout.v4."+viewport()+"."+view.dataset.month;
   const applied=new Map();
-  let values={},profile="",editing=false,selected="year",drag=null;
+  let values={},profile="",editing=false,selected="year",drag=null,dirty=false;
   function read(){
-    if(profile===key())return;
+    if(!view.dataset.month||profile===key())return;
     if(profile&&editing)persist();
     if(drag){const pid=drag.pid;drag=null;if(view.hasPointerCapture(pid))view.releasePointerCapture(pid);}
-    profile=key();values={};applied.clear();
+    profile=key();values={};dirty=false;applied.clear();
+    const period=view.dataset.month;
+    if(periodInput){
+      periodInput.value=period;
+      $("layout-prev").disabled=period==="0001-01";
+      $("layout-next").disabled=period==="9999-12";
+      storageStatus.textContent="本月尚未单独保存";
+    }
     try{
-      const current=localStorage.getItem(profile);
-      const data=JSON.parse(current??localStorage.getItem(profile.replace(".v3.",".v2."))
-        ??localStorage.getItem(profile.replace(".v3.",".v1."))??"{}");
+      const previous="estomago.calendar.layout.";
+      const monthly=localStorage.getItem(profile);
+      if(monthly!==null&&storageStatus)storageStatus.textContent="本月已保存";
+      const current=monthly??localStorage.getItem(previous+"v3."+viewport());
+      const data=JSON.parse(current??localStorage.getItem(previous+"v2."+viewport())
+        ??localStorage.getItem(previous+"v1."+viewport())??"{}");
       for(const [id,v] of Object.entries(data||{})){
         if(!v||![v.x,v.y,v.scale].every(Number.isFinite))continue;
         const weekday=id.startsWith("week-");
@@ -38,7 +51,28 @@ export function setupArrangement({view,field,mobile,onEnter}){
       }
     }catch{}
   }
-  function persist(){try{localStorage.setItem(profile,JSON.stringify(values));}catch{}}
+  function persist(confirmMonth=false){
+    if(!profile||(!dirty&&confirmMonth!==true))return true;
+    try{
+      localStorage.setItem(profile,JSON.stringify(values));dirty=false;
+      if(storageStatus)storageStatus.textContent="本月已保存";
+      return true;
+    }catch{
+      if(storageStatus)storageStatus.textContent="保存失败，请重试";
+      return false;
+    }
+  }
+  if(periodInput){
+    const browse=period=>{
+      if(validMonth(period)&&period!==view.dataset.month&&persist(true))onMonth(period);
+      periodInput.value=view.dataset.month;
+    };
+    periodInput.onchange=()=>browse(periodInput.value);
+    $("layout-prev").onclick=()=>browse(shiftMonth(view.dataset.month,-1));
+    $("layout-next").onclick=()=>browse(shiftMonth(view.dataset.month,1));
+  }
+  window.addEventListener("pagehide",()=>persist());
+  document.addEventListener("visibilitychange",()=>{if(document.hidden)persist();});
   const node=id=>view.querySelector('[data-piece="'+id+'"]');
   const ids=()=>[...view.querySelectorAll("[data-piece]")].map(el=>el.dataset.piece);
   function zone(){
@@ -156,7 +190,8 @@ export function setupArrangement({view,field,mobile,onEnter}){
   }
   function change(id,value){
     const z=zone();
-    values[id]=value;
+    values[id]=value;dirty=true;
+    if(storageStatus)storageStatus.textContent="正在调整";
     view.classList.add("layout-custom");
     if(id.startsWith("quick-"))$("recent").classList.add("loose");
     place(id,z);values[id]=applied.get(id)??value;
@@ -172,7 +207,7 @@ export function setupArrangement({view,field,mobile,onEnter}){
   }
   function finish(){
     if(drag){const pid=drag.pid;drag=null;if(view.hasPointerCapture(pid))view.releasePointerCapture(pid);}
-    if(editing)persist();
+    if(editing&&!persist(true))return;
     editing=false;view.classList.remove("arranging");panel.hidden=true;
     toggle.setAttribute("aria-expanded","false");toggle.textContent="排版";syncSelection();
   }
@@ -195,7 +230,7 @@ export function setupArrangement({view,field,mobile,onEnter}){
   angleSlider.oninput=()=>rotate(Number(angleSlider.value));
   angleSlider.onchange=persist;
   $("layout-level").onclick=()=>{rotate(0);persist();};
-  $("layout-restore").onclick=()=>{delete values[selected];refresh();persist();};
+  $("layout-restore").onclick=()=>{delete values[selected];dirty=true;refresh();persist();};
   function nudge(dx,dy){
     const val=applied.get(selected)??empty(),z=zone();
     change(selected,{...val,x:val.x+dx/z.w,y:val.y+dy/z.h});persist();

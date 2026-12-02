@@ -378,3 +378,10 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 @media(min-width:701px) and (min-height:521px){
   #journal[data-season="spring"] #field{max-height:clamp(240px,calc(100dvh - 418px),625px)}
 }
+
+.layout-period,.layout-period nav{display:flex;align-items:center;gap:6px}
+.layout-period{justify-content:space-between;flex-wrap:wrap;margin-bottom:7px;padding-bottom:6px;border-bottom:1px solid #a2af9955}
+.layout-period nav button,.layout-period input{font:700 12px var(--round);color:#425c44;background:#fffaf0b3;border:1px solid #b8c3ae;border-radius:8px;min-height:32px;padding:3px 8px}
+.layout-period input{max-width:33vw;text-align:center}
+#layout-storage{font-size:11px;color:#4c6653}
+#layout-panel:has(#sim-months) .layout-period nav{display:none}

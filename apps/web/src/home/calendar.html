@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#bcdbd1">
   <title>calendar · 关于我们的四月</title>
-  <link rel="stylesheet" href="/home/grove/spring.css">
-  <script type="module" src="/home/grove/main.js"></script>
+  <link rel="stylesheet" href="/home/grove/spring.css?layout=4">
+  <script type="module" src="/home/grove/main.js?layout=4"></script>
 </head>
 <body>
 <svg id="ink-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false"><defs></defs></svg>
@@ -44,6 +44,12 @@
     <p id="empty" hidden></p>
   </aside>
   <aside id="layout-panel" class="layout-panel" aria-label="调整排版" hidden>
+    <div class="layout-period">
+      <nav aria-label="切换排版月份"><button id="layout-prev" aria-label="编辑上个月">‹ 上月</button>
+        <input id="layout-period" type="month" min="0001-01" max="9999-12" aria-label="正在编辑的年月">
+        <button id="layout-next" aria-label="编辑下个月">下月 ›</button></nav>
+      <output id="layout-storage" aria-live="polite"></output>
+    </div>
     <div class="layout-top"><label>编辑 <select id="layout-target" aria-label="选择排版元素"></select></label>
       <button id="layout-dock" title="把排版工具移到另一侧">工具置顶</button><button id="layout-restore">还原此项</button><button id="layout-done">完成</button></div>
     <div class="layout-bottom"><label for="layout-size">大小</label><input id="layout-size" type="range" min="50" max="200" step="1" value="100"><output id="layout-percent" for="layout-size">100%</output>
