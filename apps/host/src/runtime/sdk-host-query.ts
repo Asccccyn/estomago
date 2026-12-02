@@ -127,7 +127,10 @@ export async function runSdkHostQuery(
     }
   }
   let replay: SdkHistoryReplay;
-  try { replay = new SdkHistoryReplay(history, req.abortController.signal, host.readImage); }
+  try {
+    const retained = resume && history.length ? messages.slice(0, resume.messageCount) : [];
+    replay = new SdkHistoryReplay(history, req.abortController.signal, host.readImage, retained);
+  }
   catch (error) { return { outcome: 'error', errorCode: (error as Error).message, errorClassified: 'unknown', errorMessage: 'SDK 历史输入格式不受支持，未发送模型请求', sessionId: null, requestId: null, attempts: 0, activityStarted: false }; }
   let activityStarted = false;
   // P2-a（审计 2026-11-15）：会话是否实际接收到输入（历史重放帧或当前输入）——
