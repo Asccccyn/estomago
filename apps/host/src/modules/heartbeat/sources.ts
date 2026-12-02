@@ -303,7 +303,7 @@ export class HeartbeatSources {
       if (response.status === 410) return { status: 'deleted' };
       if (response.status === 404 && !response.bodyFailed) {
         const code = (response.body as { error?: { code?: string } }).error?.code;
-        return { status: code === 'revision_unavailable' ? 'revision_unavailable' : 'deleted' };
+        return { status: code === 'revision_unavailable' ? 'revision_unavailable' : 'not_found' };
       }
       if (response.status !== 200 || response.bodyFailed) return { status: 'unavailable' };
       const item = response.body as ContentItem;

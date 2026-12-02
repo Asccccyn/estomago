@@ -134,7 +134,10 @@ export class OpenRouterRunner implements AgentRunner {
       }
       let response: OrTransportResponse;
       try {
-        response = await this.transport(payload, req.abortController.signal);
+        req.abortController.signal.throwIfAborted();
+        const dispatched = this.transport(payload, req.abortController.signal);
+        req.onTransportHandoff?.();
+        response = await dispatched;
       } catch (err) {
         if (req.abortController.signal.aborted) return this.final('interrupted', null, null, null, attempt);
         if (!publishedAny && this.isTransientNetworkError(err) && attempt < this.cfg.retryMax) {

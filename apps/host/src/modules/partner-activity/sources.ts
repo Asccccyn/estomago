@@ -30,14 +30,19 @@ async function pages(signal: AbortSignal, read: (cursor: any) => Promise<Page>):
   const all: Item[] = [], cursors = new Set<string>();
   let cursor: unknown = null;
   do {
-    signal.throwIfAborted();
-    const page = await read(cursor);
-    if (!Array.isArray(page.items)) throw Error('ACTIVITY_PAGE_INVALID');
-    all.push(...page.items);
-    cursor = page.next_cursor ?? null;
-    const key = JSON.stringify(cursor);
-    if (cursor !== null && cursors.has(key)) throw Error('ACTIVITY_CURSOR_REPEATED');
-    cursors.add(key);
+    try {
+      signal.throwIfAborted();
+      const page = await read(cursor);
+      if (!Array.isArray(page.items)) throw Error('ACTIVITY_PAGE_INVALID');
+      all.push(...page.items);
+      cursor = page.next_cursor ?? null;
+      const key = JSON.stringify(cursor);
+      if (cursor !== null && cursors.has(key)) throw Error('ACTIVITY_CURSOR_REPEATED');
+      cursors.add(key);
+    } catch (error) {
+      if (all.length) return all;
+      throw error;
+    }
   } while (cursor !== null);
   return all;
 }
@@ -124,52 +129,75 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
       if (page.items[0]) return projectMemory(page.items[0]);
     }});
   }
-  if (stars) sources.push({name: '许愿星', namespaces:['star'], async list(viewer, signal) {
-    const items = await pages(signal, async before => {
-      const res = await stars.partnerActivity(viewer === 'qiaosheng', before, signal);
+  if (stars) {
+    const starPage = async (viewer: Viewer, signal: AbortSignal, before: number | null, id?: string): Promise<Page> => {
+      const res = await stars.partnerActivity(viewer === 'qiaosheng', before, signal, id);
       if (res.status !== 200) throw Error('STAR_ACTIVITY_UNAVAILABLE');
       return res.body as Page;
-    });
+    };
     const url = (query: string) => new URL('/?' + query, stars.webBaseUrl()).href;
-    return items.map(i => {
-      const publication = i.kind === 'star' || i.kind === 'star_reply';
+    const project = (viewer: Viewer, i: Item): Activity => {
+      const starPost = i.kind === 'star' || i.kind === 'star_again';
+      const publication = starPost || i.kind === 'star_reply';
       const base = {key:'star:' + i.id, revision:publication ? 'created' : i.revision,
-        at:i.created_at ?? i.changed_at ?? null, checksBeforeDelivery:publication};
+        at:i.created_at ?? i.changed_at ?? null, checksBeforeDelivery:publication,
+        ...(starPost ? {group:'star-source:' + i.star_id, remindAgain:i.kind === 'star_again'} : {})};
       if (i.kind === 'bottle') return {...base, label:author(viewer) + '的私人瓶子有了新星',
         href:url('view=observatory'), open:tool('wishstar_read',{what:'bottle'})};
-      if (i.kind === 'star' || i.kind === 'star_reply') return {...base,
-        label:author(viewer) + (i.kind === 'star' ? '分享了一颗星' : i.reply_to_viewer === false ? '给一颗星留了回复' : '回应了你的星星'),
+      if (publication) return {...base,
+        label:author(viewer) + (i.kind === 'star_again' ? '请你再看一次这颗星' : starPost ? '分享了一颗星'
+          : i.reply_to_viewer === false ? '给一颗星留了回复' : '回应了你的星星'),
         href:url('view=shared&star_id=' + enc(i.star_id)), open:tool('wishstar_read',{what:'shared',star_id:i.star_id})};
       return {...base, label:author(viewer) + (i.kind === 'offer' ? '递来了一颗星' : '更新了许愿星互动'),
         href:url('view=flows'), open:tool('wishstar_read',{what:i.kind === 'offer' ? 'offers' : 'requests'})};
-    });
-  }});
-  if (reading && deps.readingUrl) sources.push({name:'共读', namespaces:['reading'], async list(viewer, signal) {
-    let webOrigin = deps.readingUrl!;
-    const items = await pages(signal, async after => {
-      const res = await reading.call('shared_reading_activity', {view:'notices',
-        author:viewer === 'jiaming' ? 'qiaoqiao' : 'owner',limit:200,...(after ? {after} : {})},false,signal);
-      if (!res.ok) throw Error(String(res.error.error_code));
-      if (typeof res.value.web_origin === 'string') {
-        const url = new URL(res.value.web_origin);
-        if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) webOrigin = url.origin;
-      }
-      return res.value as Page;
-    });
-    return items.map(i => {
-      if (i.kind === 'deletion') return {key:'reading:'+i.id,revision:i.changed_at,at:i.changed_at,
-        label:author(viewer)+'发起了共读批注删除申请',href:new URL('/timeline/annotations',webOrigin).href,
-        open:tool('reading_inbox')};
-      const review = i.kind === 'review';
-      const path = review ? '/reviews/' + enc(i.book_id) + '?message_id=' + enc(i.id) + '#' + enc(i.thread_id)
-        : '/read/' + enc(i.book_id) + '/' + enc(i.chapter) + '?page=' + enc(i.page) + '&annotation_id=' + enc(i.thread_id) + '&message_id=' + enc(i.id);
-      const page = i.display_page ? '书中第 ' + i.display_page + ' 页' : '章内第 ' + i.page + ' 页';
-      return {key:'reading:'+i.id, revision:'created', at:i.created_at ?? i.changed_at, checksBeforeDelivery:true,
-        label:author(viewer) + (review ? '在读后感里写了留言' : i.kind === 'annotation'
-          ? '在' + page + '批注了一段原文' : '回复了' + page + '的讨论'),
-        href:new URL(path,webOrigin).href,open:tool('reading_get_thread',{thread_id:i.thread_id})};
-    });
-  }});
+    };
+    sources.push({name:'许愿星',namespaces:['star'],async list(viewer,signal) {
+      return (await pages(signal, before => starPage(viewer,signal,before))).map(i => project(viewer,i));
+    },async find(viewer,key,signal) {
+      const page = await starPage(viewer,signal,null,key.slice('star:'.length));
+      return page.items.map(i => project(viewer,i)).find(item => item.key === key);
+    }});
+  }
+  if (reading && deps.readingUrl) {
+    const readReading = (viewer: Viewer, signal: AbortSignal) => {
+      let webOrigin = deps.readingUrl!;
+      const page = async (query: Record<string, unknown>) => {
+        const res = await reading.call('shared_reading_activity', {view:'notices',
+          author:viewer === 'jiaming' ? 'qiaoqiao' : 'owner',limit:200,...query},false,signal);
+        if (!res.ok) throw Error(String(res.error.error_code));
+        if (typeof res.value.web_origin === 'string') {
+          const url = new URL(res.value.web_origin);
+          if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) webOrigin = url.origin;
+        }
+        return res.value as Page;
+      };
+      const project = (i: Item): Activity => {
+        if (i.kind === 'deletion') return {key:'reading:'+i.id,revision:i.changed_at,at:i.changed_at,
+          label:author(viewer)+'发起了共读批注删除申请',href:new URL('/timeline/annotations',webOrigin).href,
+          open:tool('reading_inbox')};
+        const review = i.kind === 'review';
+        const messageId = i.message_id ?? i.id;
+        const path = review ? '/reviews/' + enc(i.book_id) + '?message_id=' + enc(messageId) + '#' + enc(i.thread_id)
+          : '/read/' + enc(i.book_id) + '/' + enc(i.chapter) + '?page=' + enc(i.page) + '&annotation_id=' + enc(i.thread_id) + '&message_id=' + enc(messageId);
+        const page = i.display_page ? '书中第 ' + i.display_page + ' 页' : '章内第 ' + i.page + ' 页';
+        const label = author(viewer) + (i.action === 'remind_again' ? '请你再看一次这条共读内容' : review ? '在读后感里写了留言' : i.kind === 'annotation'
+            ? '在' + page + '批注了一段原文' : '回复了' + page + '的讨论');
+        const base = {key:'reading:'+i.id, revision:'created', at:i.created_at ?? i.changed_at, checksBeforeDelivery:true, label,
+          group:'reading-message:'+messageId, remindAgain:i.action === 'remind_again'};
+        return i.deleted_at ? {...base,href:'',open:null,detail:'这条共读动态已删除。'}
+          : {...base,href:new URL(path,webOrigin).href,open:tool('reading_get_thread',{thread_id:i.thread_id})};
+      };
+      return {page,project};
+    };
+    sources.push({name:'共读',namespaces:['reading'],async list(viewer,signal) {
+      const source = readReading(viewer,signal);
+      return (await pages(signal, after => source.page(after ? {after} : {}))).map(source.project);
+    },async find(viewer,key,signal) {
+      const source = readReading(viewer,signal);
+      const page = await source.page({notice_id:key.slice('reading:'.length)});
+      return page.items.map(source.project).find(item => item.key === key);
+    }});
+  }
   if (content) {
     const contentPage = async (viewer: Viewer, signal: AbortSignal, query: URLSearchParams): Promise<Page> => {
       const res = await contentForward(content, { method:'GET', actor:viewer, signal, path:'/internal/partner-activity?' + query });
@@ -190,10 +218,13 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
             .all(PRIMARY_CONVERSATION) as Array<{asset_id:string}>).map(row => photoIdentity(row.asset_id)))
         : null;
       return items.flatMap<Activity>(i => {
-        const base = {key:'content:'+i.id,revision:'created',at:i.changed_at,checksBeforeDelivery:true};
+        const post = i.kind === 'post' || i.kind === 'post_again';
+        const base = {key:'content:'+i.id,revision:'created',at:i.changed_at,checksBeforeDelivery:true,
+          ...(post ? {group:'content-post:' + i.target, remindAgain:i.kind === 'post_again'} : {})};
         if (i.kind === 'album' && (!i.asset_id || inPrimaryChat?.has(photoIdentity(i.asset_id)))) return [];
         const label = author(viewer) + (i.kind === 'album' ? '在相册里存了一张图'
           : i.kind === 'creation' ? '保存了一件作品'
+          : i.kind === 'post_again' ? '请你再看一次这条朋友圈'
           : i.kind === 'post' ? '发了一条朋友圈' : '写了一条朋友圈评论');
         if (i.deleted_at) return [{...base, label, href:'', open:null, detail:'这条动态的来源已删除。'}];
         if (i.kind === 'album') return [{...base,label,

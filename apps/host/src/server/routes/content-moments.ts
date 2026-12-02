@@ -122,7 +122,7 @@ function contentStatus(result: Awaited<ReturnType<typeof contentForward>>): Reso
   if (result.status === 410) return 'deleted';
   if (result.status === 404 && !result.bodyFailed) {
     const code = String((result.body as { error?: { code?: string } })?.error?.code ?? '').toLowerCase();
-    return code === 'revision_unavailable' ? 'revision_unavailable' : 'deleted';
+    return code === 'revision_unavailable' ? 'revision_unavailable' : 'not_found';
   }
   if (result.status !== 200 || result.bodyFailed) return 'unavailable';
   return (result.body as ContentRow)?.deleted ? 'deleted' : 'available';
@@ -442,9 +442,10 @@ export async function handleMomentReference(
   if (method !== 'PUT') return fail(405, 'reference_method_invalid', '该操作不可用。');
   if (card.kind === 'reserved_note') return fail(403, 'reserved_note_managed_in_heartbeat', '预留留言只在心跳页面管理。', { management_href: `/home/heartbeat?note=${encodeURIComponent(card.id)}` });
   if (!deps.contentOps) return fail(503, 'content_unavailable', '内容写入暂不可用。');
-  const raw = await readJson(req) as { body?: unknown; asset_ids?: unknown; expected_source_revision?: unknown } | null;
+  const raw = await readJson(req) as { body?: unknown; asset_ids?: unknown; expected_source_revision?: unknown; notify_again?: unknown } | null;
   if (!raw || typeof raw.body !== 'string' || !Number.isSafeInteger(raw.expected_source_revision)
       || typeof raw.expected_source_revision !== 'number' || raw.expected_source_revision <= 0
+      || raw.notify_again !== undefined && typeof raw.notify_again !== 'boolean'
       || (raw.asset_ids !== undefined && (!Array.isArray(raw.asset_ids) || !raw.asset_ids.every(value => typeof value === 'string' && value.length > 0)))) {
     return fail(422, 'invalid_source_edit', '需要正文、有效的源修订号，以及合法的附件列表。');
   }
@@ -460,6 +461,7 @@ export async function handleMomentReference(
   const projectedKey = writeKey(key!, 'projection');
   const payload = {
     body: raw.body,
+    ...(raw.notify_again === true ? { notify_again: true } : {}),
     ...(raw.asset_ids === undefined ? {} : { asset_ids: raw.asset_ids }),
     _moment_ref: { post_id: id, projection_revision: projectionRevision, block_id: 'card' },
   };

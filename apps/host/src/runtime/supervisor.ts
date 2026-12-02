@@ -1160,6 +1160,7 @@ export class TurnSupervisor {
       }
       const result = await Promise.race([
         runner.run({ driver: this.drv()?.kind === 'mock' ? 'mock' : transportKind, purpose: o.purpose, envelope: runEnvelope, previousPayload, allowToolAppend: requestToolset?.onDemand, abortController: o.controller, onEvent: wrapped, onDispatch, onBeforeDispatch, onResponseMetadata,
+          onTransportHandoff: () => d.heartbeat?.releaseContentDispatch(lastPrqId),
           // R2：mock 的会话连续性（AUD-03 断言）经信封请求的可选 SDK 形状字段传递；
           // route-edit 的 fresh_session 重跑不 resume 旧 session（同旧 prompt 车道语义）
           ...(this.drv()?.kind === 'mock' && o.attemptId ? { resumeSessionId: (d.db.prepare('SELECT CASE WHEN a.fresh_session = 1 THEN NULL ELSE w.sdk_session_id END AS s FROM attempts a JOIN windows w ON w.id = a.window_id WHERE a.id = ?').get(o.attemptId) as { s: string | null } | undefined)?.s ?? null } : {}) }).finally(() => d.heartbeat?.finishDiaryDispatches(admittedRequests)),

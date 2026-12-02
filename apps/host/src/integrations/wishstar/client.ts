@@ -172,8 +172,9 @@ export class WishstarClient {
     return this.getJson(path, token, signal);
   }
 
-  async partnerActivity(owner: boolean, before: number | null, signal: AbortSignal): Promise<WishstarResult> {
-    const path = '/api/activity?limit=200' + (before === null ? '' : '&before=' + before);
+  async partnerActivity(owner: boolean, before: number | null, signal: AbortSignal, noticeId?: string): Promise<WishstarResult> {
+    const path = '/api/activity?limit=200' + (before === null ? '' : '&before=' + before)
+      + (noticeId ? '&notice_id=' + encodeURIComponent(noticeId) : '');
     const token = owner ? this.ownerToken() : this.token(this.jiamingEnv);
     if (!token) return {status: 503, body: {error_code: 'WISHSTAR_ACTIVITY_NOT_CONFIGURED'}};
     if (owner) {

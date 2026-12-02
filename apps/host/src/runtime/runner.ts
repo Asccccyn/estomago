@@ -79,6 +79,7 @@ export type OrRunRequest = {
   // dispatch_started_at 与逐尝试账（旧 onDispatch 在响应后，漏掉全部"发出但无响应"的尝试）。
   // 抛错=本次尝试被拒（不 transport）。payloadWireJson=最终发包体证据（wire_v1）。
   onBeforeDispatch?: (info: { attemptIndex: number; payloadWireJson: string }) => Promise<void>;
+  onTransportHandoff?: () => void;
   prompt?: string;
   resumeSessionId?: string | null;
   options?: AssembledSdkOptions;

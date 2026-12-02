@@ -915,6 +915,25 @@ test('审批来源跨页保留原 receipt，迟来的决定可按申请精确打
   assert.equal((await store.open('jiaming',decision.receipt))?.open.arguments.request_id,older);
 });
 
+test('慢共读来源耗尽自己的期限后，十篇已取得的日记仍能组牌', {skip:!CAN_RUN_CROSS_REPO}, async () => {
+  const { HeartbeatSources } = await import('../../apps/host/src/modules/heartbeat/sources.ts');
+  const { readingHighlightSource } = await import('../../apps/host/src/modules/heartbeat/reading-source.ts');
+  const m = new MariposaClient({baseUrl:mBase, credentialEnv:'CROSS_M_TOKEN'});
+  const ids = new Set<string>();
+  for (let index = 0; index < 10; index++) {
+    const made = await m.diaryWrite('create', {original_title:'慢来源回归',text:'合成日记'+index}, 'slow-source-'+index, true);
+    assert.ok(made.ok);
+    ids.add(String(made.result.memory_id));
+  }
+  const slow = readingHighlightSource({ async call(_tool: string, _args: object, _write: boolean, signal: AbortSignal) {
+    await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+    return {ok:false, error:{error_code:'TIMEOUT'}};
+  }} as never);
+  const sources = new HeartbeatSources(null, {} as never, {} as never, {} as never, {memory:m,extensions:[slow]});
+  const rows = await sources.choose('primary', ref => ids.has(ref.id), AbortSignal.timeout(2800));
+  assert.equal(rows.length, 10);
+});
+
 test('原生 Claude SDK 同批抽卡与主动读在实际续请求中只携带合格正文',
   {skip:!CAN_RUN_CROSS_REPO || process.platform!=='darwin',timeout:40_000}, async t => {
   const client=new MariposaClient({baseUrl:mBase,credentialEnv:'CROSS_M_TOKEN'});

@@ -83,6 +83,7 @@ export class HeartbeatRuntime {
   readonly sources: HeartbeatSources;
   private latestAlbumContext: { requestId: string; seen: Set<string> } | undefined;
   private readonly liveDiaryDispatches = new Set<string>();
+  private readonly contentDispatches = new Map<string, () => void>();
   private diaryReadWork: Promise<void> | null = null;
   private diaryReadPending = false;
   private readonly diaryReadStop = new AbortController();
@@ -549,7 +550,8 @@ export class HeartbeatRuntime {
       };
       const path = heartbeatContentSourcePath(deck.source);
       if (path) {
-        await this.guardSourceMutation(path, async () => {
+        const release = await this.lockSource(path, signal);
+        try {
           // A timed-out source deletion can still be completing. Wait for its
           // authoritative result instead of dispatching from a racing read.
           const unresolvedDeletion = this.db.prepare(`
@@ -561,7 +563,11 @@ export class HeartbeatRuntime {
             throw new ContractError('HEARTBEAT_SOURCE_DELETE_PENDING');
           }
           await recheck();
-        });
+          this.contentDispatches.set(providerRequestId, release);
+        } catch (error) {
+          release();
+          throw error;
+        }
       } else {
         await recheck();
       }
@@ -585,22 +591,52 @@ export class HeartbeatRuntime {
   /** Called after the driver that owns these requests can no longer hand off old results. */
   async finishDiaryDispatches(requests: ReadonlySet<string>): Promise<void> {
     let released = false;
-    for (const request of requests) released = this.liveDiaryDispatches.delete(request) || released;
+    for (const request of requests) {
+      this.releaseContentDispatch(request);
+      released = this.liveDiaryDispatches.delete(request) || released;
+    }
     if (released) await this.recoverDiaryReads().catch(() => {});
+  }
+
+  releaseContentDispatch(requestId: string): void {
+    const release = this.contentDispatches.get(requestId);
+    this.contentDispatches.delete(requestId);
+    release?.();
   }
 
   async guardSourceMutation<T>(path: string, operation: () => Promise<T>): Promise<T> {
     if (!heartbeatContentKindAtPath(path)) return operation();
+    const release = await this.lockSource(path, AbortSignal.timeout(1600));
+    try { return await operation(); }
+    finally { release(); }
+  }
+
+  private async lockSource(path: string, signal: AbortSignal): Promise<() => void> {
     const prior = this.sourceGates.get(path) ?? Promise.resolve();
-    let release!: () => void;
-    const next = new Promise<void>(resolve => { release = resolve; });
-    this.sourceGates.set(path, next);
+    let unlock!: () => void;
+    const own = new Promise<void>(resolve => { unlock = resolve; });
+    const tail = prior.then(() => own);
+    const release = () => {
+      unlock();
+      void tail.then(() => { if (this.sourceGates.get(path) === tail) this.sourceGates.delete(path); });
+    };
+    this.sourceGates.set(path, tail);
+    const error = () => new ContractError('HEARTBEAT_SOURCE_DISPATCH_PENDING');
     try {
-      await prior;
-      return await operation();
-    } finally {
+      if (signal.aborted) throw error();
+      await new Promise<void>((resolve, reject) => {
+        const stopped = () => reject(error());
+        signal.addEventListener('abort', stopped, { once: true });
+        void prior.then(() => {
+          signal.removeEventListener('abort', stopped);
+          if (signal.aborted) stopped();
+          else resolve();
+        });
+      });
+      return release;
+    } catch (error) {
       release();
-      if (this.sourceGates.get(path) === next) this.sourceGates.delete(path);
+      throw error;
     }
   }
 

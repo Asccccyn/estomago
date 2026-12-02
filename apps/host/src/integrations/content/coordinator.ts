@@ -351,6 +351,10 @@ export class ContentOperationCoordinator {
         : await write();
     } catch (err) {
       this.markUnknown(opKey, err as Error);
+      if ((err as { code?:string }).code === 'HEARTBEAT_SOURCE_DISPATCH_PENDING') {
+        return { status: 409, body: { error: { code: 'content_source_dispatch_pending', retryable: true,
+          message: '来源的模型派发尚在收口。修改已受理，沿用原操作键确认。' } } };
+      }
       return { status: 504, body: { error: { code: 'content_write_unknown', message: '内容服务响应未知；操作已持久，将按原身份恢复收口（同键重试安全）' } } };
     }
     if (result.status >= 500) {

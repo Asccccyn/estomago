@@ -424,7 +424,7 @@ function contentReceiptPointer(body: Record<string, unknown>, declaredType?: Res
   const pointer: Record<string, unknown> = { operation_status: 'committed' };
   for (const key of ['id', 'post_id', 'revision', 'kind', 'author', 'presentation', 'created_by', 'added_by',
     'created_at', 'published_at', 'updated_at', 'deleted_at', 'deleted', 'removed',
-    'block_id', 'edited', 'source_id', 'source_revision', 'observed_revision', 'display_revision']) {
+    'block_id', 'edited', 'source_id', 'source_revision', 'observed_revision', 'display_revision', 'notice_id']) {
     const value = body[key];
     if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') pointer[key] = value;
   }
@@ -542,11 +542,17 @@ export class ContentServer {
     const resolved = this.resolveReceipt(actor, key, cmd);
     if (resolved.outcome === 'replay') return { status: resolved.status, body: resolved.body };
     if (resolved.outcome !== 'new') return { status: resolved.status, body: resolved.body };
+    const notifyAgain = cmd.params.notify_again;
+    if (notifyAgain !== undefined && (typeof notifyAgain !== 'boolean' || cmd.action !== 'update' || cmd.resourceType !== 'post')) {
+      throw new ContentError(422, 'NOTIFY_AGAIN_INVALID', '再次提醒仅用于编辑普通帖子');
+    }
     this.db.exec('BEGIN');
     try {
       const out = business();
+      const receipt = contentReceiptPointer(out.body as Record<string, unknown>, cmd.resourceType);
+      if (notifyAgain === true) receipt.notice_id = genId('activity');
       this.db.prepare('INSERT INTO content_receipts(actor, idem_key, request_hash, status, response_json, created_at, fingerprint_version, resource_type, action, target_json) VALUES (?,?,?,?,?,?,?,?,?,?)')
-        .run(actor, key, commandFingerprint(actor, cmd), out.status, JSON.stringify(contentReceiptPointer(out.body as Record<string, unknown>, cmd.resourceType)), new Date().toISOString(), CONTENT_FINGERPRINT_VERSION, cmd.resourceType, cmd.action, JSON.stringify(cmd.target ?? null));
+        .run(actor, key, commandFingerprint(actor, cmd), out.status, JSON.stringify(receipt), new Date().toISOString(), CONTENT_FINGERPRINT_VERSION, cmd.resourceType, cmd.action, JSON.stringify(cmd.target ?? null));
       this.db.exec('COMMIT');
       return out;
     } catch (err) {
@@ -1129,9 +1135,13 @@ export class ContentServer {
       const cursor = this.decodeCursor(url.searchParams.get('cursor'));
       const eventId = url.searchParams.get('id');
       const selections = Object.values(partnerContentSources).filter((sql): sql is string => sql !== null);
-      const rows = this.db.prepare(`SELECT * FROM (${selections.join(' UNION ALL ')}
+      const again = `SELECT 'post_again',json_extract(r.response_json,'$.notice_id'),r.created_at,p.id,NULL,p.revision,p.deleted_at
+        FROM content_receipts r JOIN feed_posts p ON p.id=json_extract(r.response_json,'$.id')
+        WHERE r.actor=? AND r.resource_type='post' AND r.action='update'
+          AND json_extract(r.response_json,'$.notice_id') IS NOT NULL`;
+      const rows = this.db.prepare(`SELECT * FROM (${[...selections,again].join(' UNION ALL ')}
       ) WHERE (? IS NULL OR id=?) AND (? IS NULL OR changed_at < ? OR (changed_at = ? AND id < ?))
-      ORDER BY changed_at DESC,id DESC LIMIT 201`).all(...selections.map(() => author), eventId, eventId,
+      ORDER BY changed_at DESC,id DESC LIMIT 201`).all(...selections.map(() => author), author, eventId, eventId,
         cursor?.after ?? null,cursor?.after ?? null,cursor?.after ?? null,cursor?.id ?? null) as Array<{id:string;changed_at:string}>;
       const items = rows.slice(0, 200), last = items.at(-1);
       return {status: 200, body: {items, next_cursor: rows.length > 200 && last
@@ -1204,7 +1214,13 @@ export class ContentServer {
     // W1（2026-11-15 她授权落地）：单条相册条目读取（与存档详情同款）——PUT 补身份的
     // 代理预读用它取 asset_id；墓碑/未知=404（albumRow），调用方按不可得不带处理。
     m2 = /^GET \/api\/v1\/content\/album-entries\/([^/]+)$/.exec(route);
-    if (m2) return { status: 200, body: this.albumDto(this.albumRow(decodeURIComponent(m2[1]!))) };
+    if (m2) {
+      const id = decodeURIComponent(m2[1]!);
+      const row = this.db.prepare('SELECT * FROM album_entries WHERE id=?').get(id) as Record<string, unknown> | undefined;
+      if (!row) throw new ContentError(404, 'ENTRY_NOT_FOUND', '相册条目不存在');
+      if (row.deleted_at != null) throw new ContentError(410, 'SOURCE_DELETED', '相册条目已删除');
+      return { status: 200, body: this.albumDto(row) };
+    }
     m2 = /^GET \/api\/v1\/content\/albums\/([^/]+)\/entries$/.exec(route);
     if (m2) {
       const kind = m2[1]!;

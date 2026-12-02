@@ -27,7 +27,7 @@ export type SourceBlock = {
   layer?: 'main' | 'detail'
   source_label: string
   author?: string | null
-  status: 'available' | 'deleted' | 'forbidden' | 'revision_unavailable' | 'unavailable'
+  status: 'available' | 'deleted' | 'not_found' | 'forbidden' | 'revision_unavailable' | 'unavailable'
   text?: string | null
   asset_ids?: string[]
   observed_revision?: number
