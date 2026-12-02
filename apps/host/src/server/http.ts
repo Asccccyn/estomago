@@ -278,7 +278,8 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     }
 
     // —— 运行时设置组——P07.2 迁 server/routes/runtime-settings.ts（逐字）。
-    if (route === 'GET /api/v1/runtime-settings' || route === 'PUT /api/v1/runtime-settings') {
+    if (route === 'GET /api/v1/runtime-settings' || route === 'PUT /api/v1/runtime-settings'
+      || route === 'GET /api/v1/openrouter-consent' || route === 'POST /api/v1/openrouter-consent') {
       return await handleRuntimeSettingsRoutes(req, res, d, route);
     }
 

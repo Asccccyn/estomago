@@ -834,6 +834,9 @@ export class Host {
   }
 
   async stop(): Promise<void> {
+    if (this.runnerSelection.status === 'ok' && this.runnerSelection.runner instanceof SubscriptionAccessRunner) {
+      this.runnerSelection.runner.consent.close();
+    }
     // 先停止接纳，已有请求的 close 会取消其准备/模型工作，再关闭各自拥有的资源。
     const serverStopped = new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 2000);

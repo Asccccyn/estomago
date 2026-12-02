@@ -906,17 +906,26 @@ export class TurnSupervisor {
     if (sdkDriver && !o.forceOpenRouter && !(runner instanceof SubscriptionAccessRunner && runner.useOpenRouter())) {
       const sdk = await this.runSdkToolLoop(o);
       if (runner instanceof SubscriptionAccessRunner && runner.canFallback(sdk.result)) {
-        if (!o.scopedTaskTools) runner.invalidateSdkSession(o.windowId);
         return this.runOrToolLoop({ ...o, forceOpenRouter: true });
       }
       return sdk;
     }
     const transportKind = driverKind === 'deepseek' ? 'deepseek' : 'openrouter';
     const orFallback = sdkDriver;
-    if (orFallback && runner instanceof SubscriptionAccessRunner && !o.scopedTaskTools) runner.invalidateSdkSession(o.windowId);
+    const orModel = d.settings?.effectiveOrModel(d.config.openrouter.model) ?? d.config.openrouter.model;
+    if (orFallback && runner instanceof SubscriptionAccessRunner) {
+      const revision = o.inputBinding ? d.messages.getMessage(o.inputBinding.messageId)?.revision : undefined;
+      const replyTo = revision?.content || revision?.attachments.find(a => a.presentation === 'voice')?.derived_text || undefined;
+      if (!orModel || !await runner.authorizeOpenRouter(o.controller.signal, o.purpose, orModel, o.turnId, replyTo)) {
+        const code = 'OR_OWNER_APPROVAL_MISSING';
+        return { result: { outcome: 'error', errorClassified: null, errorCode: code,
+          errorMessage: '本次未获 OpenRouter 授权，已停止。', sessionId: null, requestId: null, attempts: 0 },
+          finalMessages: null, lastSentMessages: null, toolSeen: [], pendingToolSeen: [] };
+      }
+      if (!o.scopedTaskTools) runner.invalidateSdkSession(o.windowId);
+    }
     const requestToolset = storedToolset(d.db, o.windowId);
     const usesScopedToolProfiles = requestToolset?.protocol === 'direct';
-    const orModel = d.settings?.effectiveOrModel(d.config.openrouter.model) ?? d.config.openrouter.model;
     let envelope = orFallback ? { ...o.envelope, model: orModel!, sessionId: orSessionId(o.conversationId, orModel!, null),
       reasoning: d.settings?.effectiveReasoning(d.config.openrouter.reasoning) ?? d.config.openrouter.reasoning } : o.envelope;
     if (orFallback && d.media && hasAssetImage(envelope.messages) && !await this.modelSupportsImages(envelope.model, transportKind)) {

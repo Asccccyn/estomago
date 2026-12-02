@@ -13,6 +13,7 @@ import { MessageService } from '../../apps/host/src/messages/service.ts';
 import { WindowManager } from '../../apps/host/src/windows/manager.ts';
 import { WindowTrajectoryService } from '../../apps/host/src/runtime/window-trajectory.ts';
 import { RuntimeSettingsService, SDK_MODEL_OPTIONS } from '../../apps/host/src/runtime/runtime-settings.ts';
+import type { OpenRouterPrompt } from '../../apps/host/src/runtime/openrouter-consent.ts';
 import { SubscriptionAccessRunner } from '../../apps/host/src/runtime/subscription-access.ts';
 import { ClaudeSdkRunner } from '../../apps/host/src/runtime/runner-claude-sdk.ts';
 import { OpenRouterRunner } from '../../apps/host/src/runtime/runner-openrouter.ts';
@@ -104,6 +105,27 @@ function fixture(t: any, scripted: (round: number, input: any) => any[] | AsyncI
     } };
 }
 
+// These accounting/media tests exercise the OR path after an explicit owner choice.
+function allowPendingReplies(f: ReturnType<typeof fixture>) {
+  const consent = f.runner.consent;
+  consent.subscribe(() => {
+    const prompt = consent.current;
+    if (prompt) consent.decide(prompt.id, true);
+  });
+}
+
+async function waitForPrompt(f: ReturnType<typeof fixture>) {
+  const consent = f.runner.consent;
+  if (consent.current) return consent.current;
+  return new Promise<OpenRouterPrompt>((resolve, reject) => {
+    const unsubscribe = consent.subscribe(() => {
+      if (!consent.current) return;
+      clearTimeout(timer); unsubscribe(); resolve(consent.current);
+    });
+    const timer = setTimeout(() => { unsubscribe(); reject(Error('missing OpenRouter prompt')); }, 3000);
+  });
+}
+
 const limit = (status = 'rejected', rateLimitType = 'five_hour') => ({ type: 'rate_limit_event', rate_limit_info: { status, rateLimitType, resetsAt: 1_800_000_100 }, uuid: randomUUID(), session_id: randomUUID() });
 const textEvents = () => [
   { type: 'stream_event', session_id: randomUUID(), event: { type: 'message_start', message: { id: 'native-message', model: 'claude-sonnet-4-6' } } },
@@ -170,6 +192,7 @@ test('超过像素预算的照片在 SDK 与 API 两条通道都以缩小视图�
     sub.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{
       id: 'anthropic/claude-opus-4.6', architecture: { input_modalities: ['text', 'image'] } }] }));
     const f = fixture(sub, () => [limit()], { withMedia: true, orModel: 'anthropic/claude-opus-4.6' });
+    allowPendingReplies(f);
     f.settings.set('sdk_model', 'claude-opus-5-5');
     const asset = await f.media!.saveBuffer({ bytes: photo, purpose: 'chat_image', operationId: 'large-or', createdBy: 'qiaosheng', origin: 'upload' });
     assert.equal((await f.send('请看照片', [{ asset_id: asset.id, presentation: 'image' }])).state, 'completed');
@@ -191,6 +214,7 @@ test('订阅额度拒绝后按 OpenRouter 实际接收图片的型号核实视�
         id: orModel, architecture: { input_modalities: supportsImage ? ['text', 'image'] : ['text'] },
       }] }));
       const f = fixture(sub, () => [limit()], { withMedia: true, orModel });
+      allowPendingReplies(f);
       f.settings.set('sdk_model', 'claude-opus-5-5');
       const asset = await f.media!.saveBuffer({ bytes: png, purpose: 'chat_image', operationId: 'sdk-api-image', createdBy: 'qiaosheng', origin: 'upload' });
       assert.equal((await f.send('请看图片', [{ asset_id: asset.id, presentation: 'image' }])).state, supportsImage ? 'completed' : 'failed');
@@ -222,12 +246,28 @@ test('Fable 5.1/5.2 运行时选择实际进入 SDK 派发，不更换订阅入�
   }
 });
 
-test('only a rejected subscription bucket can start OR; next safe round after reset rebuilds from current est history', async t => {
+test('each fallback needs a fresh owner decision; cancellation and stale approvals never send', async t => {
   const f = fixture(t, round => round === 1 ? [limit()] : [...textEvents(), { type: 'result', subtype: 'success', session_id: randomUUID() }]);
-  assert.equal((await f.send('第一条合成消息')).state, 'completed');
-  assert.equal(f.calls.sdk.length, 1); assert.equal(f.calls.or.length, 1);
+  const first = f.send('第一条合成消息');
+  const firstPrompt = await waitForPrompt(f);
+  assert.equal(firstPrompt.reply_to, '第一条合成消息');
+  assert.equal(f.calls.sdk.length, 1);
+  assert.equal(f.calls.orFactories, 0); assert.equal(f.calls.or.length, 0);
+  assert.equal(f.runner.consent.decide(firstPrompt.id, true), true);
+  assert.equal((await first).state, 'completed');
+  assert.equal(f.calls.or.length, 1);
   assert.equal(f.calls.orFactories, 1);
-  assert.equal((await f.send('额度未重置时的下一条')).state, 'completed');
+  const declined = f.send('这一条不允许');
+  const declinedPrompt = await waitForPrompt(f);
+  assert.notEqual(declinedPrompt.id, firstPrompt.id);
+  assert.equal(f.runner.consent.decide(firstPrompt.id, true), false);
+  assert.equal(f.runner.consent.decide(declinedPrompt.id, false), true);
+  assert.equal((await declined).state, 'failed');
+  assert.equal(f.calls.orFactories, 1); assert.equal(f.calls.or.length, 1);
+  const next = f.send('额度未重置时的下一条');
+  const nextPrompt = await waitForPrompt(f);
+  assert.equal(f.runner.consent.decide(nextPrompt.id, true), true);
+  assert.equal((await next).state, 'completed');
   assert.equal(f.calls.sdk.length, 1); assert.equal(f.calls.or.length, 2);
   f.setNow(1_800_000_101_000);
   assert.equal((await f.send('重置后的下一条')).state, 'completed');
@@ -237,6 +277,28 @@ test('only a rejected subscription bucket can start OR; next safe round after re
   const window = f.windows.activeWindow('synthetic')!;
   const history = JSON.stringify(f.trajectory.forWindow(window.id)!.messages);
   assert.ok(history.includes('第一条合成消息') && history.includes('额度未重置时的下一条') && history.includes('OR 合成回复'));
+});
+
+test('same reply may finish its tool loop; a cancelled reply or reused controller cannot carry its grant', async t => {
+  const f = fixture(t, () => [limit()]);
+  const consent = f.runner.consent;
+  const controller = new AbortController();
+  const model = 'anthropic/claude-sonnet-4.6';
+  const ask = () => consent.request(controller.signal, 'chat', model, null, Date.now);
+  await f.runner.atSafeTurn(async () => {
+    const first = ask();
+    assert.equal(consent.decide(consent.current!.id, true), true);
+    assert.equal(await first, true);
+    assert.equal(await ask(), true);
+    assert.equal(consent.current, null);
+  });
+  await f.runner.atSafeTurn(async () => {
+    const next = ask();
+    const prompt = consent.current!;
+    controller.abort();
+    assert.equal(await next, false);
+    assert.equal(consent.decide(prompt.id, true), false);
+  });
 });
 
 test('partial SDK output is retained; subscription rejection never replays that turn through OR', async t => {
@@ -380,6 +442,7 @@ test('SDK unknown cache partition keeps total unknown but preserves known partit
 test('OR total input is not counted twice and does not require cache partitions', async t => {
   for (const details of [{ cached_tokens: 20000, cache_write_tokens: 0 }, undefined]) {
     const f = fixture(t, () => [limit()], { orUsage: { prompt_tokens: 20012, completion_tokens: 4, ...(details ? { prompt_tokens_details: details } : {}) } });
+    allowPendingReplies(f);
     await f.send('合成 OR 总量');
     const records = f.records();
     assert.equal(records.context.lastActualInput, 20012);
@@ -400,6 +463,7 @@ test('SDK turn aggregates cannot replace the last measured request context', asy
 test('OR fallback attributes each request to its envelope and observed response, independent of SDK policy', async t => {
   for (const responseModel of [undefined, 'deepseek/synthetic-resolved']) {
     const f = fixture(t, () => [limit()], { orModel: 'deepseek/deepseek-chat-v3.1', responseModel, provider: 'Synthetic Upstream' });
+    allowPendingReplies(f);
     assert.equal((await f.send('跨模型家族回退')).state, 'completed');
     assert.equal(f.runner.kind, 'claude-agent-sdk');
     const rows = f.db.prepare("SELECT u.model,p.payload_json FROM usage_observations u JOIN provider_requests p ON p.id=u.request_id WHERE u.source='or_stream'").all() as any[];
@@ -417,6 +481,7 @@ test('OR fallback attributes each request to its envelope and observed response,
 test('background fallback records the actual request model in usage and the existing run', async t => {
   const model = 'deepseek/deepseek-chat-v3.1';
   const f = fixture(t, round => round === 1 ? usageEvents(12, 0, 0) : [limit()], { orModel: model });
+  allowPendingReplies(f);
   await f.send('先建立会话');
   f.backgroundSettings.applyUpdate({ expectedRevision: f.backgroundSettings.revision(), patch: { autonomous_enabled: true, autonomous_daily_cost_cap_usd: 5 } });
   f.settings.set('or_model_price', JSON.stringify({ input_micro_per_token: 1, output_micro_per_token: 1 }));
@@ -435,6 +500,7 @@ test('background fallback records the actual request model in usage and the exis
 test('capacity review fallback uses the actual OR model in quiet usage', async t => {
   const model = 'deepseek/deepseek-chat-v3.1';
   const f = fixture(t, round => round === 1 ? usageEvents(12, 20000, 0) : [limit()], { orModel: model, deferred: true, windows: { soft_limit_tokens: 20000, model_context_capacity: 100000 } });
+  allowPendingReplies(f);
   await f.send('建立已见历史');
   await f.send('触发容量选集');
   const window = f.windows.activeWindow('synthetic')!;
