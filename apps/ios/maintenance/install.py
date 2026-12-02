@@ -36,6 +36,7 @@ def install(device, app):
     project.mkdir()
     shutil.copy2(IOS / "Estomago.xcodeproj/project.pbxproj", project)
     shutil.copy2(IOS / "Build.xcconfig", target)
+    shutil.copy2(IOS / "CallInfo.plist", target)
     runner = ROOT / "renew.py"
     agent = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
     domain = "gui/" + str(os.getuid())
