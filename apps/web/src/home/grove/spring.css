@@ -159,7 +159,6 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 [data-season="summer"] .week-piece [fill="url(#weekday-pigment)"]{opacity:.86}
 [data-season="summer"] .gesture{color:#566e60}
 #journal[data-season="summer"] .mast::before,#journal[data-season="summer"] .month-title::before{background:none}
-#journal[data-season="summer"] .month-title>button #month-name{color:#47766b}
 #journal[data-season="summer"] .month-tools #recent button[aria-current="true"]{background:#527d70;border-color:#527d70;color:#fffcef}
 #journal[data-season="summer"] #month-view{padding-bottom:0}
 @media(max-width:700px) and (orientation:portrait){
@@ -179,8 +178,6 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 #journal[data-season="autumn"] .mast::before{inset:-22px auto auto -35px;width:min(350px,85vw);height:calc(100% + 48px);background:radial-gradient(ellipse closest-side at 46% 50%,#52335582,transparent 100%)}
 #journal[data-season="autumn"] .month-title::before{display:none}
 #journal[data-season="autumn"] .rule{background:linear-gradient(90deg,#ffdfaebf,#e3bb9866 59%,transparent)}
-#journal[data-season="autumn"] .month-title>button #month-name{color:#70416d}
-#journal[data-season="autumn"] .month-title>button #month-name::after{background:linear-gradient(90deg,transparent,#bd814f 22%,#d79a7280 78%,transparent)}
 [data-season="autumn"] .bare-plot{fill:#f9e8cf;stroke:#bea0ad}
 [data-season="autumn"] .bare-highlight{stroke:#fff1d7}
 [data-season="autumn"] .cell .selection{stroke:#9d5b75}
@@ -253,8 +250,6 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 #journal[data-season="winter"] .mast::before{inset:-18px auto auto -18px;width:min(360px,78vw);height:calc(100% + 35px);background:radial-gradient(ellipse closest-side,#fff9e5a8,transparent)}
 #journal[data-season="winter"] .month-title::before{display:none}
 #journal[data-season="winter"] .rule{background:linear-gradient(90deg,#799a8ba3,#a4b8ac55 60%,transparent)}
-#journal[data-season="winter"] .month-title>button #month-name{color:#99534e}
-#journal[data-season="winter"] .month-title>button #month-name::after{background:linear-gradient(90deg,transparent,#b59366 22%,#c5ba9577 80%,transparent)}
 [data-season="winter"] .bare-plot{fill:#f6f4e9;stroke:#aebfbd}
 [data-season="winter"] .bare-highlight{stroke:#fffdf2}
 [data-season="winter"] .cell .selection{stroke:#986357}
@@ -343,3 +338,43 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 }
 
 .edit-date .event-origin{display:block;font-size:.82em;font-weight:normal;line-height:1.25}
+
+/* Ink picked from each watercolor, with enough value contrast against the paper. */
+#journal{--caption-ink:#55714f;--glass-paper:#f0f4e6}
+#journal[data-season="summer"]{--caption-ink:#527784;--glass-paper:#f1f5ef}
+#journal[data-season="autumn"]{--caption-ink:#815e76;--glass-paper:#f9eee9}
+#journal[data-season="winter"]{--caption-ink:#647487;--glass-paper:#f0f2f5}
+#journal[data-season] .month-title :is(#year,#pick,#month-name){
+  color:var(--caption-ink);text-shadow:0 1px 1px #fff6;
+}
+#journal[data-season] #month-name::after{
+  background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--caption-ink) 48%,transparent) 25%,transparent);
+}
+#journal .edit-date{color:var(--text);font-weight:500;line-height:1.25;letter-spacing:0}
+.edit-date time{font:600 1.26em/1.1 "Calendar Brush",var(--script);letter-spacing:.025em}
+.edit-date .edit-weekday{font:500 .87em/1.2 "Yuanti SC","Hiragino Maru Gothic ProN","PingFang SC",sans-serif;margin-inline-start:.55em;letter-spacing:.065em}
+#journal #editor{
+  border:1px solid #fff9;border-radius:19px;background:var(--glass-paper);
+  box-shadow:inset 0 1px 0 #fffc,0 3px 12px -7px #38433257;
+}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  #journal #editor{
+    background:linear-gradient(120deg,#ffffff75,#ffffff1f 58%,#ffffff48),color-mix(in srgb,var(--glass-paper) 25%,transparent);
+    -webkit-backdrop-filter:blur(14px) saturate(125%);backdrop-filter:blur(14px) saturate(125%);
+  }
+}
+@supports (-apple-visual-effect:-apple-system-glass-material-clear){
+  #journal #editor{
+    -webkit-backdrop-filter:none;backdrop-filter:none;background:transparent;
+    -apple-visual-effect:-apple-system-glass-material-clear;
+  }
+}
+@media(prefers-reduced-transparency:reduce){
+  #journal #editor{-apple-visual-effect:none;-webkit-backdrop-filter:none;backdrop-filter:none;background:var(--glass-paper)}
+}
+@media(orientation:portrait) and (max-width:700px) and (max-height:850px){
+  #journal[data-season="spring"] #field{max-height:max(230px,calc(100dvh - 526px));min-height:0}
+}
+@media(min-width:701px) and (min-height:521px){
+  #journal[data-season="spring"] #field{max-height:clamp(240px,calc(100dvh - 418px),625px)}
+}

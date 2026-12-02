@@ -173,14 +173,17 @@ function edit(scroll=false){
   $("edit-category").textContent=type?"更换"+(collection?.labels??springNames)[type]:"";
   $("edit-category").setAttribute("aria-pressed",String(!companionPanel));
   $("companions").setAttribute("aria-pressed",String(companionPanel));
-  $("edit-date").textContent=d?Number(month.slice(5))+"月"+d.number+"日 · 周"+weekdays[d.col]:month.replace("-"," / ");
+  const caption=$("edit-date");
+  caption.textContent=month.replace("-"," / ");
+  if(d){
+    const stamp=document.createElement("time"),weekday=document.createElement("span");
+    stamp.dateTime=d.date;stamp.textContent=Number(month.slice(5))+"."+d.number;
+    weekday.className="edit-weekday";weekday.textContent="周"+weekdays[d.col];
+    caption.replaceChildren(stamp,weekday);
+  }
   if(d&&d.eventCount!==d.memoryCount){
     const note=document.createElement("small");note.className="event-origin";
     note.textContent="按发生日计入 "+d.eventCount+" 段 · 本格按 "+d.memoryCount+" 段显示";$("edit-date").append(note);
-  }
-  if(d?.unverifiedCount){
-    const note=document.createElement("small");note.className="event-origin";
-    note.textContent="含 "+d.unverifiedCount+" 段来源待核实";$("edit-date").append(note);
   }
   if(d?.singleStarts?.length){
     const note=document.createElement("small");note.className="event-origin";

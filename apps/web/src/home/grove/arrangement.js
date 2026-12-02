@@ -1,10 +1,10 @@
-import {aprilPose,headerPins,aprilQuickWidth} from "./april-design.js";
+import {aprilPose,phonePose,headerPins,aprilQuickWidth} from "./april-design.js";
 // Display offsets are relative to the default artwork, shared by months in a
 // viewport profile. Only pointer/keyboard edits persist; the model data is untouched.
 const empty=()=>({x:0,y:0,scale:1,angle:0});
 const bound=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
 const wrapAngle=n=>n>180?n-360:n< -180?n+360:n;
-const pagePieces={title:"calendar 标题",subtitle:"关于我们的月份",divider:"分割线",grid:"整张日期格",materials:"素材替换栏",footer:"底部说明与记录入口"};
+const pagePieces={title:"calendar 标题",subtitle:"关于我们的月份",divider:"分割线",grid:"整张日期格",materials:"素材替换栏",footer:"底部记录入口"};
 const weekNames=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
 export function setupArrangement({view,field,mobile,onEnter}){
@@ -12,7 +12,7 @@ export function setupArrangement({view,field,mobile,onEnter}){
   view.tabIndex=-1;
   const toggle=$("arrange"),panel=$("layout-panel"),target=$("layout-target"),slider=$("layout-size");
   const angleSlider=$("layout-angle");
-  const key=()=>"estomago.calendar.layout.v2."+(mobile.matches?"phone":"wide");
+  const key=()=>"estomago.calendar.layout.v3."+(mobile.matches?"phone":"wide");
   const applied=new Map();
   let values={},profile="",editing=false,selected="year",drag=null;
   function read(){
@@ -22,15 +22,19 @@ export function setupArrangement({view,field,mobile,onEnter}){
     profile=key();values={};applied.clear();
     try{
       const current=localStorage.getItem(profile);
-      const legacy=current===null;
-      const data=JSON.parse(current??localStorage.getItem(profile.replace(".v2.",".v1."))??"{}");
+      const data=JSON.parse(current??localStorage.getItem(profile.replace(".v3.",".v2."))
+        ??localStorage.getItem(profile.replace(".v3.",".v1."))??"{}");
       for(const [id,v] of Object.entries(data||{})){
         if(!v||![v.x,v.y,v.scale].every(Number.isFinite))continue;
-        // The new baseline replaces hand-measured weekday offsets. Other edits,
-        // including weekday size/rotation and all later movements, stay editable.
-        const offset=legacy&&id.startsWith("week-")?(aprilPose[id]??v):v;
-        values[id]={x:offset.x,y:offset.y,scale:bound(v.scale,.5,2),
-          angle:id.startsWith("week-")&&Number.isFinite(v.angle)?bound(v.angle,-180,180):0};
+        const weekday=id.startsWith("week-");
+        // Retire only the old hand-set weekday offsets. New edits are relative
+        // to the projected tile rim, even when the month starts midweek.
+        if(current===null&&weekday){
+          values[id]={...empty(),scale:bound(v.scale,.5,2)};
+        }else{
+          values[id]={x:v.x,y:v.y,scale:bound(v.scale,.5,2),
+            angle:weekday&&Number.isFinite(v.angle)?bound(v.angle,-180,180):0};
+        }
       }
     }catch{}
   }
@@ -41,10 +45,12 @@ export function setupArrangement({view,field,mobile,onEnter}){
     const v=view.getBoundingClientRect(),f=field.getBoundingClientRect();
     return {l:v.left+4,r:v.right-4,t:v.top+4,b:Math.max(f.bottom+13,v.bottom-4,innerHeight-(parseFloat(getComputedStyle($("journal")).paddingBottom)||0)-4),w:v.width,h:Math.max(1,f.bottom-v.top)};
   }
-  const setting=id=>values[id]??aprilPose[id]??empty();
+  const defaults=id=>(mobile.matches?phonePose[id]:null)??aprilPose[id];
+  const setting=id=>values[id]??defaults(id)??empty();
   const incline=id=>Number(node(id)?.dataset.incline??0);
   function correction(id,box,z,scale){
-    if(!id.startsWith("week-")&&mobile.matches&&view.dataset.month==="2026-04")return [0,0];
+    if(id==="materials"&&mobile.matches&&$("sheet").style.getPropertyValue("--weeks")==="6")return [0,-16];
+    if(mobile.matches&&view.dataset.month==="2026-04")return [0,0];
     const base=aprilPose[id]??empty();
     let dx=0,dy=0;
     if(headerPins[id]){
@@ -72,8 +78,10 @@ export function setupArrangement({view,field,mobile,onEnter}){
   }
   function place(id,z){
     const el=node(id);if(!el)return;
-    const value=values[id]??aprilPose[id];
-    if(!value){el.style.removeProperty("transform");applied.delete(id);return;}
+    if(!values[id]&&!defaults(id)&&!id.startsWith("week-")&&id!=="materials"&&id!=="footer"){
+      el.style.removeProperty("transform");applied.delete(id);return;
+    }
+    const value=setting(id);
     const {scale,angle}=value;
     const rotation=wrapAngle(angle+incline(id));
     const shape=(rotation?"rotate("+rotation+"deg) ":"")+"scale("+scale+")";
@@ -83,7 +91,14 @@ export function setupArrangement({view,field,mobile,onEnter}){
     const wide=Object.hasOwn(pagePieces,id)&&r.width>z.w*.68;
     const left=wide?z.l+Math.min(44,r.width/2)-r.right:z.l-r.left;
     const right=wide?z.r-Math.min(44,r.width/2)-r.left:z.r-r.right;
-    const x=bound(ox+value.x*z.w,left,right),y=bound(oy+value.y*z.h,z.t-r.top,Math.max(z.t-r.top,z.b-r.bottom));
+    const x=bound(ox+value.x*z.w,left,right);
+    let bottom=z.b;
+    if(mobile.matches&&(id==="materials"||id==="footer")){
+      const inset=parseFloat(getComputedStyle($("journal")).paddingBottom)||0;
+      bottom=Math.min(bottom,innerHeight-inset-6);
+      if(id==="materials")bottom-=$("gesture").offsetHeight+8;
+    }
+    const y=bound(oy+value.y*z.h,z.t-r.top,Math.max(z.t-r.top,bottom-r.bottom));
     let factorX=1,factorY=1;
     if(el instanceof SVGElement){
       const matrix=el.ownerSVGElement.getScreenCTM();
@@ -148,7 +163,13 @@ export function setupArrangement({view,field,mobile,onEnter}){
     if(id==="recent")for(const el of $("recent").children)place(el.dataset.piece,z);
     syncSelection();
   }
-  function select(id){selected=id;syncSelection();}
+  function select(id){
+    selected=id;syncSelection();
+    if(id==="materials"&&editing&&panel.dataset.dock!=="top"){
+      const bar=$("editor").getBoundingClientRect(),tools=panel.getBoundingClientRect();
+      if(bar.bottom>tools.top&&bar.top<tools.bottom)$("layout-dock").click();
+    }
+  }
   function finish(){
     if(drag){const pid=drag.pid;drag=null;if(view.hasPointerCapture(pid))view.releasePointerCapture(pid);}
     if(editing)persist();
@@ -210,6 +231,10 @@ export function setupArrangement({view,field,mobile,onEnter}){
     if(e.key==="Enter"||e.key===" ")e.preventDefault();
     e.stopImmediatePropagation();
   },true);
+  // Selecting another date can change the height of the shelf independently of the grid.
+  new ResizeObserver(()=>{
+    if(!view.hidden&&field.clientWidth){const z=zone();place("materials",z);place("footer",z);}
+  }).observe($("editor"));
   window.addEventListener("resize",refresh);
   document.fonts.ready.then(refresh);
   return {refresh,finish,open(){if(!editing)toggle.click();}};

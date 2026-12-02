@@ -2,7 +2,6 @@ import {groundCover,groundCoverSvg} from "./ground-cover.js";
 import {plotBaseSvg} from "./grove.js";
 import {snowWashes} from "./snowfield.js";
 import {collectionFor,companionIndex} from "./seasons.js";
-import {weekdayDateGap,aprilIncline,aprilPose} from "./april-design.js";
 import {spanArt,spanPlacement,spanInkClip} from "./spring-spans.js";
 import {weekdays,tier} from "./calendar.js";
 import {specimen,companionBeds} from "./art.js";
@@ -19,10 +18,10 @@ const weekdayHeadings=[
 function weekdayWash(left,right,y,h){
   const w=right-left;
   const point=(u,v)=>xy([left+w*u,y+h*v]);
-  const edge=`M${point(0,-.30)} Q${point(.15,-.56)} ${point(.45,-.47)}
-    T${point(.997,-.43)} L${point(.985,-.25)} L${point(1,-.18)}
-    L${point(.995,.36)} Q${point(.77,.50)} ${point(.50,.42)}
-    T${point(.015,.48)} L${point(0,.34)} L${point(.009,.21)} Z`;
+  const edge=`M${point(0,-.30)} Q${point(.18,-.54)} ${point(.44,-.46)}
+    T${point(.985,-.42)} L${point(1,-.25)} L${point(.993,.06)} L${point(1,.30)}
+    Q${point(.82,.54)} ${point(.56,.46)} T${point(.015,.42)}
+    L${point(0,.25)} L${point(.007,-.06)} Z`;
   return `<path aria-hidden="true" pointer-events="none" d="${edge}" fill="url(#weekday-pigment)"/>`;
 }
 export function paintedPlot(world,day,pose){
@@ -44,23 +43,17 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
   const buttons=[];
   const weeks=Array.from({length:layout.rows},()=>({strokes:[],washes:[],buttons:[],figures:[],landscapes:[],crossings:[]}));
   // Use each column's first legal date, including partial opening weeks.
-  // Put the weekday directly above the numeral using a stable screen-space gap.
   buttons.push(`<defs><linearGradient id="weekday-pigment"><stop stop-color="#f4e4b1" stop-opacity=".22"/><stop offset=".09" stop-color="#f8e8bc" stop-opacity=".64"/><stop offset=".62" stop-color="#f4e5b5" stop-opacity=".57"/><stop offset=".93" stop-color="#f7e9c4" stop-opacity=".61"/><stop offset="1" stop-color="#f4e4b1" stop-opacity=".19"/></linearGradient></defs>`);
-  const width=board.getBoundingClientRect().width,scaleY=board.getScreenCTM()?.d||1;
-  const gap=weekdayDateGap(width,mobile)/scaleY;
   const collection=collectionFor(period);
-  // Measured from the top rim of the five-row summer board, in CSS pixels
-  // at the reference widths. Keep this clearance even in six-row months.
-  const rimGap=width*(mobile?43/430:57/1070)/scaleY;
+  // All seven paper strips share a clearance above the first tile in their
+  // column. Use the painted outline, including its inset, in board space.
+  const rimGap=Math.round(mobile?46*w/430:57*w/1070);
   weekdays.forEach((name,col)=>{
-    const [word,inkOffset]=weekdayHeadings[col],firstRow=layout.columnRanges[col].firstRow;
-    const first={col,row:firstRow},[a,b]=world.points(first);
-    const [dateX,dateY]=world.label(first);
-    const x=collection?(a[0]+b[0])/2:dateX;
-    const y=collection?(a[1]+b[1])/2-rimGap:dateY-gap;
+    const [word,inkOffset]=weekdayHeadings[col],row=layout.columnRanges[col].firstRow;
+    const [a,b]=world.points({col,row},0,.016);
+    const x=(a[0]+b[0])/2,y=(a[1]+b[1])/2-rimGap;
     const halfWidth=(b[0]-a[0])*.47;
-    const laneAngle=Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI;
-    const incline=laneAngle-(collection?aprilPose["week-"+col].angle:aprilIncline);
+    const incline=Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI;
     const left=x-halfWidth,right=x+halfWidth;
     const hitWidth=Math.max(30,Math.min(right-left,52)),hitHeight=mobile?32:34;
     buttons.push(`<g data-piece="week-${col}" data-incline="${f(incline)}" class="week-piece" style="transform-origin:${f(x)}px ${f(y)}px">
