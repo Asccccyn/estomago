@@ -48,7 +48,7 @@ import { dsSessionId, buildDeepSeekPayload } from './runner-deepseek.ts';
 import { buildOrPayload, withoutCacheMarkers, type OrMessage } from './or-payload.ts';
 import { planBoundaries, tailBoundaryOf, fixedSystemCount } from './cache-plan.ts';
 import { contextFingerprintJson, contextFingerprintOf } from './context-fingerprint.ts';
-import type { WindowTrajectoryService } from './window-trajectory.ts';
+import { retainPublicationReceipts, type WindowTrajectoryService } from './window-trajectory.ts';
 import type { HostToolSpec } from '../capabilities/contracts.ts';
 import { buildDeferredTools, buildDirectTools, freezeWindowTools, effectiveToolName, toolsetForTask } from './tool-discovery.ts';
 import { compactUnsentToolResults } from './tool-result-retention.ts';
@@ -1158,7 +1158,8 @@ export class TurnSupervisor {
           }
           // Stored redacted image payloads cannot be compared as exact wire bytes.
           if (!hasStorageImageRedaction(recorded)) {
-            previousPayload = projectModelHistory(recorded as Record<string, unknown> & { messages: OrMessage[] });
+            // Compare with the same publication receipts as the retained trajectory.
+            previousPayload = projectModelHistory({ ...recorded, messages: retainPublicationReceipts(recorded.messages as OrMessage[]) });
             // Only the retired binding surface may disappear from a legacy
             // provider tool list. The recorded wire and message prefix stay intact.
             if (Array.isArray(previousPayload.tools)) previousPayload = {

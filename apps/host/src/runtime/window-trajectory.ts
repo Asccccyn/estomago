@@ -11,6 +11,36 @@ import type { ManifestEntry } from '../context/review-policy.ts';
 
 export type TrajectoryRow = { windowId: string; messages: OrMessage[]; lastBoundary: PrevBoundary | null; manifest: ManifestEntry[] | null; pendingManifest: ManifestEntry[] }; // manifest=null：v11 前旧行未知（F27：不当作空清单）
 
+/** A publication may be withdrawn after a draw. The live tool result is
+ * available to that draw, while every subsequent turn replays only its receipt. */
+export function retainPublicationReceipts(messages: OrMessage[]): OrMessage[] {
+  const receipt = (text: string, id: string): string => {
+    if (!text.includes('"ext:living-room"')) return text;
+    try {
+      const card = JSON.parse(text)?.heartbeat_card;
+      if (card?.operation_id === id && card.source_kind === 'ext:living-room') {
+        return JSON.stringify({ heartbeat_card_reference: { operation_id:id, card_number:card.card_number, source_kind:'ext:living-room' } });
+      }
+    } catch { /* Other tool results retain their original representation. */ }
+    return text;
+  };
+  return messages.map(message => {
+    if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') return message;
+    const id = message.tool_call_id;
+    if (typeof message.content === 'string') {
+      const content = receipt(message.content, id);
+      return content === message.content ? message : { ...message, content };
+    }
+    if (!Array.isArray(message.content)) return message;
+    const content = message.content.map(block => {
+      if (block.type !== 'text' || typeof block.text !== 'string') return block;
+      const text = receipt(block.text, id);
+      return text === block.text ? block : { ...block, text };
+    });
+    return { ...message, content };
+  });
+}
+
 export class WindowTrajectoryService {
   private db: Db;
   constructor(db: Db) {
@@ -25,7 +55,7 @@ export class WindowTrajectoryService {
     const manifest = row.manifest_json === null ? null : (JSON.parse(row.manifest_json) as ManifestEntry[]);
     return {
       windowId,
-      messages: JSON.parse(row.messages_json) as OrMessage[],
+      messages: retainPublicationReceipts(JSON.parse(row.messages_json) as OrMessage[]),
       lastBoundary: row.last_boundary_json ? (JSON.parse(row.last_boundary_json) as PrevBoundary) : null,
       manifest: manifest?.filter(entry => entry.pending_dispatch !== true) ?? null,
       pendingManifest: manifest?.filter(entry => entry.pending_dispatch === true) ?? [],
@@ -55,7 +85,7 @@ export class WindowTrajectoryService {
     if (this.forWindow(windowId) !== null) return;
     tx(this.db, () => {
       this.db.prepare('INSERT INTO window_trajectories(window_id, messages_json, last_boundary_json, manifest_json, updated_at) VALUES (?,?,NULL,?,?)')
-        .run(windowId, JSON.stringify(messages), JSON.stringify(manifest), new Date().toISOString());
+        .run(windowId, JSON.stringify(retainPublicationReceipts(messages)), JSON.stringify(manifest), new Date().toISOString());
     });
   }
 
@@ -66,7 +96,7 @@ export class WindowTrajectoryService {
     const exists = db.prepare('SELECT 1 AS x FROM window_trajectories WHERE window_id = ?').get(windowId);
     if (exists) return;
     db.prepare('INSERT INTO window_trajectories(window_id, messages_json, last_boundary_json, manifest_json, updated_at) VALUES (?,?,NULL,?,?)')
-      .run(windowId, JSON.stringify(messages), JSON.stringify(manifest), new Date().toISOString());
+      .run(windowId, JSON.stringify(retainPublicationReceipts(messages)), JSON.stringify(manifest), new Date().toISOString());
   }
 
   /** 审计 F27：只为旧轨迹行回填重建出的 manifest（不动消息/边界） */
@@ -81,7 +111,7 @@ export class WindowTrajectoryService {
   replace(windowId: string, messages: OrMessage[], lastBoundary: PrevBoundary | null, manifest: ManifestEntry[], record?: (db: Db) => void): void {
     tx(this.db, () => {
       const updated = this.db.prepare('UPDATE window_trajectories SET messages_json = ?, last_boundary_json = ?, manifest_json = ?, updated_at = ? WHERE window_id = ?')
-        .run(JSON.stringify(messages), lastBoundary ? JSON.stringify(lastBoundary) : null, JSON.stringify(manifest), new Date().toISOString(), windowId);
+        .run(JSON.stringify(retainPublicationReceipts(messages)), lastBoundary ? JSON.stringify(lastBoundary) : null, JSON.stringify(manifest), new Date().toISOString(), windowId);
       if (record) {
         if (Number(updated.changes) !== 1) throw new Error('BACKGROUND_TRAJECTORY_MISSING');
         record(this.db);

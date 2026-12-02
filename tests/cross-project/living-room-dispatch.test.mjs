@@ -130,11 +130,13 @@ for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first',
     host = await Host.create({ stateRoot: estRoot, config, logDir: null, bind: '127.0.0.1', port: 0, runnerOverride: runner });
     makeFixtureToolsResident(host.db, ['heartbeat_draw', 'background_complete']);
     await host.start();
-    const estBase = 'http://127.0.0.1:' + host.port;
     const hostCredential = fs.readFileSync(path.join(estRoot, 'config/auth.token'), 'utf8').trim();
-    const hostWrite = (route, method, data, key) => fetchClient(estBase + '/api/v1' + route, { method,
-      headers: { Authorization: 'Bearer ' + hostCredential, Origin: estBase, 'Content-Type': 'application/json',
-        'Idempotency-Key': key, 'If-Match': '"0"' }, body: JSON.stringify(data) });
+    const hostWrite = (route, method, data, key) => {
+      const estBase = 'http://127.0.0.1:' + host.port;
+      return fetchClient(estBase + '/api/v1' + route, { method,
+        headers: { Authorization: 'Bearer ' + hostCredential, Origin: estBase, 'Content-Type': 'application/json',
+          'Idempotency-Key': key, 'If-Match': '"0"' }, body: JSON.stringify(data) });
+    };
     const settings = await hostWrite('/background/settings', 'PUT',
       { keepwarm: { enabled: true, include_living_room: true, daily_cost_cap_usd: 5 } }, 'set-keepwarm');
     assert.equal(settings.status, 200);
@@ -176,6 +178,16 @@ for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first',
       assert.equal(wire.filter(request => request.includes(marker)).length, 1);
       assert.equal(drawState, 'delivered');
       assert.equal((await withdraw()).body.entry.scope, 'self');
+      const oldRequests = wire.length;
+      const following = await hostWrite('/conversations/primary/messages', 'POST',
+        { content: '撤回后的测试回合', client_message_id: 'after-withdraw' }, 'after-withdraw');
+      assert.ok(following.ok);
+      await host.supervisor.waitIdle();
+      assert.ok(wire.length > oldRequests, 'the following chat reached the transport');
+      assert.ok(wire.slice(oldRequests).every(request => !request.includes(marker)));
+      const window = host.windows.activeWindow('primary');
+      const stored = host.db.prepare('SELECT messages_json FROM window_trajectories WHERE window_id=?').get(window.id);
+      assert.ok(stored && !stored.messages_json.includes(marker));
     } else {
       assert.ok(wire.every(request => !request.includes(marker)));
       assert.equal(drawState, 'rejected');
