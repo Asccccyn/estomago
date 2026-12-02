@@ -424,6 +424,8 @@ export function registerMemoryCapabilities(registry: { register(d: CapabilityDes
   registry.register(toolCapability({
     owner: 'memory',
     id: 'memory_hold', baselineOrder: 1, definition: memoryHoldDefinition, memoryOnlyAllowed: true, label: '写记忆',
+    // Mariposa 的写入只访问自有存储，写后语义索引由本地 MLX 执行。
+    free: true,
     heartbeatAction: 'memory_hold',
     run: (input: Record<string, unknown>, ctx) => svc.memoryHold(input as never, ctx),
     toModel: (value, input) => projectMemoryToolResult('memory_hold', input as Record<string, unknown>, value as Record<string, unknown>),

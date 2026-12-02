@@ -144,6 +144,8 @@ export function registerContentCapabilities(registry: { register(d: CapabilityDe
   registry.register(toolCapability({
     owner: 'content',
     id: 'content_post_create', baselineOrder: 16, definition: () => CONTENTPOSTCREATE_DEFINITION, memoryOnlyAllowed: false, label: '发作品',
+    // 附件必须已经存在，此工具只写作品并绑定资产引用。
+    free: true,
     heartbeatAction: 'post',
     // The registered parser has already checked the window's frozen schema.
     // Old windows still supply body; new ones supply text. Content owns body.

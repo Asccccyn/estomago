@@ -475,7 +475,7 @@ test('heartbeat feed preserves a memory creation and reports its edits by outcom
     return { ok: true, result: { memory_id: memoryId, version: ++version } };
   };
   db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('background_tool_prices',?,?)")
-    .run(JSON.stringify({ memory_hold: { max_cost_micro_usd: 1 }, memory_update: { max_cost_micro_usd: 1 } }), new Date().toISOString());
+    .run(JSON.stringify({ memory_update: { max_cost_micro_usd: 1 } }), new Date().toISOString());
   const edit = (id: string, expected_version: number): Reply => ({ tool: 'memory_update', id,
     args: { memory_id: memoryId, expected_version, text: privateText } });
   ctx.elapsed();
@@ -671,8 +671,6 @@ test(ACTION_CRASH_TEST, async t => {
       return { ok: true, result: { operation_id: args.operation_id, memory_id: 'fixture-crash-memory', version: 1,
         binding_ids: [], committed_at: new Date().toISOString(), commit_observed_at: new Date().toISOString() } };
     };
-    db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('background_tool_prices',?,?)")
-      .run(JSON.stringify({ memory_hold: { max_cost_micro_usd: 1 } }), new Date().toISOString());
     ctx.elapsed();
     const exec = db.exec.bind(db);
     t.mock.method(db, 'exec', (sql: string) => {
@@ -1158,8 +1156,6 @@ test('T-B02/T-D01: 抽卡之后在同一逻辑轮里继续发话、写记忆、�
     return { ok: true, result: { operation_id: args.operation_id, memory_id: memoryId, version: 1,
       binding_ids: [], committed_at: new Date().toISOString(), commit_observed_at: new Date().toISOString() } };
   };
-  db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('background_tool_prices',?,?)")
-    .run(JSON.stringify({ memory_hold: { max_cost_micro_usd: 1 } }), new Date().toISOString());
   ctx.elapsed();
   const first = '回应卡面的第一句。';
   const second = '随后另起的一句。';

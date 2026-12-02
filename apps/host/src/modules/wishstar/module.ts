@@ -227,6 +227,7 @@ export function registerWishstarCapabilities(registry: { register(d: CapabilityD
   }));
   registry.register(toolCapability({
     owner: 'wishstar', id: 'wishstar_reply_star', group: 'D', baselineOrder: 62,
+    free: true,
     heartbeatAction: 'star_reply',
     memoryOnlyAllowed: false, label: '回应抽到的许愿星',
     definition: { type: 'function', function: {
@@ -244,6 +245,7 @@ export function registerWishstarCapabilities(registry: { register(d: CapabilityD
   registry.register(toolCapability({
     owner: 'wishstar',
     id: 'wishstar_write_star', baselineOrder: 35, definition: () => WISHSTARWRITESTAR_DEFINITION, memoryOnlyAllowed: false, label: '往许愿星写了一颗星',
+    free: true,
     heartbeatAction: 'star_write',
     run: (input: Record<string, unknown>, ctx) => service.wishstarTool('wishstar_write_star', input, ctx),
     toModel: (value) => projectWishstarToolResult('wishstar_write_star',value as Record<string,unknown>),

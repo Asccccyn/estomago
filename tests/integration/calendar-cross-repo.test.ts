@@ -405,11 +405,11 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   freezeWindowTools(db, windowId, registry.currentCatalog(), 'direct', { diary_read: 'C', diary_write: 'C', diary_pin: 'C' });
   const ctx = { roomId, windowId, turnId: null, requestId: 'diary-cross-request', toolCallId: 'diary-call', activeReviewId: null, purpose: 'chat' as const, seenSequence: 0, seenMessages: [] };
   const call = async (name: string, args: Record<string, unknown>) => {
-    if (name.startsWith('diary_')) {
-      const definition = await tools.execute('tool_define', { name }, ctx);
-      assert.ok(definition.ok, JSON.stringify(definition.output));
-    }
-    return tools.execute(name, args, ctx);
+    if (!name.startsWith('diary_')) return tools.execute('tool_invoke', { name, arguments: args }, ctx);
+    const definition = await tools.execute('tool_define', { name }, ctx);
+    assert.ok(definition.ok, JSON.stringify(definition.output));
+    assert.equal(typeof definition.output.definition_id, 'string');
+    return tools.execute('tool_invoke', { name, definition_id: definition.output.definition_id, arguments: args }, ctx);
   };
   const owner = async (method: string, suffix: string, payload: Record<string, unknown>, key: string, status = 200, origin = eBase) => {
     const response = await fetch(`${eBase}/api/v1/calendar/diary${suffix}`, { method,
@@ -639,10 +639,11 @@ test('独立日记心跳交付 30 KB：校验与预算拒绝保留未读，确�
   await resumed.stopDiaryReads();
 
   const dispatch = { ...ctx, remainingResultBytes: () => 100_000 };
-  const call = (toolCallId: string, args: Record<string, unknown>) =>
-    tools.execute('diary_delete', args, { ...dispatch, toolCallId });
   const discovery = await tools.execute('tool_define', { name: 'diary_delete' }, { ...dispatch, toolCallId: 'definition' });
   assert.ok(discovery.ok, JSON.stringify(discovery.output));
+  assert.equal(typeof discovery.output.definition_id, 'string');
+  const call = (toolCallId: string, args: Record<string, unknown>) =>
+    tools.execute('tool_invoke', { name: 'diary_delete', definition_id: discovery.output.definition_id, arguments: args }, { ...dispatch, toolCallId });
   const listed = await call('lookup', { action: 'requests' });
   assert.ok(listed.ok, JSON.stringify(listed.output));
   const fact = (id: string) => {

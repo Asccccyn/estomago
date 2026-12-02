@@ -14,6 +14,8 @@ Mariposa 保存日记正本。2026-12-01 15:30 PST 起，生产使用 Mariposa v
 
 ## 接口与模型入口
 
+模型在需要发现日记工具时，通过 `tool_define` 取得参数定义，再使用 `tool_invoke` 传入工具名、`definition_id` 和 `arguments`。若当前模型请求已经直接提供该日记工具，则可按该请求的工具定义调用。
+
 | estómago 入口 | Mariposa 能力 | 约束 |
 | --- | --- | --- |
 | `GET /api/v1/calendar/diary` | `memory.diary.owner.list` | 支持 `author`、`pinned`、`unread_only` 与游标分页，返回 `pin_summary` 及宿主用户侧已读态 |
