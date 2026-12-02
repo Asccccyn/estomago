@@ -1,4 +1,17 @@
 (() => {
+  const back = document.querySelector('a.calendar-return');
+  if (back) {
+    const season = new URLSearchParams(location.search).get('season');
+    if (['spring', 'summer', 'autumn', 'winter'].includes(season)) back.search = '?season=' + season;
+    const from = document.referrer && new URL(document.referrer);
+    if (from && from.origin === location.origin && ['/', '/home', '/home/', '/home/index.html'].includes(from.pathname) && history.length > 1) {
+      back.addEventListener('click', event => {
+        if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        history.back();
+      });
+    }
+  }
   const previews = ['calendar', 'anniversaries', 'voice', 'upstairs', 'radio', 'cinema', 'else', 'admin'];
   document.addEventListener('home:action', event => {
     if (event.defaultPrevented) return;

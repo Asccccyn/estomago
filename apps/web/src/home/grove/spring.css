@@ -385,3 +385,26 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 .layout-period input{max-width:33vw;text-align:center}
 #layout-storage{font-size:11px;color:#4c6653}
 #layout-panel:has(#sim-months) .layout-period nav{display:none}
+
+/* Shared spacing belongs to the calendar; month-specific poses move its anchors. */
+#journal #recent{
+  display:flex;align-items:center;gap:6px;width:max-content;padding:0;border:0;
+  background:none;box-shadow:none;pointer-events:auto;
+}
+#journal #recent::before{display:none}
+#journal #recent button{width:29px;height:29px;flex:0 0 29px;margin:0;padding:0;transform:none;display:grid;place-items:center}
+#journal #editor{
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:36px minmax(0,1fr);
+  align-items:stretch;gap:2px;box-sizing:border-box;position:relative;
+  width:min(90%,895px);max-width:none;height:112px;min-height:112px;
+  margin-inline:auto;padding:6px 12px 7px;
+}
+#journal #editor .editing-head{display:flex;align-items:center;justify-content:space-between;grid-area:1/1}
+#journal #editor .edit-date{max-height:36px;min-width:0;overflow-y:auto}
+#journal #editor .swatches{display:flex;align-items:center;grid-area:2/1;margin:0;padding:0;overflow-x:auto;overflow-y:hidden}
+#journal #editor .swatch{display:flex;align-items:center;justify-content:center;flex:0 0 auto;min-width:52px;padding:1px 5px 3px}
+#journal #editor .swatch svg{width:39px;height:36px}
+#journal #editor .swatch span{white-space:nowrap}
+#journal #editor .sample:hover{background:transparent}
+
+.calendar-return{text-decoration:none;-webkit-tap-highlight-color:transparent}

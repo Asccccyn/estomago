@@ -1,11 +1,11 @@
 import {shiftMonth,validMonth} from "./calendar.js";
-import {aprilPose,phonePose,headerPins,aprilQuickWidth} from "./april-design.js";
+import {aprilPose,phonePose,headerPins} from "./april-design.js";
 // A draft belongs to the displayed year/month and viewport. The legacy shared
 // preferences are a read-only starting point for devices upgrading in place.
 const empty=()=>({x:0,y:0,scale:1,angle:0});
 const bound=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
 const wrapAngle=n=>n>180?n-360:n< -180?n+360:n;
-const pagePieces={title:"calendar 标题",subtitle:"关于我们的月份",divider:"分割线",grid:"整张日期格",materials:"素材替换栏",footer:"底部记录入口"};
+const pagePieces={title:"calendar 标题",subtitle:"关于我们的月份",divider:"分割线",grid:"整张日期格",footer:"底部记录入口"};
 const weekNames=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
 export function setupArrangement({view,field,mobile,onMonth,onEnter}){
@@ -83,7 +83,6 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
   const setting=id=>values[id]??defaults(id)??empty();
   const incline=id=>Number(node(id)?.dataset.incline??0);
   function correction(id,box,z,scale){
-    if(id==="materials"&&mobile.matches&&$("sheet").style.getPropertyValue("--weeks")==="6")return [0,-16];
     if(mobile.matches&&view.dataset.month==="2026-04")return [0,0];
     const base=aprilPose[id]??empty();
     let dx=0,dy=0;
@@ -91,28 +90,30 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
       const pin=headerPins[id],monthView=view.getBoundingClientRect(),controls=$("sheet").querySelector(".controls");
       const em=parseFloat(getComputedStyle($("year")).fontSize);
       const defaultW=box.width*base.scale/scale,defaultH=box.height*base.scale/scale;
-      const belowMonth=id==="recent"&&getComputedStyle(view).getPropertyValue("--recent-below-month").trim()==="1";
-      const anchor=belowMonth?$("pick").getBoundingClientRect():null;
       const inline=getComputedStyle(view).getPropertyValue("--inline-month").trim()==="1";
       const yearBox=inline?$("year").getBoundingClientRect():null;
-      let cx=anchor?anchor.left+defaultW/2:id==="recent"?monthView.right-pin.margin*z.w-defaultW/2:monthView.left+pin.margin*z.w+defaultW/2;
+      let cx=monthView.left+pin.margin*z.w+defaultW/2;
       if(inline&&id==="month")cx=yearBox.right+9+defaultW/2;
-      if(inline&&id==="recent")cx=yearBox.left+defaultW/2;
       dx=cx-(box.left+box.width/2);
-      let top=anchor?anchor.bottom+8:controls.getBoundingClientRect().top+pin.top*em;
+      let top=controls.getBoundingClientRect().top+pin.top*em;
       if(inline&&id==="month")top=yearBox.bottom-defaultH*.82;
-      if(inline&&id==="recent")top=$("pick").getBoundingClientRect().bottom+4;
       dy=top+defaultH/2-(box.top+box.height/2);
-    }else if(id.startsWith("quick-")){
-      const ratio=$("recent").getBoundingClientRect().width/aprilQuickWidth;
-      dx=base.x*430*ratio;dy=base.y*607.6*ratio;
     }
     // Weekday anchors are already expressed in the current month's plot coordinates.
     return [dx-base.x*z.w,dy-base.y*z.h];
   }
   function place(id,z){
     const el=node(id);if(!el)return;
-    if(!values[id]&&!defaults(id)&&!id.startsWith("week-")&&id!=="materials"&&id!=="footer"){
+    if(id.startsWith("week-")){
+      const value=setting(id),cy=Number(el.dataset.cy),cx=Number(el.dataset.cx);
+      const boardScale=el.ownerSVGElement.getScreenCTM()?.d||1;
+      el.style.transform="translateY("+value.y*z.h/boardScale+"px)";
+      el.querySelector(".week-ink").setAttribute("transform",
+        `translate(${cx} ${cy}) rotate(${incline(id)+value.angle}) scale(${value.scale}) translate(${-cx} ${-cy})`);
+      applied.set(id,{...value,x:0});
+      return;
+    }
+    if(!values[id]&&!defaults(id)&&id!=="footer"){
       el.style.removeProperty("transform");applied.delete(id);return;
     }
     const value=setting(id);
@@ -127,27 +128,20 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
     const right=wide?z.r-Math.min(44,r.width/2)-r.left:z.r-r.right;
     const x=bound(ox+value.x*z.w,left,right);
     let bottom=z.b;
-    if(mobile.matches&&(id==="materials"||id==="footer")){
+    if(mobile.matches&&id==="footer"){
       const inset=parseFloat(getComputedStyle($("journal")).paddingBottom)||0;
       bottom=Math.min(bottom,innerHeight-inset-6);
-      if(id==="materials")bottom-=$("gesture").offsetHeight+8;
     }
     const y=bound(oy+value.y*z.h,z.t-r.top,Math.max(z.t-r.top,bottom-r.bottom));
-    let factorX=1,factorY=1;
-    if(el instanceof SVGElement){
-      const matrix=el.ownerSVGElement.getScreenCTM();
-      if(matrix){factorX=matrix.a;factorY=matrix.d;}
-    }else if(id.startsWith("quick-"))factorX=factorY=setting("recent").scale;
-    el.style.transform="translate("+x/factorX+"px,"+y/factorY+"px) "+shape;
+    el.style.transform=`translate(${x}px,${y}px) `+shape;
     applied.set(id,{x:(x-ox)/z.w,y:(y-oy)/z.h,scale,angle});
   }
   function label(id){
     if(pagePieces[id])return pagePieces[id];
     if(id==="year")return "年份 · "+$("year").textContent;
     if(id==="month")return "月份 · "+$("month-name").textContent;
-    if(id==="recent")return "三个换月按钮";
     if(id.startsWith("week-"))return weekNames[Number(id.slice(5))];
-    return (node(id)?.textContent.trim()??"")+" 月按钮";
+    return id;
   }
   function syncSelection(){
     const scale=setting(selected).scale;
@@ -158,14 +152,56 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
     $("layout-degrees").textContent=angleSlider.value+"°";
     for(const el of view.querySelectorAll("[data-piece]"))el.classList.toggle("piece-selected",editing&&el.dataset.piece===selected);
   }
+  // Use the painted word's ink box: the line box also includes space for
+  // ascenders and descenders that this particular month may not contain.
+  const pen=document.createElement("canvas").getContext("2d");
+  function monthInkMiddle(){
+    const word=$("month-name"),style=getComputedStyle(word),box=word.getBoundingClientRect();
+    pen.font=style.fontWeight+" "+style.fontSize+" "+style.fontFamily;
+    const m=pen.measureText(word.textContent);
+    const dy=(m.fontBoundingBoxAscent-m.fontBoundingBoxDescent
+      -m.actualBoundingBoxAscent+m.actualBoundingBoxDescent)/2;
+    return box.top+box.height/2+(Number.isFinite(dy)?dy*new DOMMatrix(getComputedStyle($("pick")).transform).d:0);
+  }
+  function alignMonths(){
+    const nav=$("recent"),page=view.getBoundingClientRect();
+    nav.style.transform="";
+    const box=nav.getBoundingClientRect(),inset=Math.min(32,Math.round(page.width*.05));
+    const navLeft=page.right-inset-box.width,pick=$("pick"),caption=pick.getBoundingClientRect();
+    const limit=navLeft-8;
+    if(caption.right>limit){
+      // Fit the longer English names between their saved anchor and the
+      // button row. Only consume space when the two would actually overlap.
+      const left=Math.min(caption.left,limit-Math.min(caption.width,68));
+      const ratio=Math.min(1,(limit-left)/caption.width);
+      const matrix=new DOMMatrix(getComputedStyle(pick).transform);
+      matrix.a*=ratio;matrix.d*=ratio;
+      matrix.e+=left-caption.left-(1-ratio)*caption.width/2;
+      pick.style.transform=matrix.toString();
+    }
+    nav.style.transform=`translate(${page.right-inset-box.right}px,${monthInkMiddle()-box.top-box.height/2}px)`;
+  }
+  function alignShelf(){
+    const shelf=$("editor"),board=$("board"),matrix=board.getScreenCTM();
+    if(!matrix||!board.dataset.floorBottom)return;
+    const baseY=Number(board.dataset.floorBottom)*matrix.d+matrix.f;
+    shelf.style.transform="";
+    const box=shelf.getBoundingClientRect();
+    shelf.style.transform=`translateY(${baseY+16-box.top}px)`;
+    const foot=$("gesture"),footBox=foot.getBoundingClientRect(),bottom=baseY+16+box.height;
+    if(footBox.top<bottom+6){
+      const adjustment=new DOMMatrix(getComputedStyle(foot).transform==="none"?undefined:getComputedStyle(foot).transform);
+      adjustment.f+=bottom+6-footBox.top;foot.style.transform=adjustment.toString();
+    }
+  }
   function refresh(){
     read();if(view.hidden||!field.clientWidth)return;
     const keys=ids();
     field.style.removeProperty("margin-top");
     let z=zone();
-    $("recent").classList.toggle("loose",keys.some(id=>id.startsWith("quick-")&&(values[id]??aprilPose[id])));
     view.classList.add("layout-custom");
     for(const id of keys)place(id,z);
+    alignMonths();
     if(!(mobile.matches&&view.dataset.month==="2026-04")){
       // Long month names can extend over the first real weekday in a short
       // opening week. Leave room for the ink and its underline above the field.
@@ -180,11 +216,12 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
       }
       if(gap>0&&gap<60){
         field.style.marginTop=Math.ceil(gap)+"px";
-        z=zone();for(const id of keys)place(id,z);
+        z=zone();for(const id of keys)place(id,z);alignMonths();
       }
     }
+    alignShelf();
     if(editing){
-      const order=["title","subtitle","divider","year","month","recent","quick-0","quick-1","quick-2","grid",...weekNames.map((_,i)=>"week-"+i),"materials","footer"];
+      const order=["title","subtitle","divider","year","month","grid",...weekNames.map((_,i)=>"week-"+i),"footer"];
       target.replaceChildren(...order.map(id=>new Option(label(id),id)));syncSelection();
     }
   }
@@ -193,17 +230,14 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
     values[id]=value;dirty=true;
     if(storageStatus)storageStatus.textContent="正在调整";
     view.classList.add("layout-custom");
-    if(id.startsWith("quick-"))$("recent").classList.add("loose");
     place(id,z);values[id]=applied.get(id)??value;
-    if(id==="recent")for(const el of $("recent").children)place(el.dataset.piece,z);
+    if(id==="month"||id==="year")alignMonths();
+    if(id==="grid"||id==="footer"){if(id==="grid")place("footer",z);alignShelf();}
     syncSelection();
   }
   function select(id){
     selected=id;syncSelection();
-    if(id==="materials"&&editing&&panel.dataset.dock!=="top"){
-      const bar=$("editor").getBoundingClientRect(),tools=panel.getBoundingClientRect();
-      if(bar.bottom>tools.top&&bar.top<tools.bottom)$("layout-dock").click();
-    }
+
   }
   function finish(){
     if(drag){const pid=drag.pid;drag=null;if(view.hasPointerCapture(pid))view.releasePointerCapture(pid);}
@@ -266,10 +300,6 @@ export function setupArrangement({view,field,mobile,onMonth,onEnter}){
     if(e.key==="Enter"||e.key===" ")e.preventDefault();
     e.stopImmediatePropagation();
   },true);
-  // Selecting another date can change the height of the shelf independently of the grid.
-  new ResizeObserver(()=>{
-    if(!view.hidden&&field.clientWidth){const z=zone();place("materials",z);place("footer",z);}
-  }).observe($("editor"));
   window.addEventListener("resize",refresh);
   document.fonts.ready.then(refresh);
   return {refresh,finish,open(){if(!editing)toggle.click();}};

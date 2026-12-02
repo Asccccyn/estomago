@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#bcdbd1">
   <title>calendar · 关于我们的四月</title>
-  <link rel="stylesheet" href="/home/grove/spring.css?layout=4">
-  <script type="module" src="/home/grove/main.js?layout=4"></script>
+  <link rel="stylesheet" href="/home/grove/spring.css?layout=5">
+  <script defer src="/home/home-navigation.js?v=calendar-return-2"></script>
+  <script type="module" src="/home/grove/main.js?layout=5"></script>
 </head>
 <body>
 <svg id="ink-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false"><defs></defs></svg>
@@ -17,7 +18,7 @@
 </picture>
 <section id="month-view" aria-label="记忆日历">
   <header class="mast">
-    <h1 class="mast-line" data-piece="title"><button id="back" class="calendar-return" aria-label="calendar，返回" title="返回">calendar</button></h1>
+    <h1 class="mast-line" data-piece="title"><a href="/home/index.html" id="back" class="calendar-return" aria-label="calendar，返回" title="返回">calendar</a></h1>
     <button id="arrange" class="arrange-toggle" aria-expanded="false" aria-controls="layout-panel">排版</button>
     <p id="subtitle" data-piece="subtitle">关于我们的四月</p>
   </header>
@@ -30,14 +31,14 @@
     </div>
     <div class="controls">
       <div class="month-title"><span id="year" data-piece="year">2026</span><button id="pick" data-piece="month" aria-haspopup="dialog" aria-expanded="false" aria-controls="picker"><span id="month-name">April</span><svg viewBox="0 0 15 10" aria-hidden="true"><path d="m2 2.5 5.5 5 5.5-5"/></svg></button></div>
-      <div class="month-tools"><nav id="recent" data-piece="recent" aria-label="最近三个月"></nav></div>
+      <div class="month-tools"><nav id="recent" class="loose" aria-label="最近三个月"></nav></div>
     </div>
     <section id="picker" class="picker" role="dialog" aria-label="选择月份" hidden>
       <div class="picker-head"><button class="icon" id="prev-year" aria-label="上一年">‹</button><b id="picker-year"></b><button class="icon" id="next-year" aria-label="下一年">›</button></div>
       <div id="month-options" class="month-options" aria-label="十二个月，可滚动"></div>
     </section>
   </div>
-  <aside id="editor" class="editor" data-piece="materials" aria-label="选中日期的素材">
+  <aside id="editor" class="editor" aria-label="选中日期的素材">
     <div class="editing-head"><span id="edit-date" class="edit-date"></span>
       <div class="day-actions" role="group" aria-label="更换素材"><button id="edit-category" class="swap-action" aria-controls="swatches"></button><button id="companions" class="swap-action" aria-controls="swatches" hidden>更换花朵</button></div></div>
     <div id="swatches" class="swatches" role="group" aria-label="可替换素材"></div>

@@ -6,8 +6,8 @@ import {todayInChina,monthsEN,monthsCN,shiftMonth,validMonth,weekdays,monthLayou
 import {artDefs,library,specimen,companionBeds} from "./art.js";
 import {readEstomagoMonth} from "./calendar-entries.js";
 import {dateInkBounds} from "./date-ink.js";
-import {renderGrid} from "./paper.js?layout=4";
-import {setupArrangement} from "./arrangement.js?layout=4";
+import {renderGrid} from "./paper.js?layout=5";
+import {setupArrangement} from "./arrangement.js?layout=5";
 import {arrangeSpans,seasonalSpanSymbols} from "./spring-spans.js";
 import {Grove} from "./grove.js";
 
@@ -67,8 +67,9 @@ function assignArt(){
   }
   return result;
 }
-function stopAnimation(){
-  for(const a of animations)a.cancel();animations.clear();world.finish();
+function stopAnimation(paint=true){
+  for(const a of animations)a.cancel();animations.clear();
+  if(paint)world.finish();else world.stop();
 }
 function run(el,frames,options){
   if(!el||!el.animate)return;
@@ -139,9 +140,7 @@ function nav(){
   $("pick").setAttribute("aria-label",monthsEN[i]+"，选择月份");
   $("subtitle").textContent="关于我们的"+monthsCN[i]+"月";
   document.title="calendar · "+$("subtitle").textContent;
-  $("recent").replaceChildren(...[-2,-1,0].map((n,i)=>{
-    const button=monthButton(shiftMonth(month,n),"short");button.dataset.piece="quick-"+i;return button;
-  }));
+  $("recent").replaceChildren(...[-2,-1,0].map(n=>monthButton(shiftMonth(month,n),"short")));
 }
 function setSelection(date,scroll=false){
   if(!layout.days.some(d=>d.date===date))return;
@@ -165,7 +164,7 @@ function edit(scroll=false){
   $("record-link").href=recordsURL(d?{date:d.date}:{});
   if(!canPair)companionPanel=false;
   else if(!type)companionPanel=true;
-  sw.replaceChildren();sw.hidden=!type&&!canPair;empty.hidden=!sw.hidden;
+  sw.replaceChildren();sw.hidden=false;empty.hidden=true;
   const companionNoun=collection?"配饰":"花朵";
   sw.setAttribute("aria-label",companionPanel?"可更换的"+companionNoun:"可替换素材");
   $("companions").textContent="更换"+companionNoun;
@@ -195,10 +194,14 @@ function edit(scroll=false){
     $("edit-date").append(note);
   }
   if(!type&&!canPair){
-    if(d?.spans){empty.hidden=true;return;}
-    if(d)empty.textContent=snapshots.get(month)?.unresolved?.has(d.date)?"当天的配饰记录暂未确认":(d.inRange?.length?"这天没有单独计入的记忆":"这天没有记忆或配饰记录");
-    else if(!snapshots.has(month))empty.textContent=sourceFailures.has(month)?"本月记录暂时未能读取":"等待本月记录";
-    else empty.textContent="这个月还未到来";
+    sw.setAttribute("aria-label","本季装扮预览");
+    const items=Object.values(catalog()).flat();
+    for(const [id,title] of items){
+      const sample=document.createElement("div");
+      sample.className="swatch sample";
+      sample.innerHTML='<svg viewBox="0 0 100 100" aria-hidden="true">'+specimen(id,0,0,100)+'</svg><span>'+title+'</span>';
+      sw.append(sample);
+    }
     return;
   }
   const active=artByDate.get(d.date);
@@ -351,8 +354,6 @@ board.addEventListener("keydown",e=>{
   const el=e.target.closest(".cell");if(!el||!["Enter"," "].includes(e.key))return;
   e.preventDefault();setSelection(el.dataset.date,true);if(e.key==="Enter")openDay(localDay());
 });
-$("back").onclick=()=>location.assign("/home/index.html"+(homeSeason?"?season="+homeSeason:""));
-
 async function readJSON(path,signal){
   const res=await fetch(path,{credentials:"same-origin",cache:"no-store",signal});
   if(res.status===401){location.assign("/login");throw new Error("需要重新登录");}
@@ -394,7 +395,7 @@ function midnight(){
   const next=Date.parse(todayInChina()+"T00:00:00+08:00")+86400000;
   boundary=setTimeout(()=>{render(false);refreshMonth();midnight();},Math.max(60,next-Date.now()+60));
 }
-document.addEventListener("visibilitychange",()=>{if(document.hidden)stopAnimation();else{refreshMonth();midnight();}});
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stopAnimation(false);else{refreshMonth();midnight();}});
 window.addEventListener("pageshow",e=>{if(e.persisted)refreshMonth();});
 mobile.addEventListener("change",()=>render(false));reduced.addEventListener("change",()=>{if(reduced.matches)stopAnimation();});
 render();refreshMonth();

@@ -50,21 +50,24 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
   const rimGap=Math.round(mobile?46*w/430:57*w/1070);
   weekdays.forEach((name,col)=>{
     const [word,inkOffset]=weekdayHeadings[col],row=layout.columnRanges[col].firstRow;
-    const [a,b,c]=world.points({col,row},0,.016);
+    const corners=world.points({col,row},0,.016),[a,b,c]=corners;
     // Opposite corners locate the centre of the entire projected tile.
     const x=(a[0]+c[0])/2,y=(a[1]+b[1])/2-rimGap;
-    const halfWidth=(b[0]-a[0])*.47;
+    const xs=corners.map(point=>point[0]);
+    const left=Math.min(...xs),right=Math.max(...xs);
     const incline=Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI;
-    const left=x-halfWidth,right=x+halfWidth;
     const hitWidth=Math.max(30,Math.min(right-left,52)),hitHeight=mobile?32:34;
-    buttons.push(`<g data-piece="week-${col}" data-incline="${f(incline)}" class="week-piece" style="transform-origin:${f(x)}px ${f(y)}px">
-      ${weekdayWash(left,right,y,mobile?18:23)}
+    buttons.push(`<g data-piece="week-${col}" data-incline="${f(incline)}" class="week-piece" data-cx="${f(x)}" data-cy="${f(y)}" style="transform-origin:${f(x)}px ${f(y)}px">
+      <g transform="translate(0 ${f(y)}) skewY(${f(incline)}) translate(0 ${f(-y-x*Math.tan(incline*Math.PI/180))})">${weekdayWash(left,right,y,mobile?18:23)}</g>
+      <g class="week-ink" transform="rotate(${f(incline)} ${f(x)} ${f(y)})">
       <rect class="piece-hit" x="${f(x-hitWidth/2)}" y="${f(y-hitHeight/2)}" width="${f(hitWidth)}" height="${hitHeight}" rx="5"/>
-      <text class="weekday" data-col="${col}" dx="${inkOffset}em" text-anchor="middle" dominant-baseline="central" aria-label="星期${name}" x="${f(x)}" y="${f(y)}">${word}</text></g>`);
+      <text class="weekday" data-col="${col}" dx="${inkOffset}em" text-anchor="middle" dominant-baseline="central" aria-label="星期${name}" x="${f(x)}" y="${f(y)}">${word}</text></g></g>`);
   });
+  let floorBottom=0;
   for(const d of layout.days){
     const {strokes,washes,buttons,figures,landscapes,crossings}=weeks[d.row];
     const outline=world.points(d,0,.016),[a,b,c,e]=outline;
+    floorBottom=Math.max(floorBottom,...outline.map(point=>point[1]));
     strokes.push(`<path d="${poly(outline)}" class="bare-plot" fill="#edf0cb" fill-opacity=".63" stroke="#a8b99c" stroke-opacity=".73" stroke-width=".9"/><path d="M${xy(e)}L${xy(a)}L${xy(b)}" fill="none" class="bare-highlight" stroke="#f2f2d7" stroke-opacity=".77" stroke-width="1.12"/>`);
     const hit=world.points(d),pos=world.dateAnchor(d);
     const is3d=!!world.renderer,art=ids.get(d.date),offset=(art||d.spans)&&is3d?f(world.offsetY()):0;
@@ -121,6 +124,7 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
     return '<g data-week-row="'+row+'">'+inkClip+week.strokes.join("")+week.washes.join("")+native+
       week.landscapes.join("")+week.crossings.join("")+week.figures.join("")+week.buttons.join("")+'</g>';
   }).join("");
+  board.dataset.floorBottom=String(floorBottom||h);
   board.innerHTML=buttons.join("")+paint;
   world.mountWeeks(board,layout);
   world.draw();
