@@ -92,6 +92,7 @@ export class HeartbeatRuntime {
   private latestAlbumContext: { requestId: string; seen: Set<string> } | undefined;
   private readonly liveSourceDispatches = new Set<string>();
   private readonly contentDispatches = new Map<string, () => void>();
+  private readonly nativeQueries = new Map<string, AbortController>();
   private diaryReadWork: Promise<void> | null = null;
   private diaryReadPending = false;
   private readonly diaryReadStop = new AbortController();
@@ -484,21 +485,62 @@ export class HeartbeatRuntime {
     }
   }
 
+  /** A later HTTP packet may reuse an actually delivered live card only while
+   * its original revision and source admission remain valid. Read here to
+   * decide the outgoing representation before materializing media; the
+   * actual dispatch gate below acquires its own source permit. */
+  async invalidDeliveredCards(runId: string, messages: OrMessage[], signal: AbortSignal): Promise<Set<string>> {
+    const invalid = new Set<string>();
+    const delivered = this.cards.getDeliveredDraw(runId);
+    if (!delivered || !cardOperations(messages).includes(delivered.operationId)) return invalid;
+    const conversationId = this.roundScope(runId)?.conversation_id;
+    const source = await (conversationId ? this.sources.resolveForDispatch(delivered.source, conversationId,
+      AbortSignal.any([signal, AbortSignal.timeout(1500)])) : Promise.resolve({ status: 'unavailable' as const }));
+    if (source.status !== 'available' || !this.sources.candidateEnabled(delivered.source)) invalid.add(delivered.operationId);
+    return invalid;
+  }
+
+  /** The native SDK owns the in-query transcript. Its source permissions are
+   * held for the query lifetime, including SDK-internal continuations. */
+  registerNativeQuery(runId: string, controller: AbortController): () => void {
+    this.nativeQueries.set(runId, controller);
+    return () => { if (this.nativeQueries.get(runId) === controller) this.nativeQueries.delete(runId); };
+  }
+
+  /** Like a source-owned dispatch permission, don't commit a local disable
+   * before the native query that may still send the card is closed. Stop it
+   * for this requested disable and let the original settings key retry. */
+  guardNativeSourceDisable(kind: HeartbeatSource['kind']): void {
+    let pending = false;
+    for (const [runId, controller] of this.nativeQueries) {
+      // This callback runs inside the settings writer transaction; inspect
+      // the same draw ledger without nesting a readSnapshot transaction.
+      const row = this.db.prepare(`SELECT 1 FROM heartbeat_draw_operations o JOIN heartbeat_cards c
+        ON c.deck_id=o.deck_id AND c.card_number=o.card_number
+        WHERE o.run_id=? AND c.source_kind=? AND o.state IN ('prepared','dispatching','delivered')`).get(runId,kind);
+      if (row) {
+        pending = true;
+        controller.abort();
+      }
+    }
+    if (pending) throw new ContractError('HEARTBEAT_SOURCE_DISPATCH_PENDING');
+  }
+
   /** The continuation request of an ordinary turn is about to leave with a card
    *  result in it. Re-verify the card source and admission just like heartbeat
    *  dispatch, without applying automatic-wake night/rest/switch gates. */
-  async beforeChatDispatch(turnId: string, providerRequestId: string, messages: OrMessage[], signal: AbortSignal): Promise<void> {
+  async beforeChatDispatch(turnId: string, providerRequestId: string, messages: OrMessage[], signal: AbortSignal, nativeQuery = false): Promise<void> {
     if (this.cards.getRun(turnId)?.origin !== 'chat') return;
-    await this.admitCardOperations(turnId, providerRequestId, messages, signal);
+    await this.admitCardOperations(turnId, providerRequestId, messages, signal, undefined, nativeQuery);
   }
 
-  async beforeDispatch(runId: string, providerRequestId: string, messages: OrMessage[], signal: AbortSignal, beforeStartDispatch?: () => void): Promise<void> {
+  async beforeDispatch(runId: string, providerRequestId: string, messages: OrMessage[], signal: AbortSignal, beforeStartDispatch?: () => void, nativeQuery = false): Promise<void> {
     for (const message of messages) {
       if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') continue;
       const draw = this.cards.getDraw({ runId, operationId: message.tool_call_id });
       if (draw?.status === 'rejected' && !draw.retryAllowed) throw new ContractError('HEARTBEAT_CORRECTIONS_EXHAUSTED');
     }
-    const admitted = await this.admitCardOperations(runId, providerRequestId, messages, signal, beforeStartDispatch);
+    const admitted = await this.admitCardOperations(runId, providerRequestId, messages, signal, beforeStartDispatch, nativeQuery);
     if (!admitted) beforeStartDispatch?.();
   }
 
@@ -508,16 +550,38 @@ export class HeartbeatRuntime {
     messages: OrMessage[],
     signal: AbortSignal,
     beforeStartDispatch?: () => void,
+    nativeQuery = false,
   ): Promise<boolean> {
     let admitted = false;
     for (const operationId of cardOperations(messages)) {
       const operation = { runId, operationId };
       const deck = this.cards.getDraw(operation);
       if (deck?.status === 'dispatching') throw new ContractError('HEARTBEAT_CARD_DISPATCH_UNKNOWN');
-      if (!deck || deck.status !== 'prepared') continue;
+      if (!deck || (deck.status !== 'prepared' && deck.status !== 'delivered')) continue;
+      const replay = deck.status === 'delivered';
       const conversationId = this.roundScope(runId)?.conversation_id;
+      const target = this.dispatchTarget(deck.source);
+      if (replay && nativeQuery) {
+        const first = deck.providerRequestId;
+        // Do not reacquire a lock the same query still owns. The first wire
+        // remains the sole delivery/cooldown fact. Stop rather than send if
+        // the native query can no longer prove the old permission.
+        if (signal.aborted || !this.sources.candidateEnabled(deck.source)
+          || target && (!first || !this.liveSourceDispatches.has(first))
+          || heartbeatContentSourcePath(deck.source) && (!first || !this.contentDispatches.has(first))) {
+          throw new ContractError('HEARTBEAT_SOURCE_INVALID_BEFORE_DISPATCH');
+        }
+        if (!target && !heartbeatContentSourcePath(deck.source)) {
+          const current = conversationId ? await this.sources.resolveForDispatch(deck.source,conversationId,
+            AbortSignal.any([signal,AbortSignal.timeout(1500)])) : null;
+          if (current?.status !== 'available' || signal.aborted) throw new ContractError('HEARTBEAT_SOURCE_INVALID_BEFORE_DISPATCH');
+        }
+        beforeStartDispatch?.();
+        admitted = true;
+        continue;
+      }
       const checkDiaryWindow = () => {
-        if (deck.source.kind !== 'diary') return;
+        if (replay || deck.source.kind !== 'diary') return;
         const request = this.db.prepare('SELECT window_id FROM provider_requests WHERE id=?').get(providerRequestId) as { window_id: string } | undefined;
         if (!conversationId || !request || this.activeWindowId(conversationId) !== request.window_id
           || windowDiaryDrawExclusions(this.db, request.window_id, { nextMessages: messages }).has(deck.source.id)) {
@@ -557,28 +621,28 @@ export class HeartbeatRuntime {
           : { status: 'unavailable' as const };
         checkDiaryWindow();
         if (payload.status !== 'available' || gateSignal.aborted) {
-          if (payload.status === 'deleted' || payload.status === 'not_found' || payload.status === 'forbidden' || payload.status === 'revision_unavailable') {
+          if (!replay && (payload.status === 'deleted' || payload.status === 'not_found' || payload.status === 'forbidden' || payload.status === 'revision_unavailable')) {
             this.cards.recordSource({ ...operation, result: 'invalid' });
           }
           throw new ContractError('HEARTBEAT_SOURCE_INVALID_BEFORE_DISPATCH');
         }
-        const target = this.dispatchTarget(deck.source);
         if (target) {
           const permission = await this.acquireSourceDispatch(providerRequestId, target, deck.source, gateSignal);
           if (permission !== 'confirmed' || gateSignal.aborted) {
-            if (permission === 'stale') this.cards.recordSource({ ...operation, result: 'invalid' });
+            if (!replay && permission === 'stale') this.cards.recordSource({ ...operation, result: 'invalid' });
             throw new ContractError('HEARTBEAT_SOURCE_INVALID_BEFORE_DISPATCH');
           }
           checkDiaryWindow();
         }
+        if (gateSignal.aborted || !this.sources.candidateEnabled(deck.source)) throw new ContractError('HEARTBEAT_SOURCE_INVALID_BEFORE_DISPATCH');
         beforeStartDispatch?.();
-        if (!this.cards.startDispatch({ ...operation, providerRequestId })) {
+        if (!replay && !this.cards.startDispatch({ ...operation, providerRequestId })) {
           throw new ContractError('HEARTBEAT_DISPATCH_NOT_ADMITTED');
         }
         if (releases.length) this.contentDispatches.set(providerRequestId, () => releases.forEach(release => release()));
       } catch (error) {
         releases.forEach(release => release());
-        this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
+        if (!replay) this.cards.recordDelivery({ ...operation, outcome: 'not_dispatched' });
         throw error;
       }
       admitted = true;

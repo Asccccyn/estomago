@@ -36,6 +36,9 @@ for (const order of ['delete-before-gate', 'delete-before-transport-handoff', 'd
   test(`T44/F05: real reserved-note mutation and delivery follow the authoritative gate order (${order})`, { timeout: 15000 }, async t => {
     const editing = order.startsWith('edit-');
     assert.equal(process.env.ESTOMAGO_TEST_MODE, '1');
+    // This fixture exercises ordinary daytime cache-idle dispatch, not the
+    // separate morning opportunity. Do not depend on the host's wall clock.
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-02T13:00:00+08:00')});
     const root = tempRoot('heartbeat-note-delete-race-');
     const content = new ContentServer({ stateRoot: path.join(root, 'content'), port: 0 });
     const entered = barrier();
@@ -205,7 +208,7 @@ for (const order of ['delete-before-gate', 'delete-before-transport-handoff', 'd
     const activity = host.db.prepare("SELECT last_real_activity_at FROM conversation_activity WHERE conversation_id='primary'").get() as { last_real_activity_at: string };
     const due = Math.max(Date.parse(evidence.startedAt), Date.parse(activity.last_real_activity_at)) + 3_000_001;
     // Advance the scheduler and the HTTP view to the same Shanghai business day.
-    t.mock.timers.enable({ apis: ['Date'], now: due });
+    t.mock.timers.setTime(due);
     (host.scheduler as any).d.now = () => due;
     (host.supervisor as any).d.now = () => due;
 

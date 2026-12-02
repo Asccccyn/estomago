@@ -992,6 +992,15 @@ export class TurnSupervisor {
     try {
     for (let round = 0; ; round++) {
       const drawRunId = o.background?.kind === 'keepwarm' ? o.background.runId : o.purpose === 'chat' ? o.turnId : null;
+      if (drawRunId && d.heartbeat) {
+        const invalid = await d.heartbeat.invalidDeliveredCards(drawRunId,envelope.messages,o.controller.signal);
+        if (invalid.size) {
+          envelope = {...envelope,messages:retainPublicationReceipts(envelope.messages,invalid)};
+          // Compare like with like only for the proven card projection. The
+          // prior actual wire (and its delivery evidence) is not rewritten.
+          if (prevEnvelope) prevEnvelope = {...prevEnvelope,messages:retainPublicationReceipts(prevEnvelope.messages,invalid)};
+        }
+      }
       if (drawRunId) await d.heartbeat?.omitSeenDiaryCards(drawRunId, o.windowId, envelope.messages, prevEnvelope?.messages.length ?? 0);
       const batchRanges: CoverageRange[] = [];
       pendingCalls = [];
@@ -1444,6 +1453,8 @@ export class TurnSupervisor {
     const requestContext: ModelRequestContext = { requestId: null, entry: 'claude-agent-sdk',
       requestedModel: o.envelope.model, responseModel: null, provider: 'firstParty' };
     const admittedRequests = new Set<string>();
+    const nativeDrawRun = o.background?.kind === 'keepwarm' ? o.background.runId : o.purpose === 'chat' ? o.turnId : null;
+    const unregisterNative = nativeDrawRun ? d.heartbeat?.registerNativeQuery(nativeDrawRun,o.controller) : undefined;
     const result = await runner.run({
       driver: 'claude-agent-sdk', prompt: '', options, resumeSessionId: null, abortController: o.controller,
       onEvent: ev => {
@@ -1512,9 +1523,9 @@ export class TurnSupervisor {
               const hold = this.keepwarmHold(o.conversationId, o.background!.runId);
               if (hold) throw new ContractError(hold);
               if (d.keepwarmEnabled?.() === false) throw new ContractError('KEEPWARM_DISABLED');
-            });
+            }, true);
           } else if (o.purpose === 'chat' && o.turnId) {
-            await this.admitChatDispatch(o.turnId, requestId, messages, o.controller.signal);
+            await this.admitChatDispatch(o.turnId, requestId, messages, o.controller.signal, true);
           }
           lastSentMessages = structuredClone(messages);
           if (round === 0 && o.inputBinding && o.turnId) d.voiceObservations?.commitProjection(o.inputBinding, o.turnId, requestId, o.voiceObservations ?? []);
@@ -1635,7 +1646,7 @@ export class TurnSupervisor {
           return executed;
         },
       },
-    }).finally(() => d.heartbeat?.finishDiaryDispatches(admittedRequests));
+    }).finally(async () => { unregisterNative?.(); await d.heartbeat?.finishDiaryDispatches(admittedRequests); });
     if (requestId) d.db.prepare('UPDATE provider_requests SET outcome=? WHERE id=?').run(result.outcome, requestId);
     // RB03（复审 20261106）：维护轮（cache_keepalive）成功同样 rebind——协议保留后
     // 维护记录属于当前 SDK 会话，宿主会话投影与原生锚同一事实。
@@ -1660,9 +1671,10 @@ export class TurnSupervisor {
     messages: OrMessage[],
     signal: AbortSignal,
     checkLiveGate?: () => void,
+    nativeQuery = false,
   ): Promise<void> {
     try {
-      await this.d.heartbeat?.beforeDispatch(runId, requestId, messages, signal, checkLiveGate);
+      await this.d.heartbeat?.beforeDispatch(runId, requestId, messages, signal, checkLiveGate, nativeQuery);
     } catch (error) {
       // The local gate refused before any transport. Close the reservation
       // rather than carrying this known-zero continuation as an unknown cost.
@@ -1680,9 +1692,10 @@ export class TurnSupervisor {
     requestId: string,
     messages: OrMessage[],
     signal: AbortSignal,
+    nativeQuery = false,
   ): Promise<void> {
     try {
-      await this.d.heartbeat?.beforeChatDispatch(turnId, requestId, messages, signal);
+      await this.d.heartbeat?.beforeChatDispatch(turnId, requestId, messages, signal, nativeQuery);
     } catch (error) {
       this.d.db.prepare('UPDATE provider_requests SET dispatch_started_at=NULL WHERE id=? AND sent_at IS NULL')
         .run(requestId);

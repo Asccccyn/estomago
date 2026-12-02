@@ -16,13 +16,14 @@ const marker = '合成客厅旧卡面';
 const zashideleRepo = process.env.ZASHIDELE_TEST_REPO ?? path.resolve(import.meta.dirname, '../../../Zashidele');
 const loadSource = name => import(pathToFileURL(path.join(zashideleRepo, 'src', name + '.js')));
 
-for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first', 'release-restart', 'disable', 'cancel']) {
+for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first', 'release-restart', 'disable', 'cancel', 'disable-after-handoff']) {
   test(`Zashidele → real Host wire (${order})`, { timeout: 15000 }, async t => {
     assert.equal(process.env.ESTOMAGO_TEST_MODE, '1');
+    t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-02T13:00:00+08:00')});
     const [{ AppService }, { Catalog }, { Sessions }, { startProductionRuntime }] =
       await Promise.all(['app-service', 'catalog', 'sessions', 'runtime'].map(loadSource));
     const stopBeforeSend = order === 'disable' || order === 'cancel';
-    const permitFirst = order === 'permit-first' || order === 'release-restart' || stopBeforeSend;
+    const permitFirst = order === 'permit-first' || order === 'release-restart' || order === 'disable-after-handoff' || stopBeforeSend;
     let blockRelease = order === 'release-restart';
     const root = tempRoot('living-dispatch-wire-');
     const feedRoot = path.join(root, 'source');
@@ -100,13 +101,23 @@ for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first',
       return response;
     };
 
-    const wire = [];
+    const wire = [];let disableStatus=0;const afterDisable=[];
     const runner = new OpenRouterRunner({ providerOnly: ['anthropic'], allowFallbacks: false, requireParameters: true, retryMax: 0 },
       async payload => {
         wire.push(JSON.stringify(payload.messages));
         const heartbeat = JSON.stringify(payload.messages.findLast(message => message.role === 'user')).includes('[心跳唤醒]');
         const reveal = payload.messages.some(message => message.role === 'tool' && message.tool_call_id === drawId);
         let delta = { content: '合成普通回应' };
+        if(order==='disable-after-handoff') {
+          if(disableStatus===200)afterDisable.push({card:JSON.stringify(payload.messages.find(m=>m.tool_call_id===drawId)?.content),
+            more:payload.messages.some(m=>m.tool_call_id==='same-round-following-tool')});
+          if(heartbeat&&reveal&&!disableStatus) {
+            const changed=await hostWrite('/background/settings','PUT',{keepwarm:{include_living_room:false}},'after-handoff-off',1);
+            disableStatus=changed.status;assert.equal(disableStatus,200);
+            const number=host.db.prepare('SELECT card_number FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId).card_number;
+            delta={tool_calls:[{index:0,id:'same-round-following-tool',type:'function',function:{name:'heartbeat_draw',arguments:JSON.stringify({card_number:number})}}]};
+          }
+        }
         if (heartbeat && !reveal) {
           const card = host.db.prepare("SELECT card_number FROM heartbeat_cards WHERE source_kind='ext:living-room' AND source_identity=?")
             .get('zashidele:moment:' + post.id);
@@ -149,7 +160,7 @@ for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first',
     const evidence = lastCacheEvidence(host.db, host.windows.activeWindow('primary').id);
     const activity = host.db.prepare("SELECT last_real_activity_at FROM conversation_activity WHERE conversation_id='primary'").get();
     const due = Math.max(Date.parse(evidence.startedAt), Date.parse(activity.last_real_activity_at)) + 3_000_001;
-    t.mock.timers.enable({ apis: ['Date'], now: due });
+    t.mock.timers.setTime(due);
     host.scheduler.d.now = () => due;
     host.supervisor.d.now = () => due;
     const run = host.scheduler.tick();
@@ -184,7 +195,12 @@ for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first',
       await host.heartbeat.recoverDiaryReads();
     }
     assert.equal(releaseState(host), 'acked');
-    if (stopBeforeSend) {
+    if (order === 'disable-after-handoff') {
+      assert.equal(disableStatus,200);assert.equal(drawState,'delivered');
+      assert.ok(afterDisable.some(v=>v.more));
+      assert.ok(afterDisable.every(v=>v.card.includes('heartbeat_card_reference')&&!v.card.includes(marker)));
+      assert.equal(wire.filter(request=>request.includes(marker)).length,1);
+    } else if (stopBeforeSend) {
       assert.equal(drawState, 'not_dispatched');
       assert.ok(wire.every(request => !request.includes(marker)));
       if (order === 'cancel') {

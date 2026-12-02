@@ -141,6 +141,7 @@ export function activitySources(db: Db, deps: {diary?: MariposaClient | null; st
       const publication = starPost || i.kind === 'star_reply';
       const base = {key:'star:' + i.id, revision:publication ? 'created' : i.revision,
         at:i.created_at ?? i.changed_at ?? null, checksBeforeDelivery:publication,
+        ...(publication && typeof i.created_at === 'string' && !/\.\d+/.test(i.created_at) ? {legacySecondPrecision:true} : {}),
         ...(starPost ? {group:'star-source:' + i.star_id, remindAgain:i.kind === 'star_again',
           ...(Number.isSafeInteger(i.source_order) && i.source_order > 0 ? { sourceOrder: Number(i.source_order) } : {})} : {})};
       if (i.kind === 'bottle') return {...base, label:author(viewer) + '的私人瓶子有了新星',

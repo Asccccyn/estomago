@@ -600,6 +600,7 @@ export class Host {
     // AUD-02 P1：注入关闭→终止回调 + 心跳开关变化→即时刷新排程行
     bgSettings.onDisable = (kind) => scheduler.disableKind(kind);
     bgSettings.onKeepwarmChange = () => scheduler.refreshKeepwarmSchedule();
+    bgSettings.beforeLivingRoomDisable = () => heartbeat.guardNativeSourceDisable('ext:living-room');
     const bindConfig = opts.config.source_binding;
     const sourceBinding = new SourceBindingService({db, config:opts.config, mariposa:modelMariposaClient,
       glm:new GlmChatAdapter({baseUrl:bindConfig.base_url,apiKeyEnv:bindConfig.api_key_env,model:bindConfig.model}),

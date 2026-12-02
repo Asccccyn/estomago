@@ -55,6 +55,8 @@ export class BackgroundSettingsService {
   onDisable: ((kind: ModelBackgroundControl) => void) | null = null;
   /** 心跳开关变化后同步刷新排程行的回调（由 app-context 装配时注入） */
   onKeepwarmChange: (() => void) | null = null;
+  /** A native query may hold source permission; a disable must serialize with it. */
+  beforeLivingRoomDisable: (() => void) | null = null;
 
   applyUpdate(opts: { expectedRevision: number; operationId?: string; patch: { free_activity_enabled?: boolean; autonomous_enabled?: boolean; keepwarm_enabled?: boolean; keepwarm_include_living_room?: boolean; reminders_enabled?: boolean; free_activity_daily_cost_cap_usd?: DailyCostCap; autonomous_daily_cost_cap_usd?: DailyCostCap; keepwarm_daily_cost_cap_usd?: DailyCostCap }; readiness?: { autonomousExecutorReady: boolean; keepwarmExecutorReady: boolean } }): { revision: number; duplicate?: boolean } {
     let keepwarmChanged = false;
@@ -88,6 +90,7 @@ export class BackgroundSettingsService {
       }
       const row = this.db.prepare('SELECT value FROM runtime_settings WHERE key = ?').get(SETTINGS_KEY) as StoredRow | undefined;
       const stored = row ? JSON.parse(row.value) as Record<string, unknown> : {};
+      if (before.keepwarm.include_living_room && opts.patch.keepwarm_include_living_room === false) this.beforeLivingRoomDisable?.();
       const merged = { ...stored, ...Object.fromEntries(Object.entries(opts.patch).filter(([, v]) => typeof v === 'boolean')), ...caps };
       const nowIso = new Date().toISOString();
       // No tick is guaranteed while the host is stopped or a previous run is in

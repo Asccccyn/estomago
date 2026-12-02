@@ -1194,3 +1194,98 @@ test('历史 hold 归因贯通真实工具分发、M 领域回执及关联纠错
   }
   assert.equal(auditAndBackfillOriginTriggers({ ...opts, apply: true }).mariposa_plans!.applied, 0);
 });
+
+test('同一 HTTP 回合后续卡面按当前源许可投影，真实交付账本不重复结算', {skip:!CAN_RUN_CROSS_REPO}, async()=>{
+  const reader=new MariposaClient({baseUrl:mBase,credentialEnv:'CROSS_M_TOKEN'});
+  const sources=new Map<string,{revision:number;body:string}>();
+  for(let i=0;i<12;i++) {
+    const body='合成同回合正文 '+i;
+    const created=await reader.diaryWrite('create',{original_title:'同回合验证',text:body},'same-round-seed-'+i,true);
+    assert.ok(created.ok);sources.set(String(created.result.memory_id),{revision:1,body});
+  }
+  for(const change of ['unchanged','edit','delete','late-edit'] as const) {
+    const root=tempRoot('card-replay-dispatch-');writeApprovedIdentity(root);
+    const originalFetch=globalThis.fetch;
+    let local:Host|undefined,target='',marker='',firstRequest='',released=false,modified=false,lateRead=false,acquires=0;
+    const id='draw-replay-'+change,other='read-replay-'+change;
+    const wire:Array<{card:string;other:boolean}>=[];
+    const edit=async()=>{
+      const entry=sources.get(target)!;const replacement='修订合成正文 '+change;
+      const out=await reader.diaryWrite('update',{memory_id:target,expected_version:entry.revision,text:replacement},id+'-edit',true);
+      assert.ok(out.ok);sources.set(target,{revision:entry.revision+1,body:replacement});modified=true;
+    };
+    try {
+      const runner=new OpenRouterRunner({providerOnly:['anthropic'],allowFallbacks:false,requireParameters:true,retryMax:0},async payload=>{
+        const messages=payload.messages as Array<any>;
+        const frame=messages.find(m=>m.tool_call_id===id),more=messages.some(m=>m.tool_call_id===other);
+        wire.push({card:JSON.stringify(frame?.content??''),other:more});
+        if(!frame) {
+          // Fix the isolated deck from real published objects; the production
+          // claim/read/acquire/dispatch chain remains intact.
+          const active=local!.db.prepare("SELECT id FROM turns WHERE state='running' ORDER BY rowid DESC LIMIT 1").get();
+          const refs=[...sources].slice(0,10).map(([memoryId,value]):HeartbeatSource=>({kind:'diary',namespace:'mariposa',id:memoryId,
+            identity:'mariposa:diary:'+memoryId,revision:value.revision,permissionScope:'primary'}));
+          assert.equal(new HeartbeatCards(local!.db).beginChat({turnId:String(active?.id),conversationId:'primary',
+            businessDate:heartbeatBusinessDate(),candidates:refs})?.mode,'draw');
+        }
+        const tool=(callId:string,name:string,args:object)=>({tool_calls:[{index:0,id:callId,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+        const delta=more?{content:'合成验证完成'}:frame?tool(other,'diary_read',{action:'list',author:'qiaosheng',include_read:true}):tool(id,'heartbeat_draw',{card_number:1});
+        return {status:200,headers:new Headers(),body:Readable.from([
+          'data: '+JSON.stringify({id:'card-replay-'+wire.length,choices:[{delta}]})+'\n\n',
+          'data: '+JSON.stringify({choices:[{delta:{},finish_reason:more?'stop':'tool_calls'}],usage:{prompt_tokens:20,completion_tokens:3}})+'\n\n','data: [DONE]\n\n'])};
+      });
+      const ready=readyRuntimePatch();local=await Host.create({stateRoot:root,bind:'127.0.0.1',port:0,logDir:null,runnerOverride:runner,
+        config:buildConfig({...ready,runtime:{...ready.runtime,provider:'mock',tool_schema_mode:'direct'},openrouter:{model:'anthropic/claude-fixture'},integrations:{mariposa:{base_url:mBase,credential_ref:'CROSS_M_TOKEN'}}})});
+      makeFixtureToolsResident(local.db,['heartbeat_draw','diary_read']);await local.start();
+      globalThis.fetch=async(input,options)=>{
+        const response=await originalFetch(input,options),url=String(input);
+        if(url.startsWith(mBase)&&url.includes('diary_dispatch=1')&&response.ok) {
+          const args=JSON.parse(String(options?.body??'{}')).arguments;
+          if(args?.action==='acquire')acquires++;
+          if(!released&&args?.action==='release'&&local!.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(id)?.state==='delivered') {
+            assert.equal((await response.clone().json()).data?.phase,'released');released=true;
+            target=args.memory_id;marker=sources.get(target)!.body;
+            firstRequest=String(local!.db.prepare('SELECT provider_request_id FROM heartbeat_draw_operations WHERE operation_id=?').get(id)?.provider_request_id);
+            if(change==='edit')await edit();
+            if(change==='delete') {assert.ok((await reader.diaryWrite('delete',{memory_id:target},id+'-delete',true)).ok);sources.delete(target);modified=true;}
+          }
+        }
+        if(change==='late-edit'&&released&&!lateRead&&url.startsWith(mBase)&&url.includes('/memory.diary.get')&&!url.includes('diary_dispatch=1')&&response.ok) {
+          const args=JSON.parse(String(options?.body??'{}')).arguments;
+          if(args?.memory_id===target&&!args.mark_read) {lateRead=true;await edit();}
+        }
+        return response;
+      };
+      const input=local.messages.submitUserMessageWithTurn({conversationId:'primary',content:'抽卡后读日记目录',clientMessageId:id});
+      local.supervisor.enqueue(input.turnId);await local.supervisor.waitIdle();
+      assert.ok(released&&marker&&firstRequest);
+      const stored=local.db.prepare('SELECT state,provider_request_id,delivered_at FROM heartbeat_draw_operations WHERE operation_id=?').get(id);
+      assert.equal(stored?.state,'delivered');assert.equal(stored?.provider_request_id,firstRequest);assert.ok(stored?.delivered_at);
+      assert.ok(wire[1]?.card.includes(marker));
+      if(change==='late-edit') {assert.ok(lateRead&&modified);assert.equal(wire.length,2);}
+      else {
+        assert.equal(wire.length,3);assert.ok(wire[2]?.other);
+        if(change==='unchanged') {assert.ok(wire[2]?.card.includes(marker));assert.equal(acquires,2);}
+        else {assert.ok(modified);assert.ok(wire[2]?.card.includes('heartbeat_card_reference'));assert.ok(!wire[2]?.card.includes(marker));}
+      }
+    } finally {globalThis.fetch=originalFetch;await local?.stop();fs.rmSync(root,{recursive:true,force:true});}
+  }
+});
+
+test('公开星启用后的精确动作时间与五分钟门槛', {skip:!CAN_RUN_CROSS_REPO},async t=>{
+  const {db,root}=makeDb();t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  const ws=new WishstarClient({enabled:true,base_url:sBase,web_url:sBase,readonly_token_env:'CROSS_S_RO_TOKEN',jiaming_token_env:'CROSS_S_JM_TOKEN',qiaosheng_token_env:'CROSS_S_QS_TOKEN',upcoming_days:3});
+  const started=Date.parse(String(db.prepare('SELECT started_at FROM partner_activity_start').get()?.started_at));
+  await new Promise(r=>setTimeout(r,3));const before=Date.now();
+  const result=await ws.forward('POST','/api/stars',{content:'合成时钟',visibility:'visible'},'precise-clock-create');
+  assert.equal(result.status,200);
+  const event=(await ws.partnerActivity(true,null,AbortSignal.timeout(2000))).body.items.find((row:any)=>row.star_id===result.body.id);
+  const stamp=Date.parse(event.created_at);assert.ok(before>=started&&stamp>=before);
+  const store=new PartnerActivity(db,activitySources(db,{stars:ws}));const key='star:'+event.id;
+  t.mock.timers.enable({apis:['Date'],now:stamp+299999});
+  assert.equal((await store.read('qiaosheng')).rows.some(r=>r.key===key),false);
+  t.mock.timers.setTime(stamp+300000);
+  const eligible=(await store.read('qiaosheng')).rows.find(r=>r.key===key);
+  assert.ok(eligible?.hintPending);
+  assert.equal(db.prepare('SELECT notice_policy FROM partner_activity_delivery WHERE viewer=? AND item_key=?').get('qiaosheng',key)?.notice_policy,'normal');
+});

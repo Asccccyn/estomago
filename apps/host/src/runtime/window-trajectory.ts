@@ -17,7 +17,7 @@ export type TrajectoryRow = { windowId: string; messages: OrMessage[]; lastBound
  * a revocable source relationship. Keep the protocol identity, never its body
  * or attached media, in later history. Actual wire and delivery ledgers remain
  * evidence; independently published user/assistant messages are untouched. */
-export function retainPublicationReceipts(messages: OrMessage[]): OrMessage[] {
+export function retainPublicationReceipts(messages: OrMessage[], only?: ReadonlySet<string>): OrMessage[] {
   const receipt = (text: string, id: string): string | null => {
     if (!text.includes('"heartbeat_card"')) return null;
     try {
@@ -32,6 +32,7 @@ export function retainPublicationReceipts(messages: OrMessage[]): OrMessage[] {
   return messages.map(message => {
     if (message.role !== 'tool' || typeof message.tool_call_id !== 'string') return message;
     const id = message.tool_call_id;
+    if (only && !only.has(id)) return message;
     if (typeof message.content === 'string') {
       const content = receipt(message.content, id);
       return content === null ? message : { ...message, content };

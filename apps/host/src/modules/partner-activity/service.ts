@@ -8,6 +8,8 @@ export type Activity = {
   key: string; revision: string; at: string | null; label: string;
   href: string; open: OpenTool | null; detail?: string; checksBeforeDelivery?: boolean;
   group?: string; remindAgain?: boolean; sourceOrder?: number;
+  /** Older source timestamps truncated the action to seconds. */
+  legacySecondPrecision?: boolean;
 };
 export type ActivitySource = {
   name: string;
@@ -23,7 +25,11 @@ export class ActivitySourceUnavailable extends Error {}
 const CHECK_PERIOD_MS = 5 * 60_000;
 
 function readyToShow(item: Activity): boolean {
-  return !item.checksBeforeDelivery || item.at !== null && Date.parse(item.at) + CHECK_PERIOD_MS <= Date.now();
+  // For a legacy event the true time lies somewhere in its recorded second.
+  // Wait until the whole second has elapsed; its original history policy is
+  // not guessed or reset when precision is unavailable.
+  return !item.checksBeforeDelivery || item.at !== null
+    && Date.parse(item.at) + CHECK_PERIOD_MS + (item.legacySecondPrecision ? 1000 : 0) <= Date.now();
 }
 
 function withReceipt(item: Activity, state: ReceiptState): ActivityRow {
