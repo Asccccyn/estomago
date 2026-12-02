@@ -64,6 +64,9 @@ test('real Host registration shares one deck/ledger with enabled seventh source,
     const item = livingItems.get(id);
     return item ? { status: 200, body: item } : { status: 404, body: { error: { code: 'not_found' } } };
   });
+  t.mock.method(ZashideleMoments.prototype, 'dispatch', async (_action, _operationId, id) =>
+    livingItems.has(id) ? 'confirmed' : 'stale');
+  t.mock.method(ZashideleMoments.prototype, 'dispatchConfigured', () => true);
   const fakeSol = async (url: string, headers: Record<string,string>, payload: any) => {
     solCalls++;
     assert.ok(url.endsWith('/responses'));

@@ -408,10 +408,11 @@ export class HeartbeatSources {
     return reply.body.phase === (action === 'acquire' ? 'active' : 'released') ? 'confirmed' : 'unavailable';
   }
 
-  async setReadingDispatch(action: 'acquire' | 'release', operationId: string, id: string, revision: string | undefined,
+  async setExtensionDispatch(kind: HeartbeatExtensionKind, namespace: string,
+    action: 'acquire' | 'release', operationId: string, id: string, revision: string | undefined,
     signal: AbortSignal): Promise<'confirmed' | 'stale' | 'unavailable'> {
-    const adapter = this.extensions.get('ext:reading-highlight');
-    return adapter?.namespace === 'antinomy' && adapter.dispatch
+    const adapter = this.extensions.get(kind);
+    return adapter?.namespace === namespace && adapter.dispatch
       ? adapter.dispatch(action, operationId, id, revision, signal) : 'unavailable';
   }
 

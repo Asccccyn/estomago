@@ -172,7 +172,7 @@ export type Config = {
     siren: IntegrationConfig;
     oido: IntegrationConfig;
     superposition: IntegrationConfig;
-    zashidele: IntegrationConfig;
+    zashidele: ZashideleConfig;
     antinomy: { base_url: string | null; credential_ref: string | null };
     family: { base_url: string | null; credential_ref: string | null };
   };
@@ -317,6 +317,12 @@ export type Config = {
      *  资产超预算按 LRU 逐出本地文件（行保留，读取回源 M）；语音/未 synced 不逐。 */
     cache_budget_bytes: number;
   };
+};
+
+export type ZashideleConfig = IntegrationConfig & {
+  /** Stable AI reader for source permissions. Its credential is resolved only on the server. */
+  ai_id: string | null;
+  ai_credential_ref: string | null;
 };
 
 export type IntegrationConfig = {
@@ -465,7 +471,7 @@ export const CONFIG_DEFAULTS: Config = {
     siren: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
     oido: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
     superposition: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
-    zashidele: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
+    zashidele: { ai_id: null, ai_credential_ref: null, base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
     antinomy: { base_url: null, credential_ref: null },
     family: { base_url: null, credential_ref: null },
   },
@@ -652,7 +658,7 @@ const SHAPE: SectionSpec = { section: {
     siren: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
     oido: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
     superposition: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
-    zashidele: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
+    zashidele: { section: { ai_id: 'string?', ai_credential_ref: 'string?', base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
     antinomy: { section: { base_url: 'string?', credential_ref: 'string?' } },
     family: { section: { base_url: 'string?', credential_ref: 'string?' } },
   } },

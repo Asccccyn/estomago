@@ -168,8 +168,10 @@ integrations:
     credential_ref: null
     contract_version: null
   zashidele:
+    ai_id: null               # 已有char的源端稳定 ID
+    ai_credential_ref: null   # 绑定同一 AI 的 MCP 读取及派发凭据环境变量名
     base_url: null
-    credential_ref: null
+    credential_ref: null     # 客厅只读投影和未完成派发的回收
     contract_version: null
 notifications:
   remote_enabled: false

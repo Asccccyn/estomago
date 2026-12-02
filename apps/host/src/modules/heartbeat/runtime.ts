@@ -33,7 +33,10 @@ const DIARY_DISPATCH_TARGET = 'mariposa.heartbeat_diary_dispatch';
 const MEMORY_DISPATCH_TARGET = 'mariposa.heartbeat_memory_dispatch';
 const WISHSTAR_DISPATCH_TARGET = 'superposition.heartbeat_star_dispatch';
 const READING_DISPATCH_TARGET = 'antinomy.heartbeat_highlight_dispatch';
-const SOURCE_DISPATCH_TARGETS = [DIARY_DISPATCH_TARGET, MEMORY_DISPATCH_TARGET, WISHSTAR_DISPATCH_TARGET, READING_DISPATCH_TARGET] as const;
+const LIVING_ROOM_DISPATCH_TARGET = 'zashidele.heartbeat_moment_dispatch';
+const SOURCE_DISPATCH_TARGETS = [
+  DIARY_DISPATCH_TARGET, MEMORY_DISPATCH_TARGET, WISHSTAR_DISPATCH_TARGET, READING_DISPATCH_TARGET, LIVING_ROOM_DISPATCH_TARGET,
+] as const;
 type RemoteDispatchTarget = typeof SOURCE_DISPATCH_TARGETS[number];
 
 /** Host tail event. The clock is read when this run is prepared for dispatch; the
@@ -590,16 +593,19 @@ export class HeartbeatRuntime {
     }
     if (source.namespace === 'superposition' && source.kind === 'wishstar') return WISHSTAR_DISPATCH_TARGET;
     if (source.namespace === 'antinomy' && source.kind === 'ext:reading-highlight') return READING_DISPATCH_TARGET;
+    if (source.namespace === 'zashidele' && source.kind === 'ext:living-room') return LIVING_ROOM_DISPATCH_TARGET;
   }
 
   private setSourceDispatch(action: 'acquire' | 'release', target: RemoteDispatchTarget, requestId: string, id: string,
     signal: AbortSignal, revision?: HeartbeatSource['revision']): Promise<'confirmed' | 'stale' | 'unavailable'> {
-    if (target === WISHSTAR_DISPATCH_TARGET || target === READING_DISPATCH_TARGET) {
+    if (target !== DIARY_DISPATCH_TARGET && target !== MEMORY_DISPATCH_TARGET) {
       if (action === 'acquire' && typeof revision !== 'string') return Promise.resolve('stale');
       const fingerprint = typeof revision === 'string' ? revision : undefined;
-      return target === WISHSTAR_DISPATCH_TARGET
-        ? this.sources.setWishstarDispatch(action, requestId, id, fingerprint, signal)
-        : this.sources.setReadingDispatch(action, requestId, id, fingerprint, signal);
+      if (target === WISHSTAR_DISPATCH_TARGET) return this.sources.setWishstarDispatch(action, requestId, id, fingerprint, signal);
+      const source = target === READING_DISPATCH_TARGET
+        ? { kind: 'ext:reading-highlight', namespace: 'antinomy' } as const
+        : { kind: 'ext:living-room', namespace: 'zashidele' } as const;
+      return this.sources.setExtensionDispatch(source.kind, source.namespace, action, requestId, id, fingerprint, signal);
     }
     if (action === 'acquire' && typeof revision !== 'number') return Promise.resolve('stale');
     return this.sources.setMariposaDispatch(action, requestId, id, typeof revision === 'number' ? revision : undefined,

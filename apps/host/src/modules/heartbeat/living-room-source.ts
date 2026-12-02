@@ -10,14 +10,15 @@ const readable = (item: ZashideleMoment): boolean => item.scope !== 'self' && Bo
  * private self-only posts of the credential's reader. */
 export function livingRoomHeartbeatSource(client: ZashideleMoments, enabled: () => boolean): HeartbeatSourceAdapter {
   return {
-    kind, namespace, enabled,
+    kind, namespace, enabled: () => enabled() && client.dispatchConfigured(),
+    dispatch: client.dispatch.bind(client),
     async list(conversationId, signal) {
       const refs: HeartbeatSource[] = [], seen = new Set<string>();
       let cursor: string | null = null;
       do {
         if (signal.aborted) return null;
         const query = new URLSearchParams({ limit: '50', ...(cursor ? { cursor } : {}) });
-        const response = await client.read(null, query, signal);
+        const response = await client.read(null, query, signal, 'jiaming');
         if (response.status !== 200) return null;
         const page = response.body as { items: ZashideleMoment[]; next_cursor: string | null };
         for (const item of page.items) if (readable(item)) refs.push({ kind, namespace, id: item.id,
@@ -28,8 +29,8 @@ export function livingRoomHeartbeatSource(client: ZashideleMoments, enabled: () 
       } while (cursor);
       return signal.aborted ? null : refs;
     },
-    async resolve(source, _conversationId, signal) {
-      const response = await client.read(source.id, new URLSearchParams(), signal);
+    async resolve(source, _conversationId, signal, actor = 'jiaming') {
+      const response = await client.read(source.id, new URLSearchParams(), signal, actor);
       if (response.status === 403) return { status: 'forbidden' };
       // Source conflates deleted/withdrawn/unreadable. Do not fall back to
       // stale cached text or pretend it is a deletion receipt.
