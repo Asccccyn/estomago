@@ -6,19 +6,25 @@ export type Viewer = 'qiaosheng' | 'jiaming';
 export type OpenTool = { name: string; arguments: Record<string, unknown> };
 export type Activity = {
   key: string; revision: string; at: string | null; label: string;
-  href: string; open: OpenTool; detail?: string;
+  href: string; open: OpenTool | null; detail?: string; checksBeforeDelivery?: boolean;
+  group?: string; remindAgain?: boolean;
 };
 export type ActivitySource = {
   name: string;
   namespaces: readonly string[];
   list(viewer: Viewer, signal: AbortSignal): Promise<Activity[]>;
-  find?(viewer: Viewer, key: string, signal: AbortSignal): Promise<Activity | undefined>;
+  find?(viewer: Viewer, key: string, signal: AbortSignal, eventAt?: string): Promise<Activity | undefined>;
 };
 export type ActivityRow = Activity & {receipt: string; pending: boolean; hintPending: boolean};
-type ReceiptState = {revision:string; receipt:string; delivered:number; opened:number; notice_policy:'normal'|'historical'|'list_only'};
+type ReceiptState = {revision:string; receipt:string; delivered:number; opened:number; notice_policy:'normal'|'historical'|'list_only'; superseded_by?:string|null};
 type Feed = {rows: ActivityRow[]; unavailable: string[]; legacyReading: boolean};
 
 export class ActivitySourceUnavailable extends Error {}
+const CHECK_PERIOD_MS = 5 * 60_000;
+
+function readyToShow(item: Activity): boolean {
+  return !item.checksBeforeDelivery || item.at !== null && Date.parse(item.at) + CHECK_PERIOD_MS <= Date.now();
+}
 
 function withReceipt(item: Activity, state: ReceiptState): ActivityRow {
   return {...item,receipt:state.receipt,pending:!state.opened && state.notice_policy !== 'historical',
@@ -47,14 +53,19 @@ export class PartnerActivity {
   /** Issue on collection; an individual open must still match the exact stored receipt. */
   private receiptProjection(viewer: Viewer) {
     const started = Date.parse(String(this.db.prepare('SELECT started_at FROM partner_activity_start').get()!.started_at));
-    const lookup = this.db.prepare('SELECT revision,receipt,delivered,opened,notice_policy FROM partner_activity_delivery WHERE viewer=? AND item_key=?');
+    const lookup = this.db.prepare('SELECT revision,receipt,delivered,opened,notice_policy,superseded_by FROM partner_activity_delivery WHERE viewer=? AND item_key=?');
     const issue = this.db.prepare(`INSERT INTO partner_activity_delivery(viewer,item_key,revision,receipt,notice_policy)
       VALUES(?,?,?,?,?) ON CONFLICT(viewer,item_key) DO UPDATE SET revision=excluded.revision,
       receipt=excluded.receipt, notice_policy=excluded.notice_policy, delivered=0, opened=0, detail_receipt=NULL`);
     const reconcile = this.db.prepare("UPDATE partner_activity_delivery SET revision='created',notice_policy=?,delivered=?,opened=? WHERE viewer=? AND receipt=?");
+    const keepDelivery = this.db.prepare("UPDATE partner_activity_delivery SET revision='created' WHERE viewer=? AND receipt=?");
+    const recordEvent = this.db.prepare('UPDATE partner_activity_delivery SET group_key=?,event_at=? WHERE viewer=? AND item_key=? AND event_at IS NULL');
+    const mergePending = this.db.prepare(`UPDATE partner_activity_delivery SET superseded_by=?
+      WHERE viewer=? AND group_key=? AND delivered=0 AND opened=0 AND superseded_by IS NULL
+      AND (event_at<? OR (event_at=? AND item_key<?))`);
     return (item: Activity, expectedReceipt?: string): ActivityRow | null => {
       let state = lookup.get(viewer,item.key) as ReceiptState | undefined;
-      if (expectedReceipt && state?.receipt !== expectedReceipt) return null;
+      if (state?.superseded_by || expectedReceipt && state?.receipt !== expectedReceipt) return null;
       const beforeStart = item.at !== null && Date.parse(item.at) < started;
       if (state && item.key.startsWith('diary:') && item.revision === 'created') {
         const edit = state.revision === 'v97-edit' || state.revision === 'v97-unknown';
@@ -67,11 +78,19 @@ export class PartnerActivity {
           reconcile.run(policy,state.delivered,state.opened,viewer,state.receipt);
         }
       }
+      if (state && item.checksBeforeDelivery && item.revision === 'created' && state.revision !== 'created') {
+        keepDelivery.run(viewer, state.receipt);
+        state = { ...state, revision: 'created' };
+      }
       if (state?.revision !== item.revision) {
         if (expectedReceipt) return null;
         const policy = !state && beforeStart ? 'historical' : 'normal';
         state = {revision:item.revision,receipt:genId('activity'),delivered:0,opened:0,notice_policy:policy};
         issue.run(viewer,item.key,state.revision,state.receipt,policy);
+      }
+      if (item.group && item.at) {
+        recordEvent.run(item.group,item.at,viewer,item.key);
+        if (item.remindAgain && !beforeStart) mergePending.run(item.key,viewer,item.group,item.at,item.at,item.key);
       }
       return withReceipt(item,state);
     };
@@ -90,20 +109,24 @@ export class PartnerActivity {
           if (group.reason instanceof Error && group.reason.message === 'READING_ACTIVITY_NOT_INSTALLED') legacyReading = true;
           continue;
         }
-        for (const item of group.value) {
+        const chronological = group.value.slice().sort((a,b) => (a.at ?? '').localeCompare(b.at ?? '') || a.key.localeCompare(b.key));
+        for (const item of chronological) {
           if (seen.has(item.key)) continue;
           seen.add(item.key);
-          rows.push(project(item)!);
+          const row = project(item);
+          if (row && readyToShow(item)) rows.push(row);
         }
       }
     });
     rows.sort((a,b) => (b.at === null ? Infinity : Date.parse(b.at)) - (a.at === null ? Infinity : Date.parse(a.at))
       || a.key.localeCompare(b.key));
-    return {rows, unavailable, legacyReading};
+    const merged = new Set(this.db.prepare('SELECT receipt FROM partner_activity_delivery WHERE viewer=? AND superseded_by IS NOT NULL')
+      .all(viewer).map(row => String(row.receipt)));
+    return {rows: rows.filter(row => !merged.has(row.receipt)), unavailable, legacyReading};
   }
 
   async open(viewer: Viewer, receipt: string): Promise<(ActivityRow & {detailReceipt: string}) | null> {
-    const stored = this.db.prepare('SELECT item_key FROM partner_activity_delivery WHERE viewer=? AND receipt=?').get(viewer,receipt);
+    const stored = this.db.prepare('SELECT item_key,event_at FROM partner_activity_delivery WHERE viewer=? AND receipt=? AND superseded_by IS NULL').get(viewer,receipt);
     if (!stored) return null;
     const key = String(stored.item_key);
     const namespace = key.split(':',1)[0]!;
@@ -112,10 +135,10 @@ export class PartnerActivity {
     let current: Activity | undefined;
     try {
       const signal = AbortSignal.timeout(3500);
-      current = source.find ? await source.find(viewer,key,signal)
+      current = source.find ? await source.find(viewer,key,signal,typeof stored.event_at === 'string' ? stored.event_at : undefined)
         : (await source.list(viewer,signal)).find(item => item.key === key);
     } catch { throw new ActivitySourceUnavailable(); }
-    if (!current) return null;
+    if (!current || !readyToShow(current)) return null;
     const item = current;
     return tx(this.db, () => {
       const row = this.receiptProjection(viewer)(item,receipt);
@@ -128,7 +151,7 @@ export class PartnerActivity {
 
   confirmOpen(viewer: Viewer, receipt: string, detailReceipt: string): boolean {
     const changed = this.db.prepare(`UPDATE partner_activity_delivery SET opened=1
-      WHERE viewer=? AND receipt=? AND detail_receipt=? AND opened=0 RETURNING receipt`).get(viewer,receipt,detailReceipt);
+      WHERE viewer=? AND receipt=? AND detail_receipt=? AND opened=0 AND superseded_by IS NULL RETURNING receipt`).get(viewer,receipt,detailReceipt);
     if (changed) return true;
     return Boolean(this.db.prepare(`SELECT 1 FROM partner_activity_delivery
       WHERE viewer=? AND receipt=? AND detail_receipt=? AND opened=1`).get(viewer,receipt,detailReceipt));
@@ -155,7 +178,7 @@ export class PartnerActivity {
   }
 
   confirmHintsInTx(viewer: Viewer, receipts: readonly string[]): void {
-    const mark = this.db.prepare('UPDATE partner_activity_delivery SET delivered=1 WHERE viewer=? AND receipt=? AND delivered=0');
+    const mark = this.db.prepare('UPDATE partner_activity_delivery SET delivered=1 WHERE viewer=? AND receipt=? AND delivered=0 AND superseded_by IS NULL');
     for (const receipt of receipts) mark.run(viewer, receipt);
   }
 

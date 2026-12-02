@@ -2257,4 +2257,21 @@ MIGRATIONS.push({
   repair: preserveLegacyDiaryDisplays,
 });
 
+MIGRATIONS.push({
+  version: 101, name: 'heartbeat-window-album-membership',
+  sql: `CREATE TABLE heartbeat_window_albums(
+    window_id TEXT PRIMARY KEY REFERENCES windows(id) ON DELETE CASCADE,
+    sources_json TEXT NOT NULL
+  );`,
+});
+
+MIGRATIONS.push({
+  version: 102, name: 'partner-activity-action-identity',
+  sql: `ALTER TABLE partner_activity_delivery ADD COLUMN event_at TEXT;
+    ALTER TABLE partner_activity_delivery ADD COLUMN group_key TEXT;
+    ALTER TABLE partner_activity_delivery ADD COLUMN superseded_by TEXT;
+    CREATE INDEX idx_partner_activity_pending_group ON partner_activity_delivery(viewer,group_key,event_at)
+      WHERE delivered=0 AND opened=0 AND superseded_by IS NULL;`,
+});
+
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

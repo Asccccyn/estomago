@@ -1269,3 +1269,9 @@ element("tab-diary").onclick = () => setTab("diary")
 diaryNotebook.bind()
 
 setTab(pageParams.get("tab") === "diary" ? "diary" : "calendar")
+const linkedMemory = pageParams.get("memory_id")
+if (linkedMemory && activeTab === "calendar") {
+  const detail = document.createElement("section")
+  element("view-calendar").prepend(detail)
+  void openMemoryDetail(linkedMemory, detail)
+}

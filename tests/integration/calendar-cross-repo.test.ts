@@ -402,7 +402,7 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   const roomId = 'diary-cross-room', windowId = 'diary-cross-window';
   db.prepare("INSERT INTO conversations(id,created_at) VALUES(?,datetime('now'))").run(roomId);
   db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE','now','now')").run(windowId, roomId);
-  freezeWindowTools(db, windowId, registry.currentCatalog(), 'direct', { diary_read: 'C', diary_write: 'C', diary_pin: 'C' });
+  freezeWindowTools(db, windowId, registry.currentCatalog(), 'deferred', { diary_read: 'C', diary_write: 'C', diary_pin: 'C' });
   const ctx = { roomId, windowId, turnId: null, requestId: 'diary-cross-request', toolCallId: 'diary-call', activeReviewId: null, purpose: 'chat' as const, seenSequence: 0, seenMessages: [] };
   const call = async (name: string, args: Record<string, unknown>) => {
     if (!name.startsWith('diary_')) return tools.execute('tool_invoke', { name, arguments: args }, ctx);
@@ -571,6 +571,76 @@ test('双作者日记：owner HTTP 与模型工具均写入 M，幂等编辑保�
   assert.equal(settledRequest.deleted, true);
 });
 
+test('日记提醒以保存动作计时，改正文保持旧状态，明确再提醒与删除分别收口', { skip: !CAN_RUN_CROSS_REPO }, async t => {
+  const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' });
+  const api = async (suffix = '', body?: object) => {
+    const response = await fetch(eBase + '/api/v1/partner-activity' + suffix, { method: body ? 'POST' : 'GET',
+      headers: { Cookie: cookie, Origin: eBase, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const missingKey = await fetch(mBase + '/api/capability/memory.diary.create', { method: 'POST', headers: {
+    Authorization: 'Bearer ' + M_TOKEN, 'Content-Type': 'application/json',
+  }, body: JSON.stringify({ arguments: { original_title: '无键测试', text: '此笔不得创建' } }) });
+  assert.equal(missingKey.status, 400);
+  assert.equal((await missingKey.json()).error.code, 'IDEMPOTENCY_KEY_REQUIRED');
+  const created = await m.diaryWrite('create', { original_title: '双向提醒', text: '原文' }, 'activity-diary-created');
+  assert.ok(created.ok);
+  const id = String(created.result.memory_id);
+  const facts = async () => {
+    const result = await m.diaryList({ author: 'jiaming', references_only: true, limit: 200 });
+    assert.ok(result.ok);
+    return (result.result.items as Array<{ memory_id: string; created_at: string; action: string; action_id?: string }>)
+      .filter(item => item.memory_id === id);
+  };
+  const forDiary = async () => (await api()).items.filter((row: { key: string }) =>
+    row.key === 'diary:' + id || row.key.startsWith('diary-again:' + id + ':'));
+  const initialTime = Date.parse((await facts())[0]!.created_at);
+  t.mock.timers.enable({ apis: ['Date'], now: initialTime + 299_999 });
+  assert.equal((await forDiary()).length, 0);
+
+  const correction = await m.diaryWrite('update', { memory_id: id, expected_version: 1, text: '纠错后的原文' }, 'activity-diary-edited');
+  assert.ok(correction.ok);
+  assert.equal((await facts()).length, 1);
+  t.mock.timers.setTime(initialTime + 300_000);
+  const [first] = await forDiary();
+  assert.ok(first?.receipt);
+  await api('/received', { receipts: [first.receipt] });
+  const detail = await api('/open', { receipt: first.receipt });
+  await api('/opened', { receipt: first.receipt, detail_receipt: detail.detail_receipt, receipt_scope: detail.receipt_scope });
+
+  const again = { memory_id: id, expected_version: 2, text: '修改后的正文', notify_again: true };
+  assert.ok((await m.diaryWrite('update', again, 'activity-diary-again')).ok);
+  assert.ok((await m.diaryWrite('update', again, 'activity-diary-again')).ok);
+  const second = { ...again, expected_version: 3, text: '再次修改' };
+  assert.ok((await m.diaryWrite('update', second, 'activity-diary-merged')).ok);
+  const events = (await facts()).filter(item => item.action === 'remind_again');
+  assert.equal(events.length, 2);
+  const permit = 'diary-test-dispatch';
+  assert.ok((await m.diaryDispatch('acquire', permit, id, 4, AbortSignal.timeout(1000))).ok);
+  const pending = await m.diaryWrite('delete', { memory_id: id }, 'activity-diary-deleted');
+  assert.ok(!pending.ok && pending.code === 'DIARY_DISPATCH_PENDING');
+  assert.ok((await m.diaryDispatch('release', permit, id, undefined, AbortSignal.timeout(1000))).ok);
+  assert.ok((await m.diaryWrite('delete', { memory_id: id }, 'activity-diary-deleted')).ok);
+  const gone = await m.diaryGet(id, { markRead: true });
+  assert.ok(!gone.ok && gone.httpStatus === 410 && gone.code === 'DIARY_DELETED');
+  const unknownDiary = await m.diaryGet('unknown-synthetic-diary', { markRead: false });
+  assert.ok(!unknownDiary.ok && unknownDiary.httpStatus === 404 && unknownDiary.code === 'NOT_FOUND');
+  const at = Date.parse(events[0]!.created_at);
+  t.mock.timers.setTime(at + 299_999);
+  assert.deepEqual((await forDiary()).map((row: { receipt: string }) => row.receipt), [first.receipt]);
+  t.mock.timers.setTime(at + 300_000);
+  const rows = await forDiary();
+  assert.equal(rows.length, 2);
+  const next = rows.find((row: { receipt: string }) => row.receipt !== first.receipt);
+  assert.ok(next?.pending);
+  assert.equal(rows.find((row: { receipt: string }) => row.receipt === first.receipt).pending, false);
+  const deleted = await api('/open', { receipt: next.receipt });
+  assert.equal(deleted.href, '');
+  assert.match(deleted.detail, /char删除/);
+  await api('/opened', { receipt: next.receipt, detail_receipt: deleted.detail_receipt, receipt_scope: deleted.receipt_scope });
+});
+
 test('独立日记心跳交付 30 KB：校验与预算拒绝保留未读，确认后可恢复标读', { skip: !CAN_RUN_CROSS_REPO }, async t => {
   const m = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' });
   const { db, root } = makeDb();
@@ -585,7 +655,7 @@ test('独立日记心跳交付 30 KB：校验与预算拒绝保留未读，确�
   db.prepare('UPDATE conversations SET active_window_id=? WHERE id=?').run(windowId, roomId);
 
   const { tools, registry } = assembleTestTools({ db, mariposa: m, reviews: new RotationReviewService(db), checkpoint: new HoldCheckpointService(db) });
-  freezeWindowTools(db, windowId, registry.currentCatalog(), 'direct', { diary_delete: 'C' });
+  freezeWindowTools(db, windowId, registry.currentCatalog(), 'deferred', { diary_delete: 'C' });
 
   const ids = new Set<string>();
   for (let i = 0; i < 10; i++) {
@@ -594,7 +664,7 @@ test('独立日记心跳交付 30 KB：校验与预算拒绝保留未读，确�
   }
   let ackAttempts = 0;
   const external = { memory: {
-    memoryGet: m.memoryGet.bind(m), diaryList: m.diaryList.bind(m),
+    memoryGet: m.memoryGet.bind(m), diaryList: m.diaryList.bind(m), diaryDispatch: m.diaryDispatch.bind(m),
     diaryGet: (id: string, opts: Parameters<MariposaClient['diaryGet']>[1]) => {
       if (opts?.markRead && ++ackAttempts === 1) throw new Error('模拟确认后服务暂不可用');
       return m.diaryGet(id, opts);
@@ -629,6 +699,7 @@ test('独立日记心跳交付 30 KB：校验与预算拒绝保留未读，确�
   const outbox = () => db.prepare("SELECT state FROM outbox WHERE target='mariposa.heartbeat_diary_read' AND payload_ref=?").get(pool[1]!.id)?.state;
   assert.equal(outbox(), 'pending');
   assert.equal(await unread(pool[1]!.id), true);
+  await runtime.finishDiaryDispatches(new Set([ctx.requestId]));
   await runtime.stopDiaryReads();
   db.prepare("UPDATE outbox SET updated_at='2001-01-01' WHERE target='mariposa.heartbeat_diary_read'").run();
   const resumed = new HeartbeatRuntime(db, null, {} as never, {} as never, messages, events, external);
@@ -749,6 +820,7 @@ test('实际提供方续请求按同窗写入、已载 pin 与主动读过滤日
   const reminder = local.db.prepare("SELECT receipt FROM partner_activity_delivery WHERE viewer='jiaming' AND item_key=?")
     .get('diary:'+target.id)?.receipt;
   assert.equal(typeof reminder,'string');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 301_000 });
   await chat('diary-window-reminder',[{id:'window-reminder',name:'partner_activity_list',args:{receipt:reminder}}]);
   assert.equal(out('window-reminder').related_content.arguments.memory_id,target.id);
   assert.equal(local.db.prepare("SELECT opened FROM partner_activity_delivery WHERE receipt=?").get(reminder!)?.opened,1);

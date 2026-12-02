@@ -61,6 +61,10 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
     const titleLabel = make("label", "标题")
     const moodLabel = make("label", "心情（可选，自由填写）")
     const bodyLabel = make("label", "正文")
+    const notifyAgain = make("input")
+    notifyAgain.type = "checkbox"
+    const notifyLabel = make("label")
+    notifyLabel.append(notifyAgain, " 保存后再提醒对方")
     titleLabel.append(title); moodLabel.append(mood); bodyLabel.append(body)
     const wordBox = make("div", undefined, "diary-words")
     const wordFields = []
@@ -140,7 +144,7 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
         comparison.replaceChildren(...nodes)
         status.textContent = "已读取现有日记。你的草稿仍保留，请对照后再保存；后续修改会写入这一篇日记。"
       } catch (error) {
-        if (error.code === "NOT_FOUND") savedDiaryDeleted()
+        if (error.code === "DIARY_DELETED") savedDiaryDeleted()
         else status.textContent = errorText(error)
       } finally { busy = false; syncControls() }
     })
@@ -153,7 +157,8 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       const wordPatch = diaryWordsPatch(originalWords, words)
       if (!prior && wordPatch.our_words?.some(word => !word.text.trim())) { status.textContent = "请填写每句话，或移除空白行。"; return }
       const fields = currentFields()
-      const changes = { ...diaryFieldPatch(record, fields), ...wordPatch }
+      const changes = { ...diaryFieldPatch(record, fields), ...wordPatch,
+        ...(record && notifyAgain.checked ? { notify_again: true } : {}) }
       if (record && !prior && !Object.keys(changes).length) { onSaved(record); return }
       const args = { ...(record ? { expected_version: expectedVersion } : {}), ...changes }
       busy = true; syncControls()
@@ -194,6 +199,8 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       const locked = busy || !!recovery || !!pending
       const deleted = recovery === "deleted"
       for (const input of [title, mood, body]) input.readOnly = locked
+      notifyAgain.disabled = locked
+      if (pending) notifyAgain.checked = pending.args?.notify_again === true
       const wordsLocked = locked || !originalWords
       add.disabled = wordsLocked
       missingWords.hidden = !!originalWords
@@ -227,7 +234,8 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
     form.append(
       make("h3", entry ? "编辑日记" : "写今天的日记"),
       make("p", entry ? `最初写于 ${entry.written_date || "日期待核实"}。` : "首次保存时按上海时间记录写入日期。", "muted"),
-      titleLabel, moodLabel, bodyLabel, make("h4", "我们的话（可选，不需要绑定原文）"), wordBox, add, missingWords, status, reload, comparison, actions,
+      titleLabel, moodLabel, bodyLabel, make("h4", "我们的话（可选，不需要绑定原文）"), wordBox, add,
+      ...(entry ? [notifyLabel] : []), missingWords, status, reload, comparison, actions,
     )
     syncControls()
     return form
@@ -521,15 +529,16 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
       box.querySelector("button.diary-load-more")?.remove()
       let items = result.items || []
       const target = !append && linkedEntry
-      let missingLinkedEntry = false
+      let missingLinkedEntry = ""
       if (target && !items.some(item => item.memory_id === target)) {
         try {
           const detail = await request(entryPath(target) + "?mark_read=false")
           if (epoch !== loadEpoch) return
           items = [detail, ...items]
         } catch (error) {
-          if (error.code !== "NOT_FOUND") throw error
-          missingLinkedEntry = true
+          if (error.code === "DIARY_DELETED") missingLinkedEntry = "这篇日记已删除。"
+          else if (error.code === "NOT_FOUND") missingLinkedEntry = "没有找到这篇日记。"
+          else throw error
         }
       }
       if (target) {
@@ -545,7 +554,7 @@ export function createDiaryNotebook({ request, element, authorLabels, onMutated 
         })
         more.className = "diary-load-more load-more"; box.append(more)
       }
-      element("diary-feedback").textContent = missingLinkedEntry ? "这篇日记已删除。" : box.children.length ? "" : (unreadOnly ? "暂无未读日记。" : "暂无日记。")
+      element("diary-feedback").textContent = missingLinkedEntry || (box.children.length ? "" : unreadOnly ? "暂无未读日记。" : "暂无日记。")
     } catch (error) {
       if (epoch !== loadEpoch || nextAuthor !== author) return
       const more = element("diary-items").querySelector("button.diary-load-more")

@@ -16,6 +16,10 @@ Mariposa 保存日记正本。2026-12-01 15:30 PST 起，生产使用 Mariposa v
 
 模型在需要发现日记工具时，通过 `tool_define` 取得参数定义，再使用 `tool_invoke` 传入工具名、`definition_id` 和 `arguments`。若当前模型请求已经直接提供该日记工具，则可按该请求的工具定义调用。
 
+日记首次创建和作者明确选择的再提醒分别以正本写入事实为准，五分钟后进入现有投递机会。普通修订沿用原提醒。对同一收件人，尚未投递和打开的同篇提醒合并到最新一次动作。已送达的记录保留，删除也保留提醒的发生时间。
+
+模型续请求携带抽到的日记前，Host 用本次提供方请求 ID 向 Mariposa 取得该修订的派发许可。正本编辑与删除在同一事务内检查该许可。仍有在途许可时返回 `DIARY_DISPATCH_PENDING`，原操作键可重试。Host 的持久 outbox 会在对应驱动结束后释放，并在宿主恢复时按原请求身份补确认。
+
 | estómago 入口 | Mariposa 能力 | 约束 |
 | --- | --- | --- |
 | `GET /api/v1/calendar/diary` | `memory.diary.owner.list` | 支持 `author`、`pinned`、`unread_only` 与游标分页，返回 `pin_summary` 及宿主用户侧已读态 |

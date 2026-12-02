@@ -451,7 +451,7 @@ export class Host {
     const { PartnerActivity } = await import('./modules/partner-activity/service.ts');
     const { activitySources } = await import('./modules/partner-activity/sources.ts');
     const partnerActivity = new PartnerActivity(db, activitySources(db, {diary: modelMariposaClient, stars: wishstar,
-      content: contentClient, reading: readingClient, readingUrl: antinomy.base_url}));
+      content: contentClient, reading: readingClient, readingUrl: antinomy.base_url, photos: media}));
     (await import('./modules/partner-activity/module.ts')).registerActivity(capabilityRegistry, partnerActivity);
     const speakerLabels = (await import('./identity/speaker-labels.ts')).speakerLabelsFromConfig(opts.config);
     // P04.2-4：memory 域（14 工具；同一服务实例供换窗评审恢复窄委托）

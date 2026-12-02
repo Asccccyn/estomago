@@ -97,7 +97,7 @@ export async function handleDiaryRoutes(req: IncomingMessage, res: ServerRespons
         return json(res, 400, { error: { code: 'bad_request', message: '日记请求体必须是对象。' } });
       }
       const allowed = action === 'create' ? ['original_title', 'text', 'mood', 'our_words']
-        : action === 'update' ? ['expected_version', 'original_title', 'text', 'mood', 'our_words']
+        : action === 'update' ? ['expected_version', 'original_title', 'text', 'mood', 'our_words', 'notify_again']
           : action === 'pin' ? ['pinned']
             : action === 'delete' ? ['reason']
               : action === 'delete.decide' ? ['decision', 'rejection_reason']

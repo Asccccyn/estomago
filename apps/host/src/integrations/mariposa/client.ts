@@ -15,7 +15,7 @@ export type MariposaCallResult =
   // 随码透传——上层薄转译要用，不再只读 code 丢详情
   | { ok: false; code: string; httpStatus: number; detail?: Record<string, unknown> };
 
-export type MariposaTransportMeta = { originTrigger?: OriginTrigger; diaryReceipt?: boolean };
+export type MariposaTransportMeta = { originTrigger?: OriginTrigger; diaryReceipt?: boolean; diaryDispatch?: boolean; partnerMemoryCreations?: boolean };
 export type DiaryWriteAction = 'create' | 'update' | 'pin' | 'delete' | 'delete.decide' | 'delete.withdraw';
 
 // G2-F07（裁定 2026-11-03）：可选信封扩展——与 arguments 平级的顶层
@@ -144,7 +144,8 @@ function defaultTransport(baseUrl: string, credentialEnv: string | null): Maripo
     }
     // R10（复审 2026-10-07）：取消信号传递到 socket——准备阶段可取消，
     // bootstrap 有受控截止时间
-    const query = meta?.diaryReceipt ? '?diary_receipt=1' : '';
+    const query = meta?.diaryReceipt ? '?diary_receipt=1' : meta?.diaryDispatch ? '?diary_dispatch=1'
+      : meta?.partnerMemoryCreations ? '?partner_created=1' : '';
     const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/capability/${capability}${query}`, {
       method: 'POST',
       headers,
@@ -660,6 +661,16 @@ export class MariposaClient {
   ): Promise<MariposaCallResult> {
     return this.transport(`memory.diary.${owner ? 'owner.' : ''}${action}`, payload, undefined,
       { idempotency_key: idempotencyKey });
+  }
+
+  async diaryDispatch(action: 'acquire' | 'release', operationId: string, memoryId: string, version: number | undefined,
+    signal: AbortSignal): Promise<MariposaCallResult> {
+    return this.transport('memory.diary.get', { action, operation_id: operationId, memory_id: memoryId, version },
+      signal, undefined, { diaryDispatch: true });
+  }
+
+  async partnerMemoryCreations(args: { memory_id?: string; cursor?: DiaryCursor }, signal: AbortSignal): Promise<MariposaCallResult> {
+    return this.transport('memory.list', args, signal, undefined, { partnerMemoryCreations: true });
   }
 
   async diaryOperationReceipt(action: DiaryWriteAction, key: string, owner = true, signal?: AbortSignal): Promise<MariposaCallResult> {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { ContentServer } from '../../apps/content/src/service.ts';
 
-test('帖子和预留话固定读取正文及附件；源删除阻止读取和再编辑', async () => {
+test('帖子和预留话只读取当前修订，重复写入沿用原操作身份', async () => {
   assert.equal(process.env.ESTOMAGO_TEST_MODE, '1');
   const root = fs.mkdtempSync(path.join(process.env.ESTOMAGO_HOME!, 'source-revisions-'));
   const content = new ContentServer({ stateRoot: root, port: 0 });
@@ -26,21 +26,25 @@ test('帖子和预留话固定读取正文及附件；源删除阻止读取和�
     };
 
     for (const [collection, resourceType] of [['posts', 'post'], ['future-notes', 'future_note']]) {
-      const created = await send(collection!, 'POST', { body: '初版', asset_ids: ['asset_old'] }, `${collection}:create`);
+      const originalWrite = { body: '初版', asset_ids: ['asset_old'] };
+      const created = await send(collection!, 'POST', originalWrite, `${collection}:create`);
       assert.equal(created.status, 201);
       const route = `${collection}/${created.data.id}`;
       const replacement = { body: '新稿', asset_ids: ['asset_new'] };
       const edited = await send(route, 'PUT', replacement, `${collection}:edit`, 1);
       assert.equal(edited.status, 200);
       assert.equal(edited.data.revision, 2);
-      assert.deepEqual(await send(route, 'PUT', replacement, `${collection}:edit`, 1), edited);
+      const replay = await send(route, 'PUT', replacement, `${collection}:edit`, 1);
+      assert.equal(replay.status, 200);
+      assert.equal(replay.data.operation_status, 'committed');
+      assert.equal(replay.data.id, created.data.id);
+      assert.equal(replay.data.revision, 2);
+      assert.equal(replay.data.body, undefined);
       assert.equal((await send(route, 'PUT', replacement, `${collection}:stale`, 1)).status, 409);
 
       const original = await send(`${route}?revision=1`);
-      assert.equal(original.status, 200);
-      assert.equal(original.data.body, '初版');
-      assert.deepEqual(original.data.asset_ids, ['asset_old']);
-      assert.equal(original.data.revision, 1);
+      assert.equal(original.status, 404);
+      assert.equal(original.data.error.code, 'revision_unavailable');
       const latest = await send(route);
       assert.equal(latest.data.body, '新稿');
       assert.deepEqual(latest.data.asset_ids, ['asset_new']);
@@ -51,6 +55,10 @@ test('帖子和预留话固定读取正文及附件；源删除阻止读取和�
 
       const deleted = await send(route, 'DELETE', undefined, `${collection}:delete`, 2);
       assert.equal(deleted.status, 200);
+      const oldReceipt = await send(collection!, 'POST', originalWrite, `${collection}:create`);
+      assert.equal(oldReceipt.data.id, created.data.id);
+      assert.equal(oldReceipt.data.body, undefined);
+      assert.equal(oldReceipt.data.asset_ids, undefined);
       assert.equal((await send(`${route}?revision=1`)).status, 410);
       assert.equal((await send(route, 'PUT', replacement, `${collection}:tombstone`, 3)).status, 409);
       assert.deepEqual((await send(`references/${resourceType}/${created.data.id}`)).data.asset_ids, []);
@@ -90,7 +98,7 @@ test('帖子和预留话固定读取正文及附件；源删除阻止读取和�
     assert.equal(display.status, 200);
     assert.equal(display.data.observed_revision, 1);
     assert.equal(display.data.display_revision, 2);
-    assert.equal((await send('future-notes/' + note.data.id + '?revision=1')).data.body, '原留言');
+    assert.equal((await send('future-notes/' + note.data.id + '?revision=1')).status, 404);
 
     const title = await send('/internal/heartbeat-posts/' + ref.data.id, 'PUT', { title: '阅读页标题' }, 'moment-title', 2);
     assert.equal(title.status, 200);

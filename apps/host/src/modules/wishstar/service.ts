@@ -76,9 +76,10 @@ export class WishstarService {
       detail: '回应可能已保存。使用相同目标、文字和 idempotency_key 核对原回执。' } });
     if ((r.status === 0 || r.status >= 500 || r.status === 429) && r.body.error_code !== 'WISHSTAR_NOT_CONFIGURED') return unknown();
     if (r.status < 200 || r.status >= 300) return { ok: false, output: { error_code: `WISHSTAR_${r.status}` } };
+    const replayed = r.body.operation_status === 'committed';
     if (typeof r.body.id !== 'string' || !r.body.id || r.body.star_id !== source.id || r.body.type !== 'text' || r.body.responder_id !== 'jiaming'
-      || typeof r.body.created_at !== 'string' || typeof r.body.text !== 'string') return unknown();
-    if (r.body.text !== normalizedStarText(args.text)) return { ok: false, output: { error_code: 'WISHSTAR_IDEMPOTENCY_CONFLICT' } };
+      || typeof r.body.created_at !== 'string' || !replayed && typeof r.body.text !== 'string') return unknown();
+    if (!replayed && r.body.text !== normalizedStarText(args.text)) return { ok: false, output: { error_code: 'WISHSTAR_IDEMPOTENCY_CONFLICT' } };
     return { ok: true, output: { ...r.body, operation_id: operationId, source_revision: source.revision } };
   }
 
@@ -122,15 +123,19 @@ export class WishstarService {
       return { ok: false, output: { error_code: 'WISHSTAR_OUTCOME_UNKNOWN', detail } };
     }
     if (isStarCreate && r.status >= 200 && r.status < 300) {
-      if (typeof r.body.id !== 'string' || !r.body.id || typeof r.body.content !== 'string' || typeof r.body.visibility !== 'string') {
+      const replayed = r.body.operation_status === 'committed';
+      if (typeof r.body.id !== 'string' || !r.body.id || !replayed && typeof r.body.content !== 'string' || typeof r.body.visibility !== 'string') {
         return { ok: false, output: { error_code: 'WISHSTAR_OUTCOME_UNKNOWN', detail: STAR_UNKNOWN_DETAIL } };
       }
-      // The remote transaction caches the original create result. It can replay
-      // that receipt even when the caller subsequently changes the parameters.
+      // Current receipts attest to the original request fingerprint. Older
+      // releases still echo the initial body and require field comparison.
       if (r.body.visibility !== args.visibility
-        || ['content', 'mood_type', 'mood_text', 'note'].some(field => (r.body[field] ?? null) !== normalizedStarText(field === 'content' ? args.text ?? args.content : args[field]))) {
+        || !replayed && ['content', 'mood_type', 'mood_text', 'note'].some(field => (r.body[field] ?? null) !== normalizedStarText(field === 'content' ? args.text ?? args.content : args[field]))) {
         return { ok: false, output: { error_code: 'WISHSTAR_IDEMPOTENCY_CONFLICT', detail: '这个业务键已用于不同参数。要写一颗新星，请换新键。' } };
       }
+    }
+    if (isStarCreate && r.status === 409 && r.body.code === 'idempotency_conflict') {
+      return { ok: false, output: { error_code: 'WISHSTAR_IDEMPOTENCY_CONFLICT' } };
     }
     if (['wishstar_take_star','wishstar_accept_offer'].includes(name) && r.status >= 200 && r.status < 300 && typeof r.body.content !== 'string') {
       return {ok:false,output:{error_code:'WISHSTAR_OUTCOME_UNKNOWN',detail:'操作可能已提交，但回包缺打开的星正文；先核对状态，不要再次执行打开操作。'}};

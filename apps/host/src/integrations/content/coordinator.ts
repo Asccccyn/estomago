@@ -320,7 +320,8 @@ export class ContentOperationCoordinator {
         return await this.dispatchPinned(opKey, p);
       }
       // conflict/legacy_unresolved：身份与原意图不一致——保留意图与 pin，标错误待人工
-      this.db.prepare("UPDATE outbox SET last_error = ?, updated_at = ? WHERE id = ?").run(`resolve:${resolved.outcome}`, new Date().toISOString(), row.id);
+      this.db.prepare("UPDATE outbox SET last_error = ?, updated_at = ?, attempt = attempt + 1 WHERE id = ?")
+        .run(`resolve:${resolved.outcome}`, new Date().toISOString(), row.id);
       return { status: resolved.status, body: resolved.body };
     } catch (err) {
       // 本次核对不可达/鉴权失败＝推进失败，不是原操作事实：保持原状态（unknown 由
@@ -408,10 +409,12 @@ export class ContentOperationCoordinator {
   private registerArchiveNoticeIfUserCreate(intent: IntentPayload, idemKey: string, status: number, body: unknown): void {
     if (status < 200 || status >= 300) return;
     if (!isUserArchiveCreate(intent.actor, intent.method, intent.path)) return;
-    const b = body as { id?: string; kind?: string; messages?: unknown[] } | null;
+    const b = body as { id?: string; kind?: string; messages?: unknown[]; message_count?: number } | null;
     const convId = (intent.body as { conversation_id?: string } | undefined)?.conversation_id;
-    if (typeof b?.id !== 'string' || (b.kind !== 'quarrel' && b.kind !== 'sweet') || !Array.isArray(b.messages) || typeof convId !== 'string' || !convId) return;
-    registerArchiveCreatedNotice(this.db, { conversationId: convId, archiveId: b.id, kind: b.kind, count: b.messages.length, idempotencyKey: idemKey });
+    const count = Array.isArray(b?.messages) ? b.messages.length : b?.message_count;
+    if (typeof b?.id !== 'string' || (b.kind !== 'quarrel' && b.kind !== 'sweet')
+      || typeof count !== 'number' || !Number.isSafeInteger(count) || typeof convId !== 'string' || !convId) return;
+    registerArchiveCreatedNotice(this.db, { conversationId: convId, archiveId: b.id, kind: b.kind, count, idempotencyKey: idemKey });
   }
 
   /** 成功后确认：快照→（单调准入）→content_owner_state+映射+ack 同一本地事务。
@@ -600,8 +603,11 @@ export class ContentOperationCoordinator {
     if (this.recoverInFlight) return 0;
     const task = (async () => {
       // MAX_ATTEMPTS 筛选在候选 SQL 里完成：超限行不再占用批次（保留意图与 pin 等待人工/对账）
-      const rows = this.db.prepare("SELECT id, operation_key, payload_ref, state, attempt FROM outbox WHERE target = ? AND state IN ('pending','unknown_outcome') AND attempt <= ? ORDER BY created_at LIMIT ?")
-        .all(CONTENT_OPERATION_TARGET, MAX_ATTEMPTS, limit) as Array<OutboxRow>;
+      const retryBefore = new Date(Date.now() - 60_000).toISOString();
+      const rows = this.db.prepare(`SELECT id, operation_key, payload_ref, state, attempt FROM outbox
+        WHERE target = ? AND state IN ('pending','unknown_outcome') AND attempt <= ?
+          AND (attempt=0 OR updated_at<=?) ORDER BY created_at,id LIMIT ?`)
+        .all(CONTENT_OPERATION_TARGET, MAX_ATTEMPTS, retryBefore, limit) as Array<OutboxRow>;
       for (const row of rows) {
         // RF2-01：恢复 tick 与 HTTP 同参重试共用同一条推进路径（advanceAccepted）
         await this.advanceAccepted(row.operation_key);

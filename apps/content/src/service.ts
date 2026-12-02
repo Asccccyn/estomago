@@ -31,12 +31,12 @@ export type ResourceType = (typeof CONTENT_RESOURCE_TYPES)[number];
 
 // Every new content type must declare whether counterpart discovery is appropriate.
 const partnerContentSources: Record<ResourceType,string | null> = {
-  post: `SELECT 'post' kind,id,updated_at changed_at,id target,NULL asset_id,revision FROM feed_posts
-    WHERE author_actor=? AND deleted_at IS NULL AND id NOT IN (SELECT post_id FROM feed_heartbeat_references)`,
-  comment: `SELECT 'comment',c.id,c.updated_at,c.post_id,NULL,c.revision FROM feed_comments c JOIN feed_posts p ON p.id=c.post_id
-    WHERE c.author_actor=? AND c.deleted_at IS NULL AND p.deleted_at IS NULL`,
-  album_entry: `SELECT 'album',id,created_at,kind,asset_id,1 FROM album_entries WHERE added_by_actor=? AND deleted_at IS NULL`,
-  creation: `SELECT 'creation',id,updated_at,id,work_asset_id,revision FROM creations WHERE creator_actor=? AND deleted_at IS NULL
+  post: `SELECT 'post' kind,id,published_at changed_at,id target,NULL asset_id,revision,deleted_at FROM feed_posts
+    WHERE author_actor=? AND id NOT IN (SELECT post_id FROM feed_heartbeat_references)`,
+  comment: `SELECT 'comment',c.id,c.created_at,c.post_id,NULL,c.revision,COALESCE(c.deleted_at,p.deleted_at)
+    FROM feed_comments c JOIN feed_posts p ON p.id=c.post_id WHERE c.author_actor=?`,
+  album_entry: `SELECT 'album',id,created_at,kind,asset_id,1,deleted_at FROM album_entries WHERE added_by_actor=?`,
+  creation: `SELECT 'creation',id,created_at,id,work_asset_id,revision,deleted_at FROM creations WHERE creator_actor=?
     AND id NOT IN (SELECT creation_id FROM raster_creation_album_migrations)`,
   future_note: null, // Reserved for a later heartbeat card.
   conversation_archive: null, // The archive coordinator owns its existing delivery receipt.
@@ -321,6 +321,24 @@ CREATE TABLE raster_creation_album_migrations(
       throw error;
     }
   }
+  if (!have.includes(10)) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const receipts = db.prepare('SELECT actor,idem_key,resource_type,response_json FROM content_receipts').all() as Array<{
+        actor: string; idem_key: string; resource_type: ResourceType | null; response_json: string;
+      }>;
+      const update = db.prepare('UPDATE content_receipts SET response_json=? WHERE actor=? AND idem_key=?');
+      for (const row of receipts) {
+        update.run(JSON.stringify(contentReceiptPointer(JSON.parse(row.response_json), row.resource_type)), row.actor, row.idem_key);
+      }
+      db.exec('DROP TABLE IF EXISTS content_source_revisions');
+      db.prepare('INSERT INTO content_schema_migrations(version, applied_at) VALUES (10, ?)').run(new Date().toISOString());
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
   return db;
 }
 
@@ -402,6 +420,23 @@ function legacyFingerprint(actor: Actor, cmd: WriteCommand): string | null {
 
 type ReceiptRow = { status: number; response_json: string; request_hash: string; fingerprint_version: number; resource_type: string | null; action: string | null; target_json: string | null };
 
+function contentReceiptPointer(body: Record<string, unknown>, declaredType?: ResourceType | null): Record<string, unknown> {
+  const pointer: Record<string, unknown> = { operation_status: 'committed' };
+  for (const key of ['id', 'post_id', 'revision', 'kind', 'author', 'presentation', 'created_by', 'added_by',
+    'created_at', 'published_at', 'updated_at', 'deleted_at', 'deleted', 'removed',
+    'block_id', 'edited', 'source_id', 'source_revision', 'observed_revision', 'display_revision']) {
+    const value = body[key];
+    if (value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') pointer[key] = value;
+  }
+  const inferred = declaredType ?? inferResourceTypeFromResponse(body);
+  if (inferred) pointer.receipt_resource_type = inferred;
+  if (inferred === 'conversation_archive') {
+    if (Array.isArray(body.messages)) pointer.message_count = body.messages.length;
+    else if (typeof body.message_count === 'number') pointer.message_count = body.message_count;
+  }
+  return pointer;
+}
+
 export class ContentServer {
   readonly db: Db;
   readonly token: string;
@@ -468,7 +503,9 @@ export class ContentServer {
     const prior = this.receiptRow(actor, key);
     if (!prior) return { outcome: 'new' };
     if (prior.fingerprint_version >= CONTENT_FINGERPRINT_VERSION) {
-      if (prior.request_hash === commandFingerprint(actor, cmd)) return { outcome: 'replay', status: prior.status, body: JSON.parse(prior.response_json) };
+      if (prior.request_hash === commandFingerprint(actor, cmd)) {
+        return { outcome: 'replay', status: prior.status, body: contentReceiptPointer(JSON.parse(prior.response_json), cmd.resourceType) };
+      }
       return { status: 409, outcome: 'conflict', body: { error: { code: 'idempotency_conflict', message: '同幂等键对应不同请求' } } };
     }
     // 旧回执（指纹版本 0）：旧算法哈希命中后还必须有**正面**资源类型/目标证据才回放
@@ -487,7 +524,7 @@ export class ContentServer {
         && this.legacyDomainRowExists(cmd.resourceType, cmd.target);
       const typeOk = shapeOk || domainOk;
       const targetOk = cmd.action === 'create' ? typeOk : responseId === cmd.target && typeOk;
-      if (targetOk) return { outcome: 'replay', status: prior.status, body: responseShape };
+      if (targetOk) return { outcome: 'replay', status: prior.status, body: contentReceiptPointer(responseShape, cmd.resourceType) };
     }
     return { outcome: 'legacy_unresolved', status: 409, body: { error: { code: 'legacy_receipt_unresolved', message: '同幂等键存在历史回执，但无法确认与当前请求同源（保留原结果，请用新键或人工核对）' } } };
   }
@@ -509,7 +546,7 @@ export class ContentServer {
     try {
       const out = business();
       this.db.prepare('INSERT INTO content_receipts(actor, idem_key, request_hash, status, response_json, created_at, fingerprint_version, resource_type, action, target_json) VALUES (?,?,?,?,?,?,?,?,?,?)')
-        .run(actor, key, commandFingerprint(actor, cmd), out.status, JSON.stringify(out.body), new Date().toISOString(), CONTENT_FINGERPRINT_VERSION, cmd.resourceType, cmd.action, JSON.stringify(cmd.target ?? null));
+        .run(actor, key, commandFingerprint(actor, cmd), out.status, JSON.stringify(contentReceiptPointer(out.body as Record<string, unknown>, cmd.resourceType)), new Date().toISOString(), CONTENT_FINGERPRINT_VERSION, cmd.resourceType, cmd.action, JSON.stringify(cmd.target ?? null));
       this.db.exec('COMMIT');
       return out;
     } catch (err) {
@@ -561,7 +598,6 @@ export class ContentServer {
         const currentAssets = this.sourceAssetIds('post', id);
         if (text.trim().length === 0 && (assetIds ?? currentAssets).length === 0) throw new ContentError(422, 'EMPTY_POST', '帖子必须至少有非空正文或一项附件');
         if (text.length > 40000) throw new ContentError(422, 'BODY_TOO_LONG', '正文超过 40000 字符');
-        this.saveSourceRevision('post', row, currentAssets);
         this.db.prepare('UPDATE feed_posts SET body = ?, title = ?, updated_at = ?, revision = revision + 1 WHERE id = ?').run(text, title, now(), String(row.id));
         if (assetIds !== null) {
           this.db.prepare('DELETE FROM feed_post_assets WHERE post_id = ?').run(String(row.id));
@@ -859,7 +895,6 @@ export class ContentServer {
         const text = typeof body.body === 'string' ? body.body : String(row.body ?? '');
         const currentAssets = this.sourceAssetIds('future_note', id);
         if (text.trim().length === 0 && (newAssets ?? currentAssets).length === 0) throw new ContentError(422, 'EMPTY_NOTE', '留言必须至少有非空正文或一项附件');
-        this.saveSourceRevision('future_note', row, currentAssets);
         this.db.prepare('UPDATE future_notes SET title = COALESCE(?, title), body = ?, updated_at = ?, revision = revision + 1 WHERE id = ?')
           .run(typeof body.title === 'string' ? body.title.slice(0, 200) : null, text, now(), id);
         if (newAssets !== null) {
@@ -1092,10 +1127,11 @@ export class ContentServer {
     if (route === 'GET /internal/partner-activity') {
       const author = actor === 'qiaosheng' ? 'jiaming' : 'qiaosheng';
       const cursor = this.decodeCursor(url.searchParams.get('cursor'));
+      const eventId = url.searchParams.get('id');
       const selections = Object.values(partnerContentSources).filter((sql): sql is string => sql !== null);
       const rows = this.db.prepare(`SELECT * FROM (${selections.join(' UNION ALL ')}
-      ) WHERE (? IS NULL OR changed_at < ? OR (changed_at = ? AND id < ?))
-      ORDER BY changed_at DESC,id DESC LIMIT 201`).all(...selections.map(() => author),
+      ) WHERE (? IS NULL OR id=?) AND (? IS NULL OR changed_at < ? OR (changed_at = ? AND id < ?))
+      ORDER BY changed_at DESC,id DESC LIMIT 201`).all(...selections.map(() => author), eventId, eventId,
         cursor?.after ?? null,cursor?.after ?? null,cursor?.after ?? null,cursor?.id ?? null) as Array<{id:string;changed_at:string}>;
       const items = rows.slice(0, 200), last = items.at(-1);
       return {status: 200, body: {items, next_cursor: rows.length > 200 && last
@@ -1127,7 +1163,7 @@ export class ContentServer {
     if (m2) {
       const row = this.postRow(m2[1]!);
       const dto = this.postDto(row, true);
-      return { status: 200, body: this.sourceAtRevision('post', row, dto, url.searchParams.get('revision')) };
+      return { status: 200, body: this.sourceAtRevision(row, dto, url.searchParams.get('revision')) };
     }
     m2 = /^GET \/api\/v1\/content\/posts\/([^/]+)\/comments$/.exec(route);
     if (m2) {
@@ -1238,7 +1274,7 @@ export class ContentServer {
     m2 = /^GET \/api\/v1\/content\/future-notes\/([^/]+)$/.exec(route);
     if (m2) {
       const row = this.noteRow(m2[1]!);
-      return { status: 200, body: this.sourceAtRevision('future_note', row, this.noteDto(row), url.searchParams.get('revision')) };
+      return { status: 200, body: this.sourceAtRevision(row, this.noteDto(row), url.searchParams.get('revision')) };
     }
     void now;
     return { status: 404, body: { error: { code: 'not_found', message: `未知路由：${route}` } } };
@@ -1310,15 +1346,7 @@ export class ContentServer {
     return (this.db.prepare(sql).all(id) as Array<{ asset_id: string }>).map((row) => row.asset_id);
   }
 
-  private saveSourceRevision(type: 'post' | 'future_note', row: Record<string, unknown>, assets: string[]): void {
-    this.db.prepare(`
-      INSERT INTO content_source_revisions(resource_type, resource_id, revision, title, body, asset_ids_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(type, String(row.id), Number(row.revision), typeof row.title === 'string' ? row.title : null,
-      String(row.body), JSON.stringify(assets), String(row.updated_at));
-  }
-
-  private sourceAtRevision(type: 'post' | 'future_note', row: Record<string, unknown>, dto: Record<string, unknown>, value: string | null): Record<string, unknown> {
+  private sourceAtRevision(row: Record<string, unknown>, dto: Record<string, unknown>, value: string | null): Record<string, unknown> {
     if (value === null) return dto;
     const revision = Number(value);
     if (!/^\d+$/.test(value) || !Number.isSafeInteger(revision) || revision < 1) {
@@ -1326,12 +1354,7 @@ export class ContentServer {
     }
     if (row.deleted_at != null) throw new ContentError(410, 'SOURCE_DELETED', '来源已删除');
     if (revision === row.revision) return dto;
-    const saved = this.db.prepare(`
-      SELECT title, body, asset_ids_json, updated_at FROM content_source_revisions
-      WHERE resource_type = ? AND resource_id = ? AND revision = ?
-    `).get(type, String(row.id), revision) as { title: string | null; body: string; asset_ids_json: string; updated_at: string } | undefined;
-    if (!saved) throw new ContentError(404, 'REVISION_UNAVAILABLE', '指定源修订不可读取');
-    return { ...dto, title: saved.title, body: saved.body, asset_ids: JSON.parse(saved.asset_ids_json), updated_at: saved.updated_at, revision };
+    throw new ContentError(404, 'REVISION_UNAVAILABLE', '指定源修订不可读取');
   }
 
   private postRow(id: string): Record<string, unknown> {
@@ -1436,6 +1459,7 @@ function parseCarryMode(v: unknown): CarryMode | null {
 
 /** 旧回执响应形状→资源类型推断（兼容解析的“类型/目标一致”证据；判不出=null）。 */
 function inferResourceTypeFromResponse(body: Record<string, unknown>): ResourceType | null {
+  if ((CONTENT_RESOURCE_TYPES as readonly unknown[]).includes(body.receipt_resource_type)) return body.receipt_resource_type as ResourceType;
   if (typeof body.removed === 'boolean') return 'album_entry';
   if (body.conversation_id !== undefined && body.messages !== undefined && body.kind !== undefined) return 'conversation_archive';
   if (body.bucket_ref !== undefined || body.icon_asset_id !== undefined) return 'creation';

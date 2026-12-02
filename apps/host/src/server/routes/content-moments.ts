@@ -219,18 +219,16 @@ async function displayReference(row: ContentRow, deps: Deps, signal: AbortSignal
     const editPath = sourcePath(source);
     const reserved = source.kind === 'reserved_note';
     const current = editPath && deps.contentClient ? await readSource(deps.contentClient, editPath, signal) : undefined;
-    // A note's author manages it only on the heartbeat page. Read back that
-    // source's current revision without changing the card's observed revision.
+    // A note's author manages it only on the heartbeat page.
     const managed = reserved && current?.status === 'available' && current.row.id === source.id && canEditSource(current.row);
-    const display = managed ? current.row.revision : Number.isSafeInteger(edit?.revision) ? edit!.revision : undefined;
+    const display = current?.status === 'available' && current.row.id === source.id ? current.row.revision : undefined;
     const base: ResolvedBlock = {
       id: 'card', layer: 'main', source_label: `${projection.card.number} 号 · ${sourceLabels[source.kind] ?? '扩展来源'}`,
       status: 'unavailable', editable: false, observed_revision: observed,
       ...(display !== undefined ? { display_revision: display, editor: managed ? ACTOR : edit?.editor } : {}),
       ...(managed ? { management_href: `/home/heartbeat?note=${encodeURIComponent(source.id)}` } : {}),
     };
-    const payload = await deps.heartbeat?.sources.resolve(display === undefined ? source : { ...source, revision: display },
-      projection.conversationId, signal, ACTOR, 'history');
+    const payload = await deps.heartbeat?.sources.resolve(source, projection.conversationId, signal, ACTOR, 'history');
     const editable = !reserved && payload?.status === 'available' && current?.status === 'available' && canEditSource(current.row);
     const block: ResolvedBlock = {
       ...base, status: payload?.status ?? 'unavailable', editable,
@@ -353,6 +351,7 @@ export async function decorateMomentResponse(url: URL, payload: unknown, deps: D
 function sourceUnavailable(status: SourceStatus): ContentWriteResult {
   const states = {
     deleted: [410, 'source_deleted', '对应来源已删除。'],
+    not_found: [404, 'source_not_found', '没有找到对应来源。'],
     forbidden: [403, 'source_forbidden', '当前没有访问这处来源的权限。'],
     revision_unavailable: [404, 'source_revision_unavailable', '对应来源修订不可读。'],
     unavailable: [503, 'source_unavailable', '对应来源暂时不可用。'],

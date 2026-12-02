@@ -72,7 +72,7 @@ export function diaryDefinition(name: DiaryToolName): HostToolSpec {
   return { type: 'function', function: { name,
     description: name === 'diary_read'
       ? '直接翻阅日记，不进行召回。先用 action=list 只拿标题和写入日期（默认只看新未读日记；查自己写的 author=jiaming 默认给最近标题日期；传 include_read=true 可翻历史已读），挑中后再用 action=get 按 memory_id 读正文、心情与我们的话并自动标记已读。'
-      : '写或修订自己的日记，正本保存在 Mariposa，直接用中文汉字撰写。create 写一篇新日记，按首次保存时间记上海日期；update 带 memory_id 和 expected_version 编辑自己的同一篇日记，修改不提醒。mood 和 our_words（说话人、文字）可选，省略即保留原值。日记话语独立于聊天原文。',
+      : '写或修订自己的日记，正本保存在 Mariposa，直接用中文汉字撰写。create 写一篇新日记，按首次保存时间记上海日期；update 带 memory_id 和 expected_version 编辑自己的同一篇日记。修改默认不提醒，明确决定再提醒时传 notify_again=true。mood 和 our_words（说话人、文字）可选，省略即保留原值。日记话语独立于聊天原文。',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: { action: { type: 'string', enum: actions }, ...properties },

@@ -264,15 +264,17 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
         const replay = pool.find(source => source.replay === 'first_reserved_response');
         assert.equal(!!replay, expectsReply);
         if (replay) {
-          const updated = await request(notePath, 'PUT', { body: '源已修改，但仍用实际旧修订' }, 'edit-after-draw', 1);
+          const updated = await request(notePath, 'PUT', { body: '源已修改后的正文' }, 'edit-after-draw', 1);
           assert.equal(updated.status, 200);
           const payload = await runtime.sources.resolve(replay, 'primary', AbortSignal.timeout(3000));
-          assert.equal(payload.status, 'available');
-          if (payload.status === 'available') {
-            assert.ok(payload.text.includes(afterReveal));
-            assert.ok(payload.text.includes(secret));
-            assert.ok(!payload.text.includes(beforeReveal));
-            assert.ok(!payload.text.includes('源已修改'));
+          assert.equal(payload.status, 'revision_unavailable');
+          const reread = await runtime.sources.resolve(replay, 'primary', AbortSignal.timeout(3000), 'qiaosheng', 'history');
+          assert.equal(reread.status, 'available');
+          if (reread.status === 'available') {
+            assert.ok(reread.text.includes(afterReveal));
+            assert.ok(reread.text.includes('源已修改后的正文'));
+            assert.ok(!reread.text.includes(beforeReveal));
+            assert.ok(!reread.text.includes(secret));
           }
         }
       }
@@ -298,6 +300,8 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
       const protocol = host.db.prepare('SELECT messages_json,manifest_json FROM window_trajectories WHERE window_id=?').get(window);
       const calls = wire.length;
       recoversAllowed = true;
+      host.db.prepare("UPDATE outbox SET updated_at=? WHERE target='content.operation' AND operation_key=?")
+        .run(new Date(Date.now() - 61_000).toISOString(), accepted.operation_key);
       // The same production recovery method resolves the original receipt and
       // updates the already-created reading projection, without resending POST.
       await coordinator.recoverOnce(20, limit => runtime.recoverProjections(limit));
@@ -354,7 +358,7 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
       proceed.release();
       await run;
       await host.supervisor.waitIdle();
-      const state = order.endsWith('unknown') ? 'unknown' : 'delivered';
+      const state = order === 'edit-before-gate' ? 'pending' : order.endsWith('unknown') ? 'unknown' : 'delivered';
       if (order !== 'edit-before-gate') {
         assert.equal((await request(notePath)).body.delivery_state, state);
         const updated = await update();
@@ -365,9 +369,10 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
       assert.equal(latest.body.revision, 2);
       assert.equal(latest.body.body, '专页改后的真实留言');
       assert.equal(latest.body.delivery_state, state);
-      assert.equal((await request(notePath + '?revision=1')).body.body, secret);
+      assert.equal((await request(notePath + '?revision=1')).status, 404);
       assert.equal((await update()).body.revision, 2, '同键重放不再改源');
-      assert.equal(host.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId)?.state, state);
+      assert.equal(host.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId)?.state,
+        state === 'pending' ? 'rejected' : state);
       const deck = await request('/background/heartbeat');
       assert.equal(deck.body.available_numbers.includes(number), false);
       if (state === 'delivered') {

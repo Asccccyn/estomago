@@ -900,6 +900,9 @@ export class TurnSupervisor {
       const messages = this.restoreSdkSelectionHistory(o.windowId, o.envelope.messages);
       if (messages !== o.envelope.messages) o = { ...o, envelope: { ...o.envelope, messages } };
     }
+    if (o.purpose === 'chat') {
+      await d.heartbeat?.freezeWindowAlbum(o.windowId, o.controller.signal, o.envelope.messages);
+    }
     if (sdkDriver && !o.forceOpenRouter && !(runner instanceof SubscriptionAccessRunner && runner.useOpenRouter())) {
       const sdk = await this.runSdkToolLoop(o);
       if (runner instanceof SubscriptionAccessRunner && runner.canFallback(sdk.result)) {
@@ -1038,6 +1041,7 @@ export class TurnSupervisor {
       // EXEC_V1 02 §4.2（WP2）：transport 前准入落账——每次尝试（含 429/网络/首字节前重试）
       // 单独记 dispatch_started_at 与 wire_v1 最终发包体；sent_at 仍=真实发送确认（响应头已到）。
       // 旧 onDispatch 建行的路径废除：发出但无响应的尝试不再从派发账本消失。
+      const admittedRequests = new Set<string>();
       const onBeforeDispatch = async (info: { attemptIndex: number; payloadWireJson: string }): Promise<void> => {
         if (o.controller.signal.aborted) throw new ContractError('CANCELLED_BEFORE_DISPATCH');
         if (runner instanceof SubscriptionAccessRunner) runner.invalidateSdkSession(o.windowId);
@@ -1095,6 +1099,7 @@ export class TurnSupervisor {
             payload:{message:{...message,mutation_status:{can_edit:false,can_withdraw:false,reason:'MESSAGE_ALREADY_DISPATCHED'}}},
           });
         }
+        admittedRequests.add(lastPrqId);
         if (o.background?.kind === 'keepwarm') {
           await this.admitHeartbeatDispatch(o.background.runId, lastPrqId, bgDispatchId, envelope.messages, o.controller.signal, () => {
             if (o.controller.signal.aborted || o.background!.isCancelRequested()) throw new ContractError('CANCELLED_BEFORE_DISPATCH');
@@ -1157,7 +1162,7 @@ export class TurnSupervisor {
         runner.run({ driver: this.drv()?.kind === 'mock' ? 'mock' : transportKind, purpose: o.purpose, envelope: runEnvelope, previousPayload, allowToolAppend: requestToolset?.onDemand, abortController: o.controller, onEvent: wrapped, onDispatch, onBeforeDispatch, onResponseMetadata,
           // R2：mock 的会话连续性（AUD-03 断言）经信封请求的可选 SDK 形状字段传递；
           // route-edit 的 fresh_session 重跑不 resume 旧 session（同旧 prompt 车道语义）
-          ...(this.drv()?.kind === 'mock' && o.attemptId ? { resumeSessionId: (d.db.prepare('SELECT CASE WHEN a.fresh_session = 1 THEN NULL ELSE w.sdk_session_id END AS s FROM attempts a JOIN windows w ON w.id = a.window_id WHERE a.id = ?').get(o.attemptId) as { s: string | null } | undefined)?.s ?? null } : {}) }),
+          ...(this.drv()?.kind === 'mock' && o.attemptId ? { resumeSessionId: (d.db.prepare('SELECT CASE WHEN a.fresh_session = 1 THEN NULL ELSE w.sdk_session_id END AS s FROM attempts a JOIN windows w ON w.id = a.window_id WHERE a.id = ?').get(o.attemptId) as { s: string | null } | undefined)?.s ?? null } : {}) }).finally(() => d.heartbeat?.finishDiaryDispatches(admittedRequests)),
         new Promise<never>((_, reject) => {
           const arm = (): void => { setTimeout(() => reject(new Error('RUNNER_GRACE_TIMEOUT')), RUNNER_GRACE_MS).unref?.(); };
           if (o.controller.signal.aborted) arm();
@@ -1428,6 +1433,7 @@ export class TurnSupervisor {
     let lastSentMessages: OrMessage[] | null = null;
     const requestContext: ModelRequestContext = { requestId: null, entry: 'claude-agent-sdk',
       requestedModel: o.envelope.model, responseModel: null, provider: 'firstParty' };
+    const admittedRequests = new Set<string>();
     const result = await runner.run({
       driver: 'claude-agent-sdk', prompt: '', options, resumeSessionId: null, abortController: o.controller,
       onEvent: ev => {
@@ -1488,6 +1494,7 @@ export class TurnSupervisor {
           requestContext.requestId = requestId;
           requestContext.responseModel = null;
           recordRequestExecution(d.db, requestContext, o.background?.runId);
+          admittedRequests.add(requestId);
           if (o.background?.kind === 'keepwarm') {
             await this.admitHeartbeatDispatch(o.background.runId, requestId, dispatchId, messages, o.controller.signal, () => {
               if (o.controller.signal.aborted || o.background!.isCancelRequested()) throw new ContractError('CANCELLED_BEFORE_DISPATCH');
@@ -1618,7 +1625,7 @@ export class TurnSupervisor {
           return executed;
         },
       },
-    });
+    }).finally(() => d.heartbeat?.finishDiaryDispatches(admittedRequests));
     if (requestId) d.db.prepare('UPDATE provider_requests SET outcome=? WHERE id=?').run(result.outcome, requestId);
     // RB03（复审 20261106）：维护轮（cache_keepalive）成功同样 rebind——协议保留后
     // 维护记录属于当前 SDK 会话，宿主会话投影与原生锚同一事实。
@@ -2717,6 +2724,8 @@ export class TurnSupervisor {
         }
       }
       if (!rot || !rot.ok) return { ok: false as const, reason: rot?.reason ?? 'ROTATION_NOT_COMMITTED', resumed: 0 };
+      this.persistCarryPlanForWindow(rot.windowId);
+      await d.heartbeat?.freezeWindowAlbum(rot.windowId, AbortSignal.timeout(800), d.trajectory?.forWindow(rot.windowId)?.messages);
       return { ok: true as const, windowId: rot.windowId, resumed: this.resumeSelectionInputs(conversationId) };
     });
   }

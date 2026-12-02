@@ -191,7 +191,7 @@ export function PartnerActivityButton() {
         <p>{selected.label}</p>
         {selected.detail && <p className="whitespace-pre-wrap">{selected.detail}</p>}
         {selected.at && <time dateTime={selected.at} className="block text-xs text-[#786f66]">{formatTime.format(new Date(selected.at))}</time>}
-        <a className="inline-block text-sm underline" href={selected.href} onClick={() => recordDisplay(selected)}>查看相关内容</a>
+        {selected.href && <a className="inline-block text-sm underline" href={selected.href} onClick={() => recordDisplay(selected)}>查看相关内容</a>}
       </section> : <>
         {!entries.length && !status && <p className="text-sm text-[#786f66]">{loaded ? '还没有新动态' : '正在读取…'}</p>}
         <ul>{entries.map(item => <li key={item.key} className="border-b border-black/5">
