@@ -204,7 +204,8 @@ for (const order of ['delete-before-gate', 'delete-before-transport-handoff', 'd
     assert.ok(evidence);
     const activity = host.db.prepare("SELECT last_real_activity_at FROM conversation_activity WHERE conversation_id='primary'").get() as { last_real_activity_at: string };
     const due = Math.max(Date.parse(evidence.startedAt), Date.parse(activity.last_real_activity_at)) + 3_000_001;
-    // Keep the production scheduler and its gates. Only advance its clock.
+    // Advance the scheduler and the HTTP view to the same Shanghai business day.
+    t.mock.timers.enable({ apis: ['Date'], now: due });
     (host.scheduler as any).d.now = () => due;
     (host.supervisor as any).d.now = () => due;
 

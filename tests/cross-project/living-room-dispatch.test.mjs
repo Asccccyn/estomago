@@ -16,12 +16,13 @@ const marker = '合成客厅旧卡面';
 const zashideleRepo = process.env.ZASHIDELE_TEST_REPO ?? path.resolve(import.meta.dirname, '../../../Zashidele');
 const loadSource = name => import(pathToFileURL(path.join(zashideleRepo, 'src', name + '.js')));
 
-for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first', 'release-restart']) {
+for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first', 'release-restart', 'disable', 'cancel']) {
   test(`Zashidele → real Host wire (${order})`, { timeout: 15000 }, async t => {
     assert.equal(process.env.ESTOMAGO_TEST_MODE, '1');
     const [{ AppService }, { Catalog }, { Sessions }, { startProductionRuntime }] =
       await Promise.all(['app-service', 'catalog', 'sessions', 'runtime'].map(loadSource));
-    const permitFirst = order === 'permit-first' || order === 'release-restart';
+    const stopBeforeSend = order === 'disable' || order === 'cancel';
+    const permitFirst = order === 'permit-first' || order === 'release-restart' || stopBeforeSend;
     let blockRelease = order === 'release-restart';
     const root = tempRoot('living-dispatch-wire-');
     const feedRoot = path.join(root, 'source');
@@ -131,11 +132,11 @@ for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first',
     makeFixtureToolsResident(host.db, ['heartbeat_draw', 'background_complete']);
     await host.start();
     const hostCredential = fs.readFileSync(path.join(estRoot, 'config/auth.token'), 'utf8').trim();
-    const hostWrite = (route, method, data, key) => {
+    const hostWrite = (route, method, data, key, revision = 0) => {
       const estBase = 'http://127.0.0.1:' + host.port;
       return fetchClient(estBase + '/api/v1' + route, { method,
         headers: { Authorization: 'Bearer ' + hostCredential, Origin: estBase, 'Content-Type': 'application/json',
-          'Idempotency-Key': key, 'If-Match': '"0"' }, body: JSON.stringify(data) });
+          'Idempotency-Key': key, 'If-Match': '"'+revision+'"' }, body: JSON.stringify(data) });
     };
     const settings = await hostWrite('/background/settings', 'PUT',
       { keepwarm: { enabled: true, include_living_room: true, daily_cost_cap_usd: 5 } }, 'set-keepwarm');
@@ -148,16 +149,25 @@ for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first',
     const evidence = lastCacheEvidence(host.db, host.windows.activeWindow('primary').id);
     const activity = host.db.prepare("SELECT last_real_activity_at FROM conversation_activity WHERE conversation_id='primary'").get();
     const due = Math.max(Date.parse(evidence.startedAt), Date.parse(activity.last_real_activity_at)) + 3_000_001;
+    t.mock.timers.enable({ apis: ['Date'], now: due });
     host.scheduler.d.now = () => due;
     host.supervisor.d.now = () => due;
     const run = host.scheduler.tick();
     await Promise.race([paused, run.then(() => { throw new Error('did not reach final source response'); })]);
-    const result = await withdraw();
-    if (permitFirst) {
-      assert.equal(result.status, 409);
-      assert.equal(result.body.error.code, 'SOCIAL_POST_DISPATCH_PENDING');
-    } else if (author) assert.equal(result.body.result.structuredContent.entry.scope, 'self');
-    else assert.equal(result.body.entry.scope, 'self');
+    const op = host.db.prepare('SELECT run_id, card_number FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId);
+    if (order === 'disable') {
+      assert.ok((await hostWrite('/background/settings', 'PUT', { keepwarm: { include_living_room: false } }, 'room-off', 1)).ok);
+    } else if (order === 'cancel') {
+      const stop = await hostWrite('/background/runs/' + op.run_id + '/stop', 'POST', {}, 'stop-run');
+      assert.equal((await stop.json()).state, 'cancelling');
+    } else {
+      const result = await withdraw();
+      if (permitFirst) {
+        assert.equal(result.status, 409);
+        assert.equal(result.body.error.code, 'SOCIAL_POST_DISPATCH_PENDING');
+      } else if (author) assert.equal(result.body.result.structuredContent.entry.scope, 'self');
+      else assert.equal(result.body.entry.scope, 'self');
+    }
     proceed();
     await run;
     await host.supervisor.waitIdle();
@@ -168,13 +178,23 @@ for (const order of ['web-withdraw-first', 'mcp-withdraw-first', 'permit-first',
       assert.equal((await withdraw()).status, 409);
       await host.stop();
       blockRelease = false;
-      t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 61_000 });
+      t.mock.timers.tick(61_000);
       host = await Host.create({ stateRoot: estRoot, config, logDir: null, bind: '127.0.0.1', port: 0, runnerOverride: runner });
       await host.start();
       await host.heartbeat.recoverDiaryReads();
     }
     assert.equal(releaseState(host), 'acked');
-    if (permitFirst) {
+    if (stopBeforeSend) {
+      assert.equal(drawState, 'not_dispatched');
+      assert.ok(wire.every(request => !request.includes(marker)));
+      if (order === 'cancel') {
+        assert.equal(host.db.prepare('SELECT state FROM background_runs WHERE id=?').get(op.run_id).state, 'cancelled');
+      } else {
+        assert.ok((await hostWrite('/background/settings', 'PUT', { keepwarm: { include_living_room: true } }, 'room-on', 2)).ok);
+        assert.ok(host.heartbeat.status('primary').available_numbers.includes(op.card_number));
+      }
+      assert.equal((await withdraw()).body.entry.scope, 'self');
+    } else if (permitFirst) {
       assert.equal(wire.filter(request => request.includes(marker)).length, 1);
       assert.equal(drawState, 'delivered');
       assert.equal((await withdraw()).body.entry.scope, 'self');
