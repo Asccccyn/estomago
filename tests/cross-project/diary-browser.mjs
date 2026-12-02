@@ -9,6 +9,7 @@ import { once } from 'node:events';
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
+import { mock } from 'node:test';
 import { guardCheck } from '../../scripts/test-guard.mjs';
 
 const options = Object.fromEntries(process.argv.slice(2).map(arg => {
@@ -32,8 +33,8 @@ const childEnv = { PATH:process.env.PATH, PYTHONPATH:path.join(mariDir,'backend'
 let mariposa, host, browser;
 
 async function until(check) {
-  const end = Date.now() + 8000;
-  while (Date.now() < end) {
+  const end = performance.now() + 8000;
+  while (performance.now() < end) {
     if (await check()) return;
     await delay(50);
   }
@@ -187,6 +188,8 @@ with db.formal_write() as conn:
   const diary = await cap(peer,'create',{original_title:'合成提醒',text:'正文仍应未读'},'peer-notice');
   const feed = estUrl+'/api/v1/partner-activity';
   const reminder = async () => (await (await context.request.get(feed)).json()).items.find(row=>row.key==='diary:'+diary.memory_id);
+  assert.equal(await reminder(), undefined);
+  mock.timers.enable({ apis: ['Date'], now: Date.now() + 360_000 });
   assert.ok((await reminder()).pending);
   await page.addInitScript(() => {
     const interval = window.setInterval.bind(window);
