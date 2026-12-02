@@ -7,7 +7,7 @@ function versionedHomeImage(name: string, type: string): HomeFile {
 }
 
 export const HOME_STATIC_FILES: HomeFile[] = [
-  ...['accessories', 'april-design', 'arrangement', 'art', 'calendar', 'calendar-entries', 'date-ink', 'date-outlines', 'grove', 'halloween', 'halloween-plates', 'main', 'miniature-layout', 'miniatures', 'painted-relief', 'paper', 'park', 'park-plates', 'reindeer-relief', 'seasonal-accents', 'seasons', 'snowfield', 'spring-spans', 'winter', 'winter-plates', 'woodland'].map((name): HomeFile => {
+  ...['accessories', 'april-design', 'arrangement', 'art', 'calendar', 'calendar-entries', 'date-ink', 'date-outlines', 'ground-cover', 'grove', 'halloween', 'halloween-plates', 'main', 'miniature-layout', 'miniatures', 'painted-relief', 'paper', 'park', 'park-plates', 'reindeer-relief', 'seasonal-accents', 'seasons', 'snowfield', 'spring-spans', 'winter', 'winter-plates', 'woodland'].map((name): HomeFile => {
     const file = `home/grove/${name}.js`;
     return ['/' + file, { file, type: 'text/javascript; charset=utf-8', cache: 'no-cache' }];
   }),

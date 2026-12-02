@@ -1,3 +1,4 @@
+import {groundCover,drawGroundCover} from "./ground-cover.js";
 import {clearDateInk,projectedModel,swatchFractions,mainOrigin} from "./miniature-layout.js";
 import {createDateInk,setDateInk} from "./date-ink.js";
 import {weekdayDateGap} from "./april-design.js";
@@ -140,6 +141,12 @@ function buildPlotBase(builder,day,width,depth,collection){
   builder.base=0;builder.kind=0;
   for(const [y,h,inset,paint] of plotLayers(day,collection)){
     builder.part("cube",0,y,0,width-inset,h,depth-inset,paint);
+  }
+  const season=collection?.name??"spring";
+  if(season!=="winter"){
+    builder.base=top;
+    drawGroundCover(builder,groundCover(day,width,depth,season));
+    builder.base=0;
   }
 }
 

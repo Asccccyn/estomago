@@ -1,3 +1,4 @@
+import {groundCover,groundCoverSvg} from "./ground-cover.js";
 import {plotBaseSvg} from "./grove.js";
 import {snowWashes} from "./snowfield.js";
 import {collectionFor,companionIndex} from "./seasons.js";
@@ -26,6 +27,11 @@ function weekdayWash(left,right,y,h){
 }
 export function paintedPlot(world,day,pose){
   let ground=plotBaseSvg(world,day);
+  const season=world.collection?.name??"spring";
+  if(season!=="winter"){
+    const cover=groundCover(day,world.pitch-.018,world.depth-.018,season);
+    ground+=groundCoverSvg(world,day,cover);
+  }
   if(pose?.snow){
     const [cx,cz]=world.cell(day.col,day.row);
     ground+=`<g data-snow-cover="${day.date}">${snowWashes(pose.snow,([x,y,z])=>world.project(cx+x,.174+y,cz+z))}</g>`;
