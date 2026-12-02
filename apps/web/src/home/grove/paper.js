@@ -41,7 +41,8 @@ export function paintedPlot(world,day,pose){
 export function renderGrid(base,board,world,layout,ids,selected,mobile,companions,period){
   const {width:w,height:h,pitch,depth}=world;
   for(const svg of [base,board])svg.setAttribute("viewBox",`0 0 ${w} ${h}`);
-  const strokes=[],washes=[],buttons=[],figures=[],landscapes=[],crossings=[];
+  const buttons=[];
+  const weeks=Array.from({length:layout.rows},()=>({strokes:[],washes:[],buttons:[],figures:[],landscapes:[],crossings:[]}));
   // Use each column's first legal date, including partial opening weeks.
   // Put the weekday directly above the numeral using a stable screen-space gap.
   buttons.push(`<defs><linearGradient id="weekday-pigment"><stop stop-color="#f4e4b1" stop-opacity=".22"/><stop offset=".09" stop-color="#f8e8bc" stop-opacity=".64"/><stop offset=".62" stop-color="#f4e5b5" stop-opacity=".57"/><stop offset=".93" stop-color="#f7e9c4" stop-opacity=".61"/><stop offset="1" stop-color="#f4e4b1" stop-opacity=".19"/></linearGradient></defs>`);
@@ -68,6 +69,7 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
       <text class="weekday" data-col="${col}" dx="${inkOffset}em" text-anchor="middle" dominant-baseline="central" aria-label="星期${name}" x="${f(x)}" y="${f(y)}">${word}</text></g>`);
   });
   for(const d of layout.days){
+    const {strokes,washes,buttons,figures,landscapes,crossings}=weeks[d.row];
     const outline=world.points(d,0,.016),[a,b,c,e]=outline;
     strokes.push(`<path d="${poly(outline)}" class="bare-plot" fill="#edf0cb" fill-opacity=".63" stroke="#a8b99c" stroke-opacity=".73" stroke-width=".9"/><path d="M${xy(e)}L${xy(a)}L${xy(b)}" fill="none" class="bare-highlight" stroke="#f2f2d7" stroke-opacity=".77" stroke-width="1.12"/>`);
     const hit=world.points(d),pos=world.dateAnchor(d);
@@ -111,13 +113,21 @@ export function renderGrid(base,board,world,layout,ids,selected,mobile,companion
       const toward=q=>p.map((v,k)=>v+(q[k]-v)*.16);
       return "M"+xy(toward(before))+"L"+xy(p)+"L"+xy(toward(after));
     }).join("");
-    buttons.push(`<g class="cell" role="button" tabindex="0" data-date="${d.date}" data-tier="${art?tier(d.memoryCount):""}" ${d.spans?'data-span="'+d.spans.length+'"':""} data-material="${art||""}" data-bed="${bedIndex}" aria-label="${d.date} 星期${weekdays[d.col]}，普通记忆 ${d.memoryCount} 段${d.spans?"，跨天记忆 "+d.spans.length+" 段":""}${d.unverifiedCount?"，其中 "+d.unverifiedCount+" 段来源待核实":""}${d.hasEntry?"，有许愿星或日记写入":""}" aria-pressed="${d.date===selected}">
+    buttons.push(`<g class="cell" role="button" tabindex="0" data-date="${d.date}" data-tier="${art?tier(d.memoryCount):""}" ${d.spans?'data-span="'+d.spans.length+'"':""} data-material="${art||""}" data-bed="${bedIndex}" aria-label="${d.date} 星期${weekdays[d.col]}，按发生日计入 ${d.eventCount??d.memoryCount} 段${d.spans?"，跨天记忆 "+d.spans.length+" 段":""}${d.unverifiedCount?"，其中 "+d.unverifiedCount+" 段来源待核实":""}${d.hasEntry?"，有许愿星或日记写入":""}" aria-pressed="${d.date===selected}">
       <path class="hit" d="${poly(hit)}" fill="transparent"/>${fallback}
       <path d="${corners}" class="selection" style="transform:translateY(${offset}px)" fill="none" stroke="#476a4e" stroke-width="2"/>
       <text class="day-number" data-col="${d.col}" text-anchor="middle" dominant-baseline="central" x="${f(pos[0])}" y="${f(pos[1])}">${d.number}</text></g>`);
   }
   const protectDates=world.dateObstacles&&layout.days.some(day=>day.spans);
-  base.innerHTML=strokes.join("")+washes.join("");
-  board.innerHTML=(protectDates?spanInkClip(world,"span-front-clear"):"")+landscapes.join("")+crossings.join("")+buttons.join("")+figures.join("");
-  world.syncInk(board);
+  base.replaceChildren();
+  const paint=weeks.map((week,row)=>{
+    if(!week.buttons.length)return "";
+    const native=world.renderer?'<foreignObject class="native-week" x="0" pointer-events="none" aria-hidden="true"></foreignObject>':"";
+    const inkClip=protectDates?spanInkClip(world,'span-front-clear-'+row,row):'';
+    return '<g data-week-row="'+row+'">'+inkClip+week.strokes.join("")+week.washes.join("")+native+
+      week.landscapes.join("")+week.crossings.join("")+week.figures.join("")+week.buttons.join("")+'</g>';
+  }).join("");
+  board.innerHTML=buttons.join("")+paint;
+  world.mountWeeks(board,layout);
+  world.draw();
 }

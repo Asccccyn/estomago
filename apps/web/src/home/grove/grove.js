@@ -1,6 +1,5 @@
 import {groundCover,drawGroundCover} from "./ground-cover.js";
 import {clearDateInk,projectedModel,swatchFractions,mainOrigin} from "./miniature-layout.js";
-import {createDateInk,setDateInk} from "./date-ink.js";
 import {weekdayDateGap} from "./april-design.js";
 import {collectionFor,companionIndex} from "./seasons.js";
 import {drawSnow,snowfield} from "./snowfield.js";
@@ -8,7 +7,7 @@ import {accessoryMesh,accessoryCorner,scatterAccents} from "./accessories.js";
 import {woodlandMesh} from "./woodland.js";
 import {
   WebGLRenderer, Scene, OrthographicCamera, Mesh, MeshBasicMaterial, BufferGeometry,
-  BufferAttribute, ReplaceStencilOp, Float32BufferAttribute, Vector3, BoxGeometry, CylinderGeometry, IcosahedronGeometry,
+  BufferAttribute, Float32BufferAttribute, Vector3, BoxGeometry, CylinderGeometry, IcosahedronGeometry,
   DodecahedronGeometry, Color, Euler, Matrix4, Matrix3, Quaternion, Raycaster, Vector2
 } from "./v1/three.module.min.js";
 import {spanPlacement} from "./spring-spans.js";
@@ -413,15 +412,91 @@ function field(b,d,depth,width,id,bedIndex,collection,pose){
   }
 }
 
+// One depth-tested WebGL pass for all weeks. Give the weeks disjoint vertical
+// bands in its drawing buffer; SVG then composites each band at its natural Y.
+function installWeekProjection(shader,atlas){
+  shader.uniforms.uWeekOffset=atlas.offsets;
+  shader.uniforms.uWeekSize=atlas.size;
+  shader.vertexShader=
+    'uniform float uWeekOffset[31]; uniform vec2 uWeekSize;\n'+shader.vertexShader.replace(
+      '#include <logdepthbuf_vertex>',
+      `float originalY=(1.0-gl_Position.y/gl_Position.w)*0.5*uWeekSize.x;
+       float atlasY=originalY+uWeekOffset[int(aDay+0.5)];
+       gl_Position.y=(1.0-2.0*atlasY/uWeekSize.y)*gl_Position.w;
+       #include <logdepthbuf_vertex>`);
+}
+
+function mountWeekRows(world,board,layout){
+  if(!world.renderer)return;
+  const ratio=world.renderer.getPixelRatio(),originalHeight=Math.floor(world.height*ratio);
+  const pixelsPerPoint=originalHeight/world.height;
+  const bounds=Array.from({length:layout.rows},()=>[Infinity,-Infinity]);
+  const include=(row,y)=>{bounds[row][0]=Math.min(bounds[row][0],y);bounds[row][1]=Math.max(bounds[row][1],y);};
+  const geometryByDay=new Map();
+  for(const geometry of world.cache.values()){
+    geometryByDay.set(geometry.getAttribute('aDay').getX(0)+1,geometry);
+  }
+  for(const day of layout.days){
+    const label=board.querySelector('.cell[data-date="'+day.date+'"] .day-number').getBBox();
+    include(day.row,label.y);include(day.row,label.y+label.height);
+    const [x,z]=world.cell(day.col,day.row);
+    let left=x-world.pitch/2,right=x+world.pitch/2,back=z-world.depth/2,front=z+world.depth/2,top=.20,bottom=0;
+    const geometry=geometryByDay.get(day.number);
+    if(geometry){
+      if(!geometry.boundingBox)geometry.computeBoundingBox();
+      const {min,max}=geometry.boundingBox;
+      left=Math.min(left,min.x);right=Math.max(right,max.x);
+      back=Math.min(back,min.z);front=Math.max(front,max.z);
+      top=Math.max(top,max.y);bottom=Math.min(bottom,min.y);
+    }
+    for(const xx of [left,right])for(const zz of [back,front])for(const y of [bottom,top]){
+      include(day.row,world.project(xx,y,zz)[1]);
+    }
+  }
+  let atlasHeight=0;
+  const nextBands=[];
+  for(const group of board.querySelectorAll('g[data-week-row]')){
+    const row=Number(group.dataset.weekRow),[low,high]=bounds[row];
+    if(!Number.isFinite(low))continue;
+    const rawTop=Math.floor(low*pixelsPerPoint)-3,rawBottom=Math.ceil(high*pixelsPerPoint)+3;
+    const top=Math.max(0,rawTop),bottom=Math.min(originalHeight,rawBottom),height=bottom-top;
+    if(height<=0)continue;
+    const output=world.weekCanvases[row]??document.createElement('canvas');
+    world.weekCanvases[row]=output;
+    const slot=group.querySelector('.native-week');
+    slot.setAttribute('y',top/pixelsPerPoint);slot.setAttribute('height',height/pixelsPerPoint);
+    slot.setAttribute('width',world.width);slot.appendChild(output);
+    output.style.cssText='display:block;width:100%;height:100%;pointer-events:none';
+    const width=Math.floor(world.width*ratio);
+    if(output.width!==width)output.width=width;
+    if(output.height!==height)output.height=height;
+    const ctx=output.getContext('2d');
+    ctx.globalCompositeOperation='copy';
+    const start=atlasHeight+2;
+    nextBands.push({row,start:start+top-rawTop,height,ctx});
+    for(const day of layout.days)if(day.row===row)world.atlas.offsets.value[day.number-1]=start-rawTop;
+    atlasHeight=start+rawBottom-rawTop+2;
+  }
+  if(!atlasHeight){world.weekBands=null;return;}
+  if(world.canvas.width!==Math.floor(world.width*ratio)||world.canvas.height!==atlasHeight){
+    world.renderer.setSize(world.width,(atlasHeight+.01)/ratio,false);
+  }
+  world.atlas.size.value.set(originalHeight,world.canvas.height);
+  world.weekBands=nextBands;
+}
+
 export class Grove {
+  mountWeeks(board,layout){mountWeekRows(this,board,layout);}
   constructor(canvas){
     this.canvas=canvas;this.scene=new Scene();this.camera=new OrthographicCamera(-1,1,1,-1,.1,100);
     this.clock={value:10};this.starts={value:new Float32Array(31)};this.cache=new Map();this.frame=0;
     this.ray=new Raycaster();this.pointer=new Vector2();
-    try{this.renderer=new WebGLRenderer({canvas,alpha:true,antialias:true,stencil:true,powerPreference:"low-power"});}
+    try{this.renderer=new WebGLRenderer({canvas,alpha:true,antialias:true,powerPreference:"low-power"});}
     catch{this.renderer=null;return;}
     this.renderer.setClearColor(0,0);
-    this.material=new MeshBasicMaterial({vertexColors:true,stencilWrite:true,stencilRef:0,stencilZPass:ReplaceStencilOp});
+    this.atlas={offsets:{value:new Float32Array(31)},size:{value:new Vector2(1,1)}};
+    this.weekCanvases=[];this.weekBands=null;
+    this.material=new MeshBasicMaterial({vertexColors:true});
     this.material.onBeforeCompile=shader=>{
       shader.uniforms.uTime=this.clock;shader.uniforms.uStart=this.starts;
       shader.vertexShader=`uniform float uTime; uniform float uStart[31];
@@ -444,11 +519,9 @@ export class Grove {
         }else{transformed.y=position.y*rise;}
         if(elapsed<=0.0 || (aLayer>0.5 && growth<=0.0))transformed=vec3(10000.0);
       `);
+      installWeekProjection(shader,this.atlas);
     };
-    const foreground=this.material.clone();
-    foreground.stencilRef=1;foreground.onBeforeCompile=this.material.onBeforeCompile;
-    this.plotMaterials=[this.material,foreground];
-    this.dateInk=createDateInk();this.scene.add(this.dateInk);
+    this.plotMaterials=[this.material,this.material];
     canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();this.stop();});
     canvas.addEventListener("webglcontextrestored",()=>this.finish());
   }
@@ -481,7 +554,7 @@ export class Grove {
     const margin=mobile?5:10,scale=Math.min((w-margin*2)/(maxX-minX),(h-margin*2)/(maxY-minY));
     const cx=(minX+maxX)/2,cy=(minY+maxY)/2;
     cam.left=cx-w/2/scale;cam.right=cx+w/2/scale;cam.top=cy+h/2/scale;cam.bottom=cy-h/2/scale;cam.updateProjectionMatrix();
-    this.mobile=mobile;this.screenScale=scale;this.poses=new Map();this.inkReady=false;
+    this.mobile=mobile;this.screenScale=scale;this.poses=new Map();
     this.dateObstacles=null;
     if(this.collection?.keepDatesClear&&metrics){
       const pad=2; // CSS pixels, including the antialiased edge of the glyph.
@@ -491,8 +564,8 @@ export class Grove {
       });
     }
     if(this.renderer){
-      this.renderer.setPixelRatio(Math.min(devicePixelRatio||1,1.8));
-      this.renderer.setSize(w,h,false);
+      const ratio=Math.min(devicePixelRatio||1,1.8);
+      if(this.renderer.getPixelRatio()!==ratio)this.renderer.setPixelRatio(ratio);
       this.rebuild(layout,ids,companions);
     }
     this.finish();
@@ -528,7 +601,7 @@ export class Grove {
     const raised=!!(id||day.spans);
     if(this.dateObstacles){
       const [cx,cz]=this.cell(day.col,day.row),[ox,oy]=this.project(cx,raised?top:0,cz),k=this.screenScale;
-      const near=this.dateObstacles.filter(({day:other})=>Math.abs(day.col-other.col)<=2&&Math.abs(day.row-other.row)<=2)
+      const near=this.dateObstacles.filter(({day:other})=>Math.abs(day.col-other.col)<=2&&day.row===other.row)
         .map(({box:[l,t,r,b]})=>[(l-ox)/k,(t-oy)/k,(r-ox)/k,(b-oy)/k]);
       clearDateInk(parts,near,w,d,c,this.mobile,raised?-this.offsetY()/k*.55:0);
     }
@@ -548,6 +621,7 @@ export class Grove {
     return [ox+(b.left+b.right)*px/2-size/2,oy+b.bottom*px-.90*size,size];
   }
   rebuild(layout,ids,companions){
+    this.weekBands=null;this.dayRows=layout.days.map(d=>d.row);
     const active=new Set(),geos=[];
     for(const day of layout.days){
       const id=ids.get(day.date);
@@ -587,8 +661,7 @@ export class Grove {
       for(const attr of attrs){array.set(attr.array,offset);offset+=attr.array.length;}
       geometry.setAttribute(name,new Float32BufferAttribute(array,attrs[0].itemSize));
     }
-    // Only visible figure fragments should cover ink. Floor and contact shadows
-    // write zero at their original depths. The figures write one at theirs.
+    // Keep floors and figures in separate index groups for figure picking.
     const layers=geometry.getAttribute("aLayer").array;
     let floorCount=0;
     for(let i=0;i<layers.length;i+=3)if(layers[i]===0||layers[i]===2)floorCount+=3;
@@ -604,16 +677,6 @@ export class Grove {
     geometry.addGroup(0,floorCount,0);geometry.addGroup(floorCount,figure-floorCount,1);
     geometry.computeBoundingSphere();this.mesh=new Mesh(geometry,this.plotMaterials);this.scene.add(this.mesh);
   }
-  syncInk(board){
-    if(!this.renderer)return;
-    if(!this.inkReady){
-      setDateInk(this.dateInk,board,this.width,this.height);
-      this.inkReady=document.fonts.check('16px "Calendar Ink"');
-    }
-    board.classList.toggle("gpu-ink",this.inkReady);
-    this.dateInk.visible=this.dateInk.visible&&this.inkReady;
-    this.draw();
-  }
   project(x,y,z){const v=new Vector3(x,y,z).project(this.camera);return [(v.x+1)*this.width/2,(1-v.y)*this.height/2];}
   points(d,y=0,inset=0){
     const [x,z]=this.cell(d.col,d.row),a=this.pitch/2-inset,b=this.depth/2-inset;
@@ -622,12 +685,19 @@ export class Grove {
   labelPoint(d){const [x,z]=this.cell(d.col,d.row);return [x-this.pitch*.30,top+.025,z+this.depth*.30];}
   label(d){return this.project(...this.labelPoint(d));}
   offsetY(){return this.project(0,top,0)[1]-this.project(0,0,0)[1];}
-  pick(x,y,figureOnly=false){
+  pick(x,y,figureOnly=false,minRow=-1){
     if(!this.renderer||!this.mesh||this.frame)return null;
     const box=this.canvas.getBoundingClientRect();
     this.pointer.set((x-box.left)/box.width*2-1,1-(y-box.top)/box.height*2);
     this.ray.setFromCamera(this.pointer,this.camera);
-    const hit=this.ray.intersectObject(this.mesh,false)[0];
+    const hits=this.ray.intersectObject(this.mesh,false);
+    const days=this.mesh.geometry.getAttribute("aDay");
+    let hit=null,nearestRow=-1;
+    for(const candidate of hits){
+      const row=this.dayRows[days.getX(candidate.face.a)];
+      // Rays are already near-to-far within any one week.
+      if(row>=(figureOnly?minRow+1:minRow)&&row>nearestRow){hit=candidate;nearestRow=row;}
+    }
     if(!hit||(figureOnly&&hit.face.materialIndex!==1))return null;
     return this.mesh.geometry.getAttribute("aDay").getX(hit.face.a)+1;
   }
@@ -641,5 +711,11 @@ export class Grove {
   }
   stop(){if(this.frame)cancelAnimationFrame(this.frame);this.frame=0;}
   finish(){this.stop();this.starts.value.fill(-10);this.clock.value=10;this.draw();}
-  draw(){if(this.renderer&&!this.renderer.getContext().isContextLost())this.renderer.render(this.scene,this.camera);}
+  draw(){
+    if(!this.weekBands||!this.renderer||this.renderer.getContext().isContextLost())return;
+    this.renderer.render(this.scene,this.camera);
+    for(const {start,height,ctx} of this.weekBands){
+      ctx.drawImage(this.canvas,0,start,this.canvas.width,height,0,0,this.canvas.width,height);
+    }
+  }
 }

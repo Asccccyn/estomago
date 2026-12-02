@@ -4,6 +4,7 @@ import {aprilPose,headerPins,aprilQuickWidth} from "./april-design.js";
 const empty=()=>({x:0,y:0,scale:1,angle:0});
 const bound=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
 const wrapAngle=n=>n>180?n-360:n< -180?n+360:n;
+const pagePieces={title:"calendar 标题",subtitle:"关于我们的月份",divider:"分割线",grid:"整张日期格",materials:"素材替换栏",footer:"底部说明与记录入口"};
 const weekNames=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
 
 export function setupArrangement({view,field,mobile,onEnter}){
@@ -38,7 +39,7 @@ export function setupArrangement({view,field,mobile,onEnter}){
   const ids=()=>[...view.querySelectorAll("[data-piece]")].map(el=>el.dataset.piece);
   function zone(){
     const v=view.getBoundingClientRect(),f=field.getBoundingClientRect();
-    return {l:v.left+4,r:v.right-4,t:v.top+4,b:f.bottom+13,w:v.width,h:Math.max(1,f.bottom-v.top)};
+    return {l:v.left+4,r:v.right-4,t:v.top+4,b:Math.max(f.bottom+13,v.bottom-4,innerHeight-(parseFloat(getComputedStyle($("journal")).paddingBottom)||0)-4),w:v.width,h:Math.max(1,f.bottom-v.top)};
   }
   const setting=id=>values[id]??aprilPose[id]??empty();
   const incline=id=>Number(node(id)?.dataset.incline??0);
@@ -79,7 +80,10 @@ export function setupArrangement({view,field,mobile,onEnter}){
     el.style.transform=shape;
     const r=el.getBoundingClientRect();
     const [ox,oy]=correction(id,r,z,scale);
-    const x=bound(ox+value.x*z.w,z.l-r.left,z.r-r.right),y=bound(oy+value.y*z.h,z.t-r.top,z.b-r.bottom);
+    const wide=Object.hasOwn(pagePieces,id)&&r.width>z.w*.68;
+    const left=wide?z.l+Math.min(44,r.width/2)-r.right:z.l-r.left;
+    const right=wide?z.r-Math.min(44,r.width/2)-r.left:z.r-r.right;
+    const x=bound(ox+value.x*z.w,left,right),y=bound(oy+value.y*z.h,z.t-r.top,Math.max(z.t-r.top,z.b-r.bottom));
     let factorX=1,factorY=1;
     if(el instanceof SVGElement){
       const matrix=el.ownerSVGElement.getScreenCTM();
@@ -89,6 +93,7 @@ export function setupArrangement({view,field,mobile,onEnter}){
     applied.set(id,{x:(x-ox)/z.w,y:(y-oy)/z.h,scale,angle});
   }
   function label(id){
+    if(pagePieces[id])return pagePieces[id];
     if(id==="year")return "年份 · "+$("year").textContent;
     if(id==="month")return "月份 · "+$("month-name").textContent;
     if(id==="recent")return "三个换月按钮";
@@ -130,7 +135,7 @@ export function setupArrangement({view,field,mobile,onEnter}){
       }
     }
     if(editing){
-      const order=["year","month","recent","quick-0","quick-1","quick-2",...weekNames.map((_,i)=>"week-"+i)];
+      const order=["title","subtitle","divider","year","month","recent","quick-0","quick-1","quick-2","grid",...weekNames.map((_,i)=>"week-"+i),"materials","footer"];
       target.replaceChildren(...order.map(id=>new Option(label(id),id)));syncSelection();
     }
   }
@@ -158,6 +163,10 @@ export function setupArrangement({view,field,mobile,onEnter}){
   $("layout-done").onclick=()=>{finish();toggle.focus({preventScroll:true});};
   target.onchange=()=>select(target.value);
   slider.oninput=()=>{change(selected,{...(applied.get(selected)??empty()),scale:Number(slider.value)/100});};
+  $("layout-dock").onclick=()=>{
+    const top=panel.dataset.dock!=="top";panel.dataset.dock=top?"top":"bottom";
+    $("layout-dock").textContent=top?"工具置底":"工具置顶";
+  };
   slider.onchange=persist;
   function rotate(angle){
     if(selected.startsWith("week-"))change(selected,{...(applied.get(selected)??setting(selected)),angle:wrapAngle(angle-incline(selected))});
@@ -203,5 +212,5 @@ export function setupArrangement({view,field,mobile,onEnter}){
   },true);
   window.addEventListener("resize",refresh);
   document.fonts.ready.then(refresh);
-  return {refresh,finish};
+  return {refresh,finish,open(){if(!editing)toggle.click();}};
 }

@@ -174,9 +174,17 @@ function edit(scroll=false){
   $("edit-category").setAttribute("aria-pressed",String(!companionPanel));
   $("companions").setAttribute("aria-pressed",String(companionPanel));
   $("edit-date").textContent=d?Number(month.slice(5))+"月"+d.number+"日 · 周"+weekdays[d.col]:month.replace("-"," / ");
+  if(d&&d.eventCount!==d.memoryCount){
+    const note=document.createElement("small");note.className="event-origin";
+    note.textContent="按发生日计入 "+d.eventCount+" 段 · 本格按 "+d.memoryCount+" 段显示";$("edit-date").append(note);
+  }
   if(d?.unverifiedCount){
     const note=document.createElement("small");note.className="event-origin";
     note.textContent="含 "+d.unverifiedCount+" 段来源待核实";$("edit-date").append(note);
+  }
+  if(d?.singleStarts?.length){
+    const note=document.createElement("small");note.className="event-origin";
+    note.textContent="归入起始日的跨天记忆 "+d.singleStarts.length+" 段";$("edit-date").append(note);
   }
   if(d?.spans){
     const note=document.createElement("small");note.className="event-origin";
@@ -185,7 +193,7 @@ function edit(scroll=false){
   }
   if(!type&&!canPair){
     if(d?.spans){empty.hidden=true;return;}
-    if(d)empty.textContent=snapshots.get(month)?.unresolved?.has(d.date)?"当天的配饰记录暂未确认":"这天没有记忆或配饰记录";
+    if(d)empty.textContent=snapshots.get(month)?.unresolved?.has(d.date)?"当天的配饰记录暂未确认":(d.inRange?.length?"这天没有单独计入的记忆":"这天没有记忆或配饰记录");
     else if(!snapshots.has(month))empty.textContent=sourceFailures.has(month)?"本月记录暂时未能读取":"等待本月记录";
     else empty.textContent="这个月还未到来";
     return;
@@ -327,7 +335,7 @@ board.addEventListener("click",e=>{
   if(e.detail!==0){
     const label=el?.querySelector(".day-number")?.getBoundingClientRect();
     const onNumber=label&&e.clientX>=label.left-1&&e.clientX<=label.right+1&&e.clientY>=label.top-1&&e.clientY<=label.bottom+1;
-    const picked=world.pick(e.clientX,e.clientY,onNumber);
+    const picked=world.pick(e.clientX,e.clientY,onNumber,Number(el?.closest("[data-week-row]")?.dataset.weekRow??-1));
     if(picked)el=board.querySelector('[data-date="'+month+'-'+String(picked).padStart(2,"0")+'"]');
   }
   if(!el)return;
@@ -387,8 +395,8 @@ document.addEventListener("visibilitychange",()=>{if(document.hidden)stopAnimati
 window.addEventListener("pageshow",e=>{if(e.persisted)refreshMonth();});
 mobile.addEventListener("change",()=>render(false));reduced.addEventListener("change",()=>{if(reduced.matches)stopAnimation();});
 render();refreshMonth();
+if(query.get("arrange")==="1")composition.open();
 document.fonts.ready.then(()=>{
   if(fieldInk&&fieldInk!==dateInkBounds(board))drawField();
-  else if(!world.inkReady&&board.isConnected)world.syncInk(board);
 });
 midnight();

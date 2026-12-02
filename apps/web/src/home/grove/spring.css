@@ -106,7 +106,13 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 .arranging .week-piece.piece-selected .piece-hit{stroke:#436e4c;stroke-width:1.7;fill:#c1d7b039}
 .arranging .controls [data-piece].piece-selected{outline:2px solid #50794e}
 .arranging #recent:before{content:"⠿";position:absolute;left:-24px;top:0;width:22px;height:100%;display:grid;place-items:center;border-radius:5px;color:#4a6d4e;background:#e1e9cfe8;cursor:grab}
-.arranging #editor,.arranging #gesture{visibility:hidden}
+#grid-art{position:absolute;inset:0}
+#subtitle[data-piece]{width:fit-content;max-width:100%}
+.arranging :is(.mast-line,#subtitle,.rule,#grid-art,#editor,#gesture)[data-piece]{outline:1px dashed #739266b8}
+.arranging :is(.mast-line,#subtitle,.rule,#grid-art,#editor,#gesture).piece-selected{outline:2px solid #50794e}
+.arranging .rule::after{content:"";position:absolute;inset:-10px 0;cursor:grab}
+.layout-panel[data-dock=top]{bottom:auto;top:max(8px,env(safe-area-inset-top),var(--window-top,0px))}
+.layout-panel select{max-width:clamp(76px,27vw,176px)}
 .layout-panel{position:fixed;z-index:12;bottom:max(12px,env(safe-area-inset-bottom),var(--window-bottom,0px));left:50%;transform:translateX(-50%);width:min(520px,calc(100% - 22px));padding:10px 13px 8px;border:1px solid #a9b99d;border-radius:15px;background:#f7f7e9f7;box-shadow:0 5px 24px #3d583a30}
 .layout-top,.layout-bottom,.layout-top label,.nudge{display:flex;align-items:center;gap:7px}
 .layout-top label{margin-right:auto}.layout-top label,.layout-bottom label,.layout-panel p,.layout-panel output{font-size:12px;color:#52694e}
@@ -325,7 +331,7 @@ html,body{background:#bcdbd1}#journal{position:relative;isolation:isolate;backgr
 }
 
 /* The editable, focusable SVG cells also supply exact character origins to WebGL. */
-#board.gpu-ink .day-number{fill-opacity:0}
+#grove{opacity:0}.native-week{pointer-events:none}
 #board [data-figure]{cursor:pointer;pointer-events:visiblePainted}
 
 #record-links a{color:inherit;text-underline-offset:.18em;margin-inline-start:.8em}

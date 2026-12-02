@@ -40,24 +40,51 @@ function creek(prefix,start,end,project){
   }
   return `<defs><clipPath id="${prefix}-banks"><path d="${crop}"/></clipPath></defs><g data-creek="true" clip-path="url(#${prefix}-banks)">${s}</g>`;
 }
-// The two-day pieces share their centre bearing on adjoining days. Overlapping
-// long memories share one fence line; their individual records stay in day.spans.
-export function arrangeSpans(days,spans){
-  for(const day of days){
-    const onDay=spans.filter(span=>span.start<=day.date&&day.date<=span.end);
-    if(!onDay.length)continue;
-    day.spans=onDay;
-    const bridges=new Map();
-    let fence=null;
-    for(const span of onDay){
-      const length=ordinal(span.end)-ordinal(span.start)+1;
-      if(length===2)bridges.set(span.start,span);
-      else if(!fence||length>fence.length||(length===fence.length&&span.start<fence.start))fence={...span,length};
+// Plan the whole month before clipping the display to today. A range that wraps
+// (including into another month) is an ordinary, single-day scene on its first date.
+export function arrangeSpans(days,rows){
+  if(!days.length)return;
+  const month=days[0].date.slice(0,7);
+  const unique=new Map(rows.map(row=>[row.memory_id,row]));
+  const records=Array.from(unique.values(),row=>{
+    const first=ordinal(row.start),last=ordinal(row.end),length=last-first+1;
+    const sameRow=row.start.slice(0,7)===month&&row.end.slice(0,7)===month&&
+      new Date(row.start+"T00:00:00Z").getUTCDay()+length<=7;
+    return {...row,first,last,length,sameRow,connected:false};
+  }).sort((a,b)=>a.first-b.first||a.last-b.last||a.memory_id.localeCompare(b.memory_id));
+
+  const used={pair:0,trail:0};
+  let groupEnd=-Infinity;
+  for(const record of records){
+    if(!record.sameRow)continue;
+    const earliestInRun=record.first>groupEnd+1;
+    groupEnd=Math.max(groupEnd,record.last);
+    const kind=record.length===2?'pair':'trail';
+    if(earliestInRun&&used[kind]<2){
+      used[kind]++;
+      record.connected=true;
     }
-    day.bridges=[...bridges.values()];
-    day.fence=fence;
-    const anchors=onDay.filter(span=>span.anchor===day.date).length;
-    day.spanOnly=anchors>0&&anchors===day.memoryCount;
+  }
+
+  const byDate=new Map(days.map(d=>[d.date,d]));
+  for(const d of days){
+    d.eventCount=d.memoryCount;  // Preserve the source count in the detail view.
+    d.inRange=records.filter(r=>r.start<=d.date&&r.end>=d.date);
+    d.singleStarts=d.inRange.filter(r=>!r.connected&&r.start===d.date);
+  }
+  for(const r of records){
+    if(r.connected||r.start===r.anchor)continue;
+    const from=byDate.get(r.anchor),to=byDate.get(r.start);
+    if(from)from.memoryCount--;
+    if(to)to.memoryCount++;
+  }
+  for(const d of days){
+    const scene=d.inRange.find(r=>r.connected);
+    if(!scene)continue;
+    d.spans=[scene];
+    d.bridges=scene.length===2?[scene]:[];
+    d.fence=scene.length>2?scene:null;
+    d.spanOnly=scene.anchor===d.date&&d.memoryCount===1;
   }
 }
 
@@ -134,9 +161,9 @@ function slice(world,day,start,content,fence){
 }
 
 // Reserve the same measured numeral bounds used for the freestanding miniatures.
-export function spanInkClip(world,id){
+export function spanInkClip(world,id,row){
   const outer=`M0 0H${world.width}V${world.height}H0Z`;
-  const holes=world.dateObstacles.map(({box:[l,t,r,b]})=>`M${l} ${t}V${b}H${r}V${t}Z`).join("");
+  const holes=world.dateObstacles.filter(obstacle=>obstacle.day.row===row).map(({box:[l,t,r,b]})=>`M${l} ${t}V${b}H${r}V${t}Z`).join("");
   return `<defs><clipPath id="${id}"><path d="${outer+holes}" clip-rule="evenodd"/></clipPath></defs>`;
 }
 
@@ -155,8 +182,8 @@ export function spanArt(world,day,protectInk=true){
     ground+=slice(world,day,span.start,fenceSlice(span,offset,theme?.name),true);
   }
   if(protectInk&&world.dateObstacles){
-    if(ground)ground=`<g clip-path="url(#span-front-clear)">${ground}</g>`;
-    if(front)front=`<g clip-path="url(#span-front-clear)">${front}</g>`;
+    if(ground)ground=`<g clip-path="url(#span-front-clear-${day.row})">${ground}</g>`;
+    if(front)front=`<g clip-path="url(#span-front-clear-${day.row})">${front}</g>`;
   }
   return {ground,front};
 }
