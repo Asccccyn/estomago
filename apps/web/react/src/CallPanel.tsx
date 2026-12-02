@@ -117,7 +117,7 @@ export function CallPanel({ conversationId, onExit, incoming, mode = 'ordinary' 
         </button>
       </div>
       <div className="text-[11px] opacity-40">
-        同一会话 · 通话期间仅记忆能力 · <Phone size={10} className="inline" /> est↔Siren
+        同一会话 · 可使用聊天工具 · <Phone size={10} className="inline" /> est↔Siren
       </div>
     </div>
   );

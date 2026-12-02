@@ -102,7 +102,7 @@ test('unknown route groups retain a completed response, including a memory ref w
   } finally { await f.close(); }
 });
 
-test('normal active phone call rejects defining a non-memory business tool', { timeout: 10000 }, async () => {
+test('foreground call returns the normal business definition to the model', { timeout: 10000 }, async () => {
   const f = await fixture({ name: 'tool_define', args: { name: 'wishstar_offer_star' } });
   try {
     const call = await f.call('POST', '/v1/call-events', {
@@ -110,12 +110,15 @@ test('normal active phone call rejects defining a non-memory business tool', { t
       at: new Date().toISOString(), state_version: 1, initiator: 'user',
     }, true);
     assert.equal(call.status, 200);
-    const sent = await f.call('POST', '/api/v1/conversations/primary/messages', { content: '合成通话中的工具定义请求。', client_message_id: 'audit-call-define' });
-    assert.equal(sent.status, 201, 'a new message uses the existing 201 Created contract');
+    const sent = await f.call('POST', '/v1/chat/stream', {
+      conversation_id: 'primary', call_id: 'audit-phone', turn_id: 'spoken-tool-test',
+      modality: 'voice_call', text: '合成通话中的工具定义请求。'
+    }, true);
+    assert.equal(sent.status, 200);
     await f.host.supervisor.waitIdle();
     console.log('AUDIT_CALL_DEFINE', JSON.stringify({ modelRequests: f.modelRequests, result: f.defined }));
     assert.equal(f.modelRequests, 2, 'definition result really entered the next model request');
-    assert.equal(f.defined?.error_code, 'TOOL_UNAVAILABLE_IN_CALL');
+    assert.equal(f.defined?.name, 'wishstar_offer_star');
   } finally { await f.close(); }
 });
 
@@ -133,7 +136,7 @@ test('in-call voice message rejection ends tool activity and remains readable in
     const turnId = sent.body.turn_id as string;
     await f.host.supervisor.waitIdle();
     assert.equal(f.modelRequests, 2);
-    assert.equal(f.defined?.error_code, 'TOOL_UNAVAILABLE_IN_CALL');
+    assert.equal(f.defined?.error_code, 'INTEGRATION_UNCONFIGURED');
 
     const rows = f.host.db.prepare(`
       SELECT payload_ref FROM runtime_stream_events WHERE turn_id=? AND kind='turn.tool' ORDER BY sequence
@@ -145,10 +148,17 @@ test('in-call voice message rejection ends tool activity and remains readable in
       assert.equal(events[0][field], events[1][field]);
     }
     assert.equal(events[1].ok, false);
-    assert.equal(events[1].error_code, 'TOOL_UNAVAILABLE_IN_CALL');
+    assert.equal(events[1].error_code, 'INTEGRATION_UNCONFIGURED');
     assert.equal(f.host.db.prepare("SELECT 1 FROM messages WHERE turn_id=? AND speaker='assistant' AND kind='voice'").get(turnId), undefined);
 
-    // Recreate the old on-disk shape while keeping the actual sent receipt.
+    // A historical rejection only recovers from the receipt that reached the model.
+    const oldContinuation = f.host.db.prepare('SELECT id,payload_json FROM provider_requests WHERE turn_id=? AND id<>? AND sent_at IS NOT NULL ORDER BY sent_at DESC LIMIT 1')
+      .get(turnId, events[0].request_id) as { id: string; payload_json: string };
+    const oldPayload = JSON.parse(oldContinuation.payload_json);
+    const receipt = oldPayload.messages.find((message: any) => message.role === 'tool' && message.tool_call_id === events[0].tool_call_id);
+    assert.ok(receipt);
+    receipt.content = JSON.stringify({ error_code: 'TOOL_UNAVAILABLE_IN_CALL' });
+    f.host.db.prepare('UPDATE provider_requests SET payload_json=? WHERE id=?').run(JSON.stringify(oldPayload), oldContinuation.id);
     f.host.db.prepare(`
       DELETE FROM runtime_stream_events WHERE turn_id=? AND kind='turn.tool'
         AND json_extract(payload_ref, '$.tool_call_id')=? AND json_extract(payload_ref, '$.phase')='result'

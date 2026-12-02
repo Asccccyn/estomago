@@ -438,7 +438,7 @@ export class SirenAdapter {
   }
 
   /** POST /v1/voice-profiles/design——按自然语言描述设计并持久化音色档案 */
-  async designVoiceProfile(args: { profileId: string; displayName: string; description: string; sampleText: string; seed?: number; defaultDirection?: string; defaultEmotion?: string; language?: string; signal?: AbortSignal }): Promise<{ profileId: string; referenceAssetId: string; durationMs: number; version: number } | null> {
+  async designVoiceProfile(args: { callId?: string; profileId: string; displayName: string; description: string; sampleText: string; seed?: number; defaultDirection?: string; defaultEmotion?: string; language?: string; signal?: AbortSignal }): Promise<{ profileId: string; referenceAssetId: string; durationMs: number; version: number } | null> {
     if (this.status === 'not_configured') return null;
     let res: Response;
     try {
@@ -447,6 +447,7 @@ export class SirenAdapter {
         headers: { 'Authorization': `Bearer ${this.token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           profile_id: args.profileId,
+          call_id: args.callId,
           display_name: args.displayName,
           description: args.description,
           sample_text: args.sampleText,
@@ -470,13 +471,14 @@ export class SirenAdapter {
   }
 
   /** POST /v1/voice-profiles/:id/rebuild——从持久参考资产重建本地推理缓存 */
-  async rebuildVoiceProfile(profileId: string, opts: { signal?: AbortSignal } = {}): Promise<{ profileId: string; version: number; rebuilt: boolean } | null> {
+  async rebuildVoiceProfile(profileId: string, opts: { signal?: AbortSignal; callId?: string } = {}): Promise<{ profileId: string; version: number; rebuilt: boolean } | null> {
     if (this.status === 'not_configured') return null;
     let res: Response;
     try {
       res = await this.transport(`${this.baseUrl.replace(/\/$/, '')}/v1/voice-profiles/${encodeURIComponent(profileId)}/rebuild`, {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${this.token}` },
+        headers: { 'Authorization': `Bearer ${this.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ call_id: opts.callId }),
         redirect: 'error',
         signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000),
       });

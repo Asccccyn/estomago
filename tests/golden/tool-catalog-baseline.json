@@ -122,14 +122,14 @@
     "archives_search": "td_249b4a683b8cc293ef4a3163",
     "heartbeat_draw": "td_fe22190ad1926fb33f2eb9a1",
     "wishstar_reply_star": "td_a374234a9f86d35d9ebb0a78",
-    "voice_design": "td_db3f3d958947fb4fe33c9e6f",
+    "voice_design": "td_5224990cf5782f56d79b4242",
     "partner_activity_list": "td_df96b480a84082e635f73629",
     "diary_read": "td_390c21b86fb73e0d87f614a8",
-    "diary_write": "td_47814898d942ae0ca58c5ad9",
+    "diary_write": "td_03816485f14bbda23f229d0d",
     "diary_pin": "td_54a143f0e0417466e48a6fc7",
-    "diary_delete": "td_a421232a47eee7de8f5bf3b8"
+    "diary_delete": "td_b6c623bcbb53bf2cd6ac436b"
   },
-  "toolsSha256": "e2814984a27f224470b89b280ff6c5271d518b18ef0cf259c3973426cdd742c3",
+  "toolsSha256": "75a6092b9f1273a5a7361d08349dde678fb2630cb9203c3c8bbcb3076f4ed48d",
   "tools": [
     {
       "type": "function",
@@ -2921,7 +2921,7 @@
                 "rebuild",
                 "set_default"
               ],
-              "description": "list=查看档案与当前默认声音；set_default=宿主用户已选定后，将指定的已保存声线设为新电话和普通语音条的默认声音。设计及试听单独进行；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存"
+              "description": "list=查看档案与当前默认声音；set_default=你可以自主选择已保存的声线作为默认。使用默认音色的电话从下一条回复起采用，新语音条也采用；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存"
             },
             "profile_id": {
               "type": "string",
@@ -3230,7 +3230,7 @@
       "type": "function",
       "function": {
         "name": "diary_write",
-        "description": "写或修订自己的日记，正本保存在 Mariposa，直接用中文汉字撰写。create 写一篇新日记，按首次保存时间记上海日期；update 带 memory_id 和 expected_version 编辑自己的同一篇日记，修改不提醒。mood 和 our_words（说话人、文字）可选，省略即保留原值。日记话语独立于聊天原文。",
+        "description": "写或修订自己的日记，正本保存在 Mariposa，直接用中文汉字撰写。create 写一篇新日记，按首次保存时间记上海日期；update 带 memory_id 和 expected_version 编辑自己的同一篇日记。修改默认不提醒，明确决定再提醒时传 notify_again=true。mood 和 our_words（说话人、文字）可选，省略即保留原值。日记话语独立于聊天原文。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -3297,6 +3297,10 @@
             "expected_version": {
               "type": "integer",
               "minimum": 1
+            },
+            "notify_again": {
+              "type": "boolean",
+              "description": "明确选择保存后再提醒对方，默认不提醒。"
             },
             "idempotency_key": {
               "type": "string",
@@ -3411,6 +3415,10 @@
                   "expected_version": {
                     "type": "integer",
                     "minimum": 1
+                  },
+                  "notify_again": {
+                    "type": "boolean",
+                    "description": "明确选择保存后再提醒对方，默认不提醒。"
                   },
                   "original_title": {
                     "type": "string",
@@ -3534,6 +3542,33 @@
               "minLength": 1,
               "maxLength": 500
             },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            },
+            "cursor": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "created_at",
+                "request_id"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "request_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
             "status": {
               "type": "string",
               "enum": [
@@ -3551,10 +3586,6 @@
                 "approver",
                 "requester"
               ]
-            },
-            "request_id": {
-              "type": "string",
-              "minLength": 1
             },
             "decision": {
               "type": "string",
@@ -3635,6 +3666,33 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                  "request_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200
+                  },
+                  "cursor": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "created_at",
+                      "request_id"
+                    ],
+                    "properties": {
+                      "created_at": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "request_id": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
                   "status": {
                     "type": "string",
                     "enum": [

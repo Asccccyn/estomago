@@ -70,7 +70,7 @@ export class VoiceDesignToolService {
         case 'list':
           return await this.list(ctx);
         case 'set_default': {
-          if (ctx.purpose !== 'chat' || !ctx.sourceMessageId) return { ok: false, error: { error_code: 'TOOL_PURPOSE_INVALID', detail: '在她发起的聊天回合里按她的选择设置默认声音' } };
+          if (ctx.purpose !== 'chat' || ctx.backgroundRunId) return { ok: false, error: { error_code: 'TOOL_PURPOSE_INVALID', detail: '请在当前聊天或通话中选择默认音色' } };
           const id = (input.profile_id ?? '').trim();
           if (!PROFILE_ID_RE.test(id)) return { ok: false, error: { error_code: 'TOOL_ARG_INVALID', detail: 'set_default 需要有效的 profile_id' } };
           const selected = await this.deps.sirenCall.setDefaultVoiceProfile(id, { signal: ctx.signal });
@@ -116,6 +116,13 @@ export class VoiceDesignToolService {
     };
   }
 
+  private callForTurn(ctx: ToolExecContext): string | undefined {
+    if (ctx.purpose !== 'chat' || !ctx.turnId) return undefined;
+    return (this.deps.db.prepare(
+      "SELECT v.call_id FROM voice_stream_turns v JOIN voice_calls c ON c.call_id=v.call_id WHERE v.est_turn_id=? AND c.conversation_id=? AND c.state='active'"
+    ).get(ctx.turnId, ctx.roomId) as { call_id: string } | undefined)?.call_id;
+  }
+
   private async design(input: VoiceDesignInput, ctx: ToolExecContext): Promise<CapabilityOutcome<Record<string, unknown>>> {
     const profileId = (input.profile_id ?? '').trim();
     const displayName = (input.display_name ?? '').trim();
@@ -132,6 +139,7 @@ export class VoiceDesignToolService {
     }
     const designed = await this.deps.sirenCall!.designVoiceProfile({
       profileId,
+      callId: this.callForTurn(ctx),
       displayName,
       description,
       sampleText,
@@ -200,7 +208,7 @@ export class VoiceDesignToolService {
     if (!PROFILE_ID_RE.test(profileId)) {
       return { ok: false, error: { error_code: 'TOOL_ARG_INVALID', detail: 'rebuild 必须提供有效的 profile_id' } };
     }
-    const res = await this.deps.sirenCall!.rebuildVoiceProfile(profileId, { signal: ctx.signal });
+    const res = await this.deps.sirenCall!.rebuildVoiceProfile(profileId, { signal: ctx.signal, callId: this.callForTurn(ctx) });
     if (!res) return { ok: false, error: { error_code: 'SIREN_NOT_CONFIGURED' } };
     return {
       ok: true,

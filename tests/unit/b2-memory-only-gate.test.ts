@@ -14,7 +14,8 @@ import { MediaService } from '../../apps/host/src/media/assets.ts';
 import { MessageService } from '../../apps/host/src/messages/service.ts';
 import { RotationReviewService } from '../../apps/host/src/context/rotation-review.ts';
 import { HoldCheckpointService } from '../../apps/host/src/memory/hold-checkpoint.ts';
-import { freezeWindowTools, storedToolset } from '../../apps/host/src/runtime/tool-discovery.ts';
+import type { ToolExecContext } from '../../apps/host/src/capabilities/contracts.ts';
+import { freezeWindowTools } from '../../apps/host/src/runtime/tool-discovery.ts';
 
 assert.equal(process.env.ESTOMAGO_TEST_MODE, '1');
 function fixture() {
@@ -36,7 +37,7 @@ function fixture() {
   return { root, db, tools, ctx, startCall, endCall, close() { db.close(); fs.rmSync(root, { recursive: true, force: true }); } };
 }
 
-test('A04 catalog during call lists only memory and control tools', async () => {
+test('Foreground calls share the chat catalog while background work keeps its call restrictions', async () => {
   const f = fixture();
   try {
     const before = await f.tools.execute('tool_catalog', { }, f.ctx());
@@ -47,19 +48,20 @@ test('A04 catalog during call lists only memory and control tools', async () => 
     const during = await f.tools.execute('tool_catalog', { }, f.ctx());
     assert.equal(during.ok, true);
     const duringNames = ((during.output as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
-    assert.ok(!duringNames.includes('wishstar_offer_star'), '通话内新 catalog 不列非记忆业务工具');
-    assert.ok(!duringNames.includes('oido_find'), '重型 oído find 不在通话热路径');
-    const reg = (f.tools as unknown as { getCapabilityRegistry(): { get(id: string): { memoryOnlyAllowed: boolean } | null } }).getCapabilityRegistry();
-    for (const n of duringNames) assert.ok(reg?.get(n)?.memoryOnlyAllowed === true, `目录项 ${n} 必须在通话许可（registry 条目元数据）`);
+    assert.deepEqual(duringNames, beforeNames);
+    assert.ok(duringNames.includes('voice_design'));
+    const background = await f.tools.execute('tool_catalog', {}, f.ctx({ purpose: 'proactive_turn' }));
+    const names = (background.output.tools as Array<{ name: string }>).map(tool => tool.name);
+    assert.ok(!names.includes('voice_design'));
     console.log(JSON.stringify({ case: 'a04_catalog', before: beforeNames.length, during: duringNames.length }));
   } finally { f.close(); }
 });
 
-test('A04 define/invoke/direct execution all gated during call; recovery after hangup; UI path unaffected', async () => {
+test('Background define/invoke/direct remain bounded during a call and recover on hangup', async () => {
   const f = fixture();
   try {
     f.startCall();
-    const ctx = f.ctx();
+    const ctx = f.ctx({ purpose: 'proactive_turn' });
     // D39（审计 B1 修复后）：define/invoke/直接执行同一通话资格门——非记忆工具 define 本身拒绝
     const def = await f.tools.execute('tool_define', { name: 'wishstar_offer_star' }, ctx);
     assert.equal(def.ok, false, '非记忆工具 define 在通话内必须拒绝（定义不得进入下一模型请求）');

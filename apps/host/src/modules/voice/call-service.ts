@@ -71,6 +71,12 @@ export function isVoiceCallActive(db: Db, conversationId: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM voice_calls WHERE conversation_id=? AND state='active' LIMIT 1").get(conversationId));
 }
 
+/** 前台电话和文字聊天共享窗口的工具权限。通话期间的后台及维护回合沿用其限制。 */
+export function callRestrictsTools(db: Db, ctx: ToolExecContext): boolean {
+  return Boolean(ctx.turnId) && (ctx.purpose !== 'chat' || Boolean(ctx.backgroundRunId))
+    && isVoiceCallActive(db, ctx.roomId);
+}
+
 // 同一邀请的建呼执行位同时代表当前准备活动；跟随实际请求结束，不借用响铃 TTL。
 const inviteHandoffs = new WeakMap<Db, Map<string, { conversationId: string; completion: Promise<boolean> }>>();
 

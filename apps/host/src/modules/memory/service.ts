@@ -18,7 +18,7 @@ import { memoryCoverageProjection } from './coverage-projection.ts';
 import { validateArgsAgainstSchema } from '../../capabilities/validation.ts';
 import { storedToolset } from '../../runtime/tool-discovery.ts';
 import { settleHeartbeatMemoryEffect, settleHeartbeatMemoryReceipt } from '../heartbeat/actions.ts';
-import { isVoiceCallActive } from '../voice/call-service.ts';
+import { callRestrictsTools } from '../voice/call-service.ts';
 import { memoryHoldOperationId } from './hold-operation-id.ts';
 import { originTriggerFromContext } from '../../runtime/origin-trigger.ts';
 
@@ -327,7 +327,7 @@ export class MemoryToolsService {
     if (!this.mariposa) return { ok: false, output: { error_code: 'MARIPOSA_CLIENT_UNAVAILABLE', error: '记忆服务未接线（能力缺口，如实拒绝）' } };
     const createsPlan = Array.isArray(args.categories) && args.categories.includes('plan')
       && (!Array.isArray(args.plan_ids) || args.plan_ids.length === 0);
-    if (ctx.turnId && createsPlan && isVoiceCallActive(this.db, ctx.roomId)) {
+    if (createsPlan && callRestrictsTools(this.db, ctx)) {
       return { ok: false, output: { error_code: 'TOOL_UNAVAILABLE_IN_CALL', detail: '通话结束后可保存这条新计划。通话中可使用真实 plan_id 关联已有计划。' } };
     }
     // R13/F16（2026-11-03）：取消信号随工具 ctx 贯通到远端 HTTP——取消只停止本地等待，不撤销已提交的远端写入

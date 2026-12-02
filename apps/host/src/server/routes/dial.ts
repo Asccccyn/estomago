@@ -11,7 +11,7 @@ import { serveAudioContent } from './assets.ts';
 export async function handleDialRoutes(req: IncomingMessage, res: ServerResponse, d: RequestDeps, route: string): Promise<void> {
 // —— B2/RE-04（2026-10-24）：正式前端建呼代理（owner 面）——est 后端持 Siren 内部地址，
 //    短 call token 只回给本次通话的页面（Siren 内部凭据不进前端）；同键立册 voice_calls
-//    （memory_only 生效）。挂断：DELETE /api/v1/calls/:callId（est 收口；WS 1000 由面板关闭）。
+//    。挂断：DELETE /api/v1/calls/:callId（est 收口；WS 1000 由面板关闭）。
 // —— 她→他通话请求（2026-10-24 她要的功能：她发起，char可接可拒）——
 //     pending → accepted（他接：est 建 Siren 通话，连接信息挂请求上供前端取）
 //            | declined（他拒：他的话=拒绝轮正文自然落会话）
@@ -166,7 +166,7 @@ if (route === 'POST /api/v1/calls') {
   d.surfacing?.cancelForActiveCall?.(rawBody.conversation_id);
   // RB2-01：建呼即通话活动事实——该会话的邀请投影收口（活动由 voice_calls 承载）
   d.db.prepare("UPDATE voice_invites SET state='ended', ended_at=? WHERE conversation_id=? AND state='pending'").run(new Date().toISOString(), rawBody.conversation_id);
-  return json(res, 200, { call_id: created.callId, ws_url: created.wsUrl, token: created.token, ...(created.expiresAt ? { expires_at: created.expiresAt } : {}), memory_only: true });
+  return json(res, 200, { call_id: created.callId, ws_url: created.wsUrl, token: created.token, ...(created.expiresAt ? { expires_at: created.expiresAt } : {}), memory_only: false });
 }
 const estCallEnd = /^DELETE \/api\/v1\/calls\/([^/]+)$/.exec(route);
 if (estCallEnd) {

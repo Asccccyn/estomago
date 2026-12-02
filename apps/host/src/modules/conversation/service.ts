@@ -7,7 +7,7 @@ import type { SeenRef, ToolExecContext, ToolExecResult, ToolCoverageProjection }
 import { sourceCoverageRange } from '../../memory-surfacing/source-boundary.ts';
 import { projectCoveredText, windowCoverage, type CoverageRange } from '../../memory-surfacing/window-coverage.ts';
 import { effectiveRevisionText } from '../../messages/effective-text.ts';
-import { isVoiceCallActive } from '../voice/call-service.ts';
+import { callRestrictsTools } from '../voice/call-service.ts';
 
 /** WP4：conversation_read 的可见消息行（owner 真实消息/已发布 assistant）——原 host-tools 局部类型随迁。 */
 type ReadRow = { id: string; sequence: number; speaker: 'owner' | 'assistant'; revision: number; content: string; content_hash: string; occurred_at: string };
@@ -90,7 +90,7 @@ export class ConversationToolsService {
     const archiveId = typeof args.archive_id === 'string' ? args.archive_id : cursor?.archive_id;
     if (typeof archiveId !== 'string') return null;
     // Archives are outside the active call's memory-only scope; ordinary chat reading stays available.
-    if (ctx.turnId && isVoiceCallActive(this.db, ctx.roomId)) {
+    if (callRestrictsTools(this.db, ctx)) {
       return { ok: false, output: { error_code: 'TOOL_UNAVAILABLE_IN_CALL', detail: '通话结束后可以读存档。' } };
     }
     if (!this.archives) return { ok: false, output: { error_code: 'ARCHIVE_READ_UNAVAILABLE' } };

@@ -144,25 +144,30 @@ export class CallEnvironmentStore {
   /** 生成给模型的精简环境观察事实；无有效观察或无检出事件/缺口时返回 null（C13：逐项表达真实来源与播放污染标记） */
   snapshotNote(callId: string, nowMs = Date.now()): string | null {
     const obs = this.getActive(callId, nowMs);
-    if (!obs) return null;
-    const activeEvents = obs.events.filter((ev) => !ev.expires_at || Date.parse(ev.expires_at) > nowMs);
-    if (activeEvents.length === 0 && obs.coverage.gaps.length === 0) return null;
-    const parts: string[] = [];
-    for (const ev of activeEvents.slice(0, 6)) {
-      const kind = ev.duration === 'continuous' ? '持续背景声' : `刚才(${ev.at})听到短促声音`;
-      const label = ENV_CLASS_LABELS[ev.class] ?? ev.class;
-      const evAnalysisId = ev.analysis_id ?? obs.analysis_id;
-      const evContaminated = ev.possibly_contaminated !== undefined ? ev.possibly_contaminated : obs.possibly_contaminated;
-      const meta: string[] = [`不确定度:${ev.uncertainty}`];
-      if (evAnalysisId !== obs.analysis_id) meta.push(`来源:oído ${evAnalysisId}`);
-      if (evContaminated) meta.push('可能受自身播放声音污染');
-      parts.push(`${kind}:${label}(${ev.class}，${meta.join('，')})`);
-    }
-    const notes: string[] = [`通话环境观察（oído ${obs.analysis_id}，覆盖约 ${obs.coverage.analyzed_s} 秒，截止 ${obs.expires_at}）：`];
-    if (parts.length > 0) notes.push(parts.join('；') + '。');
-    if (obs.possibly_contaminated) notes.push('注意：该窗口与你的播放有重叠，可能受自身播放声音污染。');
-    if (obs.coverage.gaps.length > 0) notes.push(`存在 ${obs.coverage.gaps.length} 段未分析覆盖的缺口（不可据此断言期间安静）。`);
-    notes.push('仅为信号/声学参考，不是她的话；不得据此断言具体地址、特定人物或某只宠物。');
-    return notes.join('');
+    return obs ? environmentNote(obs, nowMs) : null;
   }
+}
+
+/** Render only the authenticated observation attached to this spoken turn. */
+export function environmentNote(obs: CallEnvironmentObservation, nowMs = Date.now()): string | null {
+  if (Date.parse(obs.expires_at) <= nowMs) return null;
+  const activeEvents = obs.events.filter((ev) => !ev.expires_at || Date.parse(ev.expires_at) > nowMs);
+  if (activeEvents.length === 0 && obs.coverage.gaps.length === 0) return null;
+  const parts: string[] = [];
+  for (const ev of activeEvents.slice(0, 6)) {
+    const kind = ev.duration === 'continuous' ? '持续背景声' : `刚才(${ev.at})听到短促声音`;
+    const label = ENV_CLASS_LABELS[ev.class] ?? ev.class;
+    const evAnalysisId = ev.analysis_id ?? obs.analysis_id;
+    const evContaminated = ev.possibly_contaminated !== undefined ? ev.possibly_contaminated : obs.possibly_contaminated;
+    const meta: string[] = [`不确定度:${ev.uncertainty}`];
+    if (evAnalysisId !== obs.analysis_id) meta.push(`来源:oído ${evAnalysisId}`);
+    if (evContaminated) meta.push('可能受自身播放声音污染');
+    parts.push(`${kind}:${label}(${ev.class}，${meta.join('，')})`);
+  }
+  const notes: string[] = [`通话环境观察（oído ${obs.analysis_id}，覆盖约 ${obs.coverage.analyzed_s} 秒，截止 ${obs.expires_at}）：`];
+  if (parts.length > 0) notes.push(parts.join('；') + '。');
+  if (obs.possibly_contaminated) notes.push('注意：该窗口与你的播放有重叠，可能受自身播放声音污染。');
+  if (obs.coverage.gaps.length > 0) notes.push(`存在 ${obs.coverage.gaps.length} 段未分析覆盖的缺口（不可据此断言期间安静）。`);
+  notes.push('仅为信号/声学参考，不是她的话；不得据此断言具体地址、特定人物或某只宠物。');
+  return notes.join('');
 }

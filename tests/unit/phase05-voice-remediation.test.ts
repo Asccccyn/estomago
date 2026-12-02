@@ -175,7 +175,7 @@ test('F-02 接听交接：邀请 accept→宿主建呼→连接信息随响应�
     const row = c.db.prepare("SELECT state FROM voice_calls WHERE call_id=?").get(accepted.body['call_id']) as { state: string };
     assert.equal(row.state, 'active');
     // 通话期间工具资格：非 memory_only 工具被拒（wake_manage=预审 F-04 指出的受影响工具）
-    const gated = await c.tools.execute('wake_manage', { action: 'list' }, ctx());
+    const gated = await c.tools.execute('wake_manage', { action: 'list' }, ctx({purpose: 'proactive_turn'}));
     assert.equal(gated.ok, false);
     assert.equal((gated.output as Record<string, unknown>)['error_code'], 'TOOL_UNAVAILABLE_IN_CALL');
 
@@ -188,7 +188,7 @@ test('F-02 接听交接：邀请 accept→宿主建呼→连接信息随响应�
     assert.equal(ended.status, 200);
     assert.equal((c.db.prepare('SELECT state FROM voice_calls WHERE call_id=?').get(accepted.body['call_id']) as { state: string }).state, 'ended');
     // 工具资格恢复（普通聊天/自主唤醒不再被 memory_only 卡住）
-    const reopened = await c.tools.execute('wake_manage', { action: 'list' }, ctx());
+    const reopened = await c.tools.execute('wake_manage', { action: 'list' }, ctx({purpose: 'proactive_turn'}));
     assert.notEqual((reopened.output as Record<string, unknown>)['error_code'], 'TOOL_UNAVAILABLE_IN_CALL', JSON.stringify(reopened.output));
 
     console.log(JSON.stringify({ case: 'f02_accept_handoff', invite_id: inviteId, call_id: accepted.body['call_id'], tool_gate_reopened: true }));

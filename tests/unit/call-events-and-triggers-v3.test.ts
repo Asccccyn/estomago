@@ -250,17 +250,18 @@ test('P6：environment_observation 带 TTL 快照注入通话上下文，过期/
     }, auth);
 
     const obsAt = new Date().toISOString();
+    const observation = {
+      observation_id: 'env_run_1', analysis_id: 'run_1', version: 1,
+      window: { from: obsAt, to: obsAt },
+      events: [{ class: 'short_transient_sound', at: obsAt, duration: 'short', uncertainty: 'medium' }],
+      coverage: { analyzed_s: 20, gaps: [] },
+      possibly_contaminated: true,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
     const evRes = await c.post('/v1/call-events', {
       event_id: 'cevt-env-1', type: 'environment_observation', call_id: 'call-env-1', conversation_id: 'primary',
       at: obsAt, state_version: 2, initiator: 'server',
-      observation: {
-        observation_id: 'env_run_1', analysis_id: 'run_1', version: 1,
-        window: { from: obsAt, to: obsAt },
-        events: [{ class: 'short_transient_sound', at: obsAt, duration: 'short', uncertainty: 'medium' }],
-        coverage: { analyzed_s: 20, gaps: [] },
-        possibly_contaminated: true,
-        expires_at: new Date(Date.now() + 60_000).toISOString(),
-      },
+      observation,
     }, auth);
     assert.equal(evRes.status, 200);
     assert.equal(evRes.json()['outcome'], 'projected');
@@ -268,7 +269,7 @@ test('P6：environment_observation 带 TTL 快照注入通话上下文，过期/
 
     // 下一次通话话轮携带有效环境快照
     const turn = c.postStream('/v1/chat/stream', {
-      conversation_id: 'primary', call_id: 'call-env-1', turn_id: 'u-env-1', modality: 'voice_call', text: '刚才外面好像响了一下',
+      conversation_id: 'primary', call_id: 'call-env-1', turn_id: 'u-env-1', modality: 'voice_call', environment: observation, text: '刚才外面好像响了一下',
     }, auth);
     await turn.done;
     assert.equal(prompts.length, 1);

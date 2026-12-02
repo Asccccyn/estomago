@@ -12,6 +12,7 @@ import { VoiceSettings } from './VoiceSettings'
 import { SelectionCheck, SelectionMediaText, SelectionBar } from './SelectionControls'
 import AlbumPanel from './AlbumPanel'
 import { SystemAlertsButton, SystemAlertsPanel } from './SystemAlerts'
+import { ongoingNativeCall } from './native-call'
 import { CallPanel } from './CallPanel'
 import { CallInvites } from './CallInvites'
 import { pageAudioOccupancy } from './audio-occupancy'
@@ -493,6 +494,16 @@ export default function App() {
   }, [callOpen])
   const [callMode, setCallMode] = useState<'ordinary' | 'deep_listen'>('ordinary') // P6/V02：专属深听电话入口
   const [incomingCall, setIncomingCall] = useState<{ ws_url: string; token: string; call_id: string } | null>(null)
+  useEffect(() => {
+    let current = true
+    void ongoingNativeCall().then(id => {
+      if (current && id) {
+        setIncomingCall({ call_id: id, ws_url: '', token: '' })
+        setCallOpen(true)
+      }
+    }).catch(() => {})
+    return () => { current = false }
+  }, [])
   const [sheet, setSheet] = useState<null | 'bench' | 'log' | 'wake' | 'memory' | 'voice'>(null)
   const [alertsOpen, setAlertsOpen] = useState(false)
   const [editing, setEditing] = useState<{ id: string; text: string; revision?: number; resend: boolean } | null>(null)

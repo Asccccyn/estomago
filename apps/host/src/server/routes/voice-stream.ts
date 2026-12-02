@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Db } from '../../db/connection.ts';
 import { json, readJson, ClientBodyError } from '../http-leaf.ts';
 import type { RequestDeps } from '../http.ts';
+import { parseEnvironmentObservation, environmentNote } from '../../modules/voice/call-environment.ts';
 import { sha256Hex } from '../../util/id.ts';
 import { stripLegacySequenceMarker } from '../../runtime/legacy-sequence-markers.ts';
 import { toSseDto } from './events.ts';
@@ -75,6 +76,7 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
     interrupted_turn?: unknown;
     audio_ref?: unknown;
     audio_duration_ms?: unknown;
+    environment?: unknown;
     degraded_asr?: unknown;
     degraded_asr_reason?: unknown;
     trigger?: unknown;
@@ -146,10 +148,11 @@ export async function handleVoiceChatStream(req: IncomingMessage, res: ServerRes
 
   // 复审 D10 + 2026-11-28 用户裁定：不再把 playback_report（插话/播到第几段）注入模型提示，
   // 避免影响模型说话长度；仅在派发前懒求值仍有效的通话环境观察快照。
+  const observation = !trigger && textValue.trim() ? parseEnvironmentObservation(input.environment) : null;
   const buildTurnNote = (): string | null => {
+    if (!observation) return null;
     const liveCall = d.db.prepare('SELECT state FROM voice_calls WHERE call_id=?').get(callId) as { state: string } | undefined;
-    const freshEnv = liveCall?.state === 'active' ? (d.callEnvironment?.snapshotNote(callId) ?? null) : null;
-    return freshEnv || null;
+    return liveCall?.state === 'active' ? environmentNote(observation) : null;
   };
 
   // —— 审计修复（电话准备阶段取消失效）：幂等接纳完成后、第一次异步操作之前，

@@ -89,7 +89,7 @@ export const VOICE_DESIGN_DEFINITION: HostToolSpec = {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'design', 'preview', 'rebuild', 'set_default'], description: 'list=查看档案与当前默认声音；set_default=宿主用户已选定后，将指定的已保存声线设为新电话和普通语音条的默认声音。设计及试听单独进行；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存' },
+        action: { type: 'string', enum: ['list', 'design', 'preview', 'rebuild', 'set_default'], description: 'list=查看档案与当前默认声音；set_default=你可以自主选择已保存的声线作为默认。使用默认音色的电话从下一条回复起采用，新语音条也采用；design=按 description+sample_text 设计并保存新档案（默认附带发一条试音到聊天）；preview=用已有档案+可选 direction 试音并默认发到聊天；rebuild=服务端重启清空缓存后从持久参考音频重建本地缓存' },
         profile_id: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$', description: '音色档案 ID（design/preview/rebuild/set_default 必填，使用 list 返回的真实 ID）' },
         display_name: { type: 'string', minLength: 1, maxLength: 64, description: 'design 必填：档案显示名' },
         description: { type: 'string', minLength: 2, maxLength: 500, description: 'design 必填：给声音设计模型的自然语言音色描述（声线、年龄感、音色质感、语速节奏等）' },

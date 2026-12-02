@@ -283,7 +283,7 @@ export class CallPlayer {
   }
 
   /** §五前台降音：在既有唯一播放器平滑调低增益，消费游标与播放持续前进（不暂停、不丢缓冲） */
-  duck(targetGain = 0.22, rampMs = 80): void {
+  duck(targetGain = 0.55, rampMs = 80): void {
     if (this.stopped) return;
     const clamped = Math.max(0.05, Math.min(1, targetGain));
     this.ducked = true;

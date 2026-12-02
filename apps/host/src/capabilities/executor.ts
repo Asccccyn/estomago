@@ -5,6 +5,7 @@
 // → handler → 唯一模型投影（成功 toModel / 失败 modelFailure，各恰一次）。
 // 事件（turn.tool start/result/error）仍由旧外层 execute() 以原身份发布——P02 不改变事件 payload。
 // 绝不在新路径失败时回退旧 handler（D23/P02.6）。
+import { callRestrictsTools } from '../modules/voice/call-service.ts';
 import type { Db } from '../db/connection.ts';
 import { ContractError } from '../runtime/or-contract.ts';
 import { modelFailure } from '../runtime/model-results.ts';
@@ -15,8 +16,6 @@ import { startHeartbeatAction } from '../modules/heartbeat/actions.ts';
 
 export type CapabilityExecutorHost = {
   db: Db;
-  /** 可信通话状态（宿主持有查询，如 voice_calls active）；不是模型输入。 */
-  isVoiceCallActive(roomId: string): boolean;
 };
 
 /** 执行一个已注册能力。调用方（HostToolExecutor.executeInner）已按现行路由把
@@ -31,7 +30,7 @@ export async function executeRegisteredCapability<I, O>(
   const completion = descriptor.id === TURN_COMPLETION_TOOL;
   if (!completion && ctx.signal?.aborted) return { ok: false, output: { error_code: 'CANCELLED' } };
   // A04/D39：通话 memory_only 在正式执行前核验，已确认的完成回执重放不重新执行。
-  const callBlocked = () => ctx.turnId && !descriptor.memoryOnlyAllowed && host.isVoiceCallActive(ctx.roomId);
+  const callBlocked = () => !descriptor.memoryOnlyAllowed && callRestrictsTools(host.db, ctx);
   const callDenied = { ok: false, output: { error_code: 'TOOL_UNAVAILABLE_IN_CALL', detail: '通话期间非记忆业务工具已关闭（memory_only）；挂断后恢复' } };
   if (!completion && callBlocked()) return callDenied;
   // 审计 A051：参数完整校验后才执行（§8.2）——schema 拒绝不产生副作用。

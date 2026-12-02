@@ -53,16 +53,16 @@ test('记录新计划保留 plan 分类，让 Mariposa 发号并将关联 ID 返
   assert.equal(f.calls[0]!.payload.plan_ids, undefined);
 });
 
-test('通话期间写记忆可以关联已有计划，创建新计划受既有通话限制', async t => {
+test('前台通话可以创建计划和关联已有计划', async t => {
   const f = fixture(t);
   f.db.prepare("INSERT INTO voice_calls(call_id,conversation_id,state,started_at) VALUES ('call-plan','c1','active',?)").run(new Date().toISOString());
   const args = { ...f.args, categories: ['plan'] };
-  const denied = await f.tools.execute('memory_hold', args, f.ctx);
-  assert.equal(denied.output.error_code, 'TOOL_UNAVAILABLE_IN_CALL');
-  assert.equal(f.calls.length, 0);
-  const linked = await f.tools.execute('memory_hold', { ...args, plan_ids: ['plan_server_id'] }, f.ctx);
+  const created = await f.tools.execute('memory_hold', args, f.ctx);
+  assert.equal(created.ok, true);
+  assert.equal(f.calls[0]!.payload.plan_ids, undefined);
+  const linked = await f.tools.execute('memory_hold', { ...args, plan_ids: ['plan_server_id'] }, { ...f.ctx, toolCallId: 'link-plan' });
   assert.equal(linked.ok, true);
-  assert.deepEqual(f.calls[0]!.payload.plan_ids, ['plan_server_id']);
+  assert.deepEqual(f.calls[1]!.payload.plan_ids, ['plan_server_id']);
 });
 
 test('真实旧冻结定义携带未读引用及来源范围：仍保存，并明确告知附件未执行', async t => {

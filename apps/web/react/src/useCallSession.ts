@@ -2,7 +2,8 @@
 // 连接清理、服务端确认、错误展示、退出计时和幂等只在这里实现一次；
 // 小气泡只是同一会话的另一种展示，不另建 CallClient / call_id / 麦克风 / 播放器。
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CallClient, type CallClientState, type CallView } from './call-client.ts';
+import { createPhoneClient, hasNativePhone } from './native-call.ts';
+import type { CallClientState, CallView } from './call-client.ts';
 import { microphoneEnvironmentIssue } from '../../src/microphone-access.js';
 
 export type CallPhase = 'idle' | 'connecting' | 'active' | 'ended' | 'error';
@@ -55,7 +56,7 @@ export function useCallSession(options: CallSessionOptions): CallSession {
   const [micLevel, setMicLevel] = useState(0);
   const [muted, setMutedState] = useState(false);
   const mutedRef = useRef(false);
-  const clientRef = useRef<CallClient | null>(null);
+  const clientRef = useRef<ReturnType<typeof createPhoneClient> | null>(null);
   const callIdRef = useRef<string | null>(null);
   const hangupDone = useRef(false);
   const releasedRef = useRef(false);
@@ -117,13 +118,17 @@ export function useCallSession(options: CallSessionOptions): CallSession {
     const connectCall = (wsUrl: string, token: string, callId: string): void => {
       if (isCancelled()) return;
       callIdRef.current = callId;
-      const client = new CallClient(wsUrl, token, {
+      const client = createPhoneClient(callId, wsUrl, token, {
         onState: (state) => {
           setCallState(state);
           if (state === 'ended') setPhase((current) => (current === 'error' ? current : 'ended'));
           else if (state !== 'connecting' && state !== 'error') setPhase('active');
         },
-        onView: setView,
+        onView: (next) => {
+          mutedRef.current = next.muted;
+          setMutedState(next.muted);
+          setView(next);
+        },
         onDraft: (text) => setSubtitle(text),
         onFinal: (text) => {
           setTranscript((prev) => [...prev.slice(-8), `她：${text}`]);
@@ -182,7 +187,7 @@ export function useCallSession(options: CallSessionOptions): CallSession {
       }
     };
     void (async () => {
-      const unavailable = microphoneEnvironmentIssue();
+      const unavailable = hasNativePhone() ? null : microphoneEnvironmentIssue();
       if (unavailable) {
         setError(unavailable);
         setPhase('error');

@@ -83,7 +83,7 @@ test('裁定 2：char通过 voice_design 设计音色并把试听发到聊天，
     },
   });
 
-  const ctx = { roomId: 'primary', turnId: 'turn_1', requestId: 'req_1', toolCallId: 'tc_1', purpose:'chat', sourceMessageId:'msg_owner_1' } as never;
+  const ctx = { roomId: 'primary', turnId: 'turn_1', requestId: 'req_1', toolCallId: 'tc_1', purpose:'chat' } as never;
 
   // 1) list
   const listed = await svc.run({ action: 'list' }, ctx);

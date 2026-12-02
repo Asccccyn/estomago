@@ -3,6 +3,7 @@ import WebKit
 
 final class SiteController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let web: WKWebView
+    private let phone: PhoneBridge?
     private var downloads: [ObjectIdentifier: URL] = [:]
 
     private let entry: URL?
@@ -15,8 +16,14 @@ final class SiteController: UIViewController, WKNavigationDelegate, WKUIDelegate
 
     init(configuration: WKWebViewConfiguration, entry: URL? = nil) {
         self.entry = entry
+        phone = entry.map(PhoneBridge.init(origin:))
         web = WKWebView(frame: .zero, configuration: configuration)
         super.init(nibName: nil, bundle: nil)
+        if let phone {
+            phone.web = web
+            phone.onMicrophoneDenied = { [weak self] in self?.showMicrophoneSettings() }
+            configuration.userContentController.addScriptMessageHandler(phone, contentWorld: .page, name: "estPhone")
+        }
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = entry == nil
@@ -145,6 +152,29 @@ final class SiteController: UIViewController, WKNavigationDelegate, WKUIDelegate
         present(nav, animated: true)
         return child.web
     }
+    func webView(_ view: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        guard type == .microphone, phone?.trusted(frame, in: view) == true,
+              origin.host == frame.securityOrigin.host, origin.protocol == frame.securityOrigin.protocol,
+              origin.port == frame.securityOrigin.port else { decisionHandler(.prompt); return }
+        Task {
+            let allowed = await CallMicrophone.allowed()
+            decisionHandler(allowed ? .grant : .deny)
+            if !allowed { showMicrophoneSettings() }
+        }
+    }
+
+    private func showMicrophoneSettings() {
+        guard presentedViewController == nil, UIApplication.shared.applicationState == .active else { return }
+        let alert = UIAlertController(title: "麦克风权限已关闭", message: "在 iPhone 设置中允许 estómago 使用麦克风后即可接通。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "打开设置", style: .default) { _ in
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
+    }
+
     func webViewDidClose(_ webView: WKWebView) { navigationController?.dismiss(animated: true) }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

@@ -499,7 +499,7 @@ export class CallClient {
     // 不必等待 ASR 出字；真正停播（pause）与正式交棒仍以服务端指令为唯一正本。
     // pause 模式在 serverFloorControl=true 时仍等待服务端授予 floor:pause，避免噪声/旁人误停播。
     if (this.floorMode === 'duck') {
-      this.duckPlaybackForUser(0.22);
+      this.duckPlaybackForUser();
     } else if (!this.serverFloorControl) {
       this.pausePlaybackForUser();
     }
