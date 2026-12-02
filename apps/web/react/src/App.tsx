@@ -319,6 +319,7 @@ function VoiceBar({ text, ai, src, assetId, instant, turnId }: { text: string; a
 }
 
 function Sheet({ kind, onClose, workbench, activity, note }: { kind: 'bench' | 'log'; onClose: () => void; workbench: WorkItem[]; activity: ActivityItem[]; note: string }) {
+  const [viewing, setViewing] = useState<WorkItem | null>(null)
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/25" onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} className="sheet-in max-h-[75dvh] w-full overflow-y-auto rounded-t-3xl bg-[#faf9f5] px-5 pt-3 pb-[max(env(safe-area-inset-bottom),24px)] no-bar">
@@ -329,15 +330,19 @@ function Sheet({ kind, onClose, workbench, activity, note }: { kind: 'bench' | '
         </div>
         <p className="mb-4 text-[13px] text-[#8a8780]">{kind === 'bench' ? 'char给你做的小东西存档点' : '自动唤醒后char的足迹'}</p>
         {note && <p className="mb-4 text-[13px] text-[#8a8780]">{note}</p>}
+        {viewing?.href && <ImageViewer src={viewing.href} alt={viewing.t} fromAssistant={viewing.imageAuthor === 'jiaming'} onClose={() => setViewing(null)} />}
         {kind === 'bench' ? (
           <div className="grid grid-cols-2 gap-3">
             {workbench.map((w) => (
-              <div key={w.id} onClick={() => { if (w.href) window.open(w.href, '_blank', 'noopener') }} className="rounded-2xl bg-white p-3.5 ring-1 ring-black/5">
+              <button type="button" key={w.id} disabled={!w.href} onClick={() => {
+                if (w.imageAuthor) setViewing(w)
+                else if (w.href) window.open(w.href, '_blank', 'noopener')
+              }} className="rounded-2xl bg-white p-3.5 text-left ring-1 ring-black/5">
                 <div className="mb-6 h-8 w-8 rounded-lg bg-[#f3e6df]">{w.icon && <img src={w.icon} alt="" className="h-full w-full object-contain" />}</div>
                 <p className="text-[14px] font-medium leading-snug">{w.t}</p>
                 <p className="mt-0.5 text-[12px] text-[#8a8780]">{w.d}</p>
                 <p className="mt-2 text-[11px] text-[#b3afa5]">{w.at}</p>
-              </div>
+              </button>
             ))}
           </div>
         ) : (

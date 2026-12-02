@@ -4,7 +4,7 @@ export type Step = { kind: 'think' | 'tool'; text: string; id?: string; sequence
 export type Media = { kind: 'voice' | 'image' | 'work'; src: string; text?: string; assetId?: string }
 export type ChatMessage = { id: string; role: 'user' | 'ai'; text: string; time: string; dateKey?: string; dateLabel?: string; tokens?: number; publicationBreaks?: { before_message_id: string; end_char: number }[]; thinkSecs?: number; thinking?: boolean; steps?: Step[]; pending?: boolean; streaming?: boolean; system?: boolean; heartbeat?: boolean; silent?: boolean; kind?: 'voice' | 'image' | 'work'; src?: string; media?: Media[]; turnId?: string; replyState?: string; canRetry?: boolean; retryReason?: string; canEdit?: boolean; editPending?: boolean; editUnconfirmed?: boolean; lateMedia?: boolean }
 export type Attachment = { id: string; file: Blob; name: string; kind: 'image' | 'voice'; assetId?: string; status: 'uploading' | 'transcribing' | 'ready' | 'failed' | 'uncertain'; error?: string; operationId: string; transcriptionId?: string; busy?: boolean; uploadRejected?: boolean; removal?: 'pending' | 'unconfirmed' }
-export type WorkItem = { id: string; t: string; d: string; at: string; icon?: string; href?: string }
+export type WorkItem = { id: string; t: string; d: string; at: string; icon?: string; href?: string; imageAuthor?: 'qiaosheng' | 'jiaming' }
 export type ActivityItem = { id: string; at: string; t: string; d: string }
 type Json = Record<string, any>
 // A card drawn while chatting does not turn that ordinary turn into a heartbeat turn.
@@ -765,7 +765,7 @@ export class EstomagoClient {
       if(kind==='bench'){
         const data=await this.request('/content/creations?limit=100')
         if(request!==this.panelRequest)return
-        this.patch({workbench:(data.items??[]).map((x:Json)=>({id:x.id,t:x.title||'未命名作品',d:({image:'图片作品',video:'视频作品',html:'小作品'} as Json)[x.work_kind]||'',at:new Date(x.created_at).toLocaleDateString(),icon:x.icon_asset_id?'/api/v1/assets/'+encodeURIComponent(x.icon_asset_id)+'/content':undefined,href:x.work_asset_id?'/api/v1/assets/'+encodeURIComponent(x.work_asset_id)+'/'+(x.work_kind==='html'?'preview':'content'):undefined})),panelNote:data.items?.length?'':'还没有作品'})
+        this.patch({workbench:(data.items??[]).map((x:Json)=>({imageAuthor:x.work_kind==='image' ? (x.creator==='qiaosheng'?'qiaosheng':'jiaming') : undefined,id:x.id,t:x.title||'未命名作品',d:({image:'图片作品',video:'视频作品',html:'小作品'} as Json)[x.work_kind]||'',at:new Date(x.created_at).toLocaleDateString(),icon:x.icon_asset_id?'/api/v1/assets/'+encodeURIComponent(x.icon_asset_id)+'/content':undefined,href:x.work_asset_id?'/api/v1/assets/'+encodeURIComponent(x.work_asset_id)+'/'+(x.work_kind==='html'?'preview':'content'):undefined})),panelNote:data.items?.length?'':'还没有作品'})
       }else{
         const data=await this.request('/conversations/primary/context-records/events?last=1&limit=30')
         if(request!==this.panelRequest)return
