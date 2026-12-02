@@ -235,3 +235,19 @@ test('留言列表在内容服务不可达时如实返回不可用，不返回�
     assert.equal(rejected.status, 400, query);
   }
 });
+
+test('朋友圈沿用已记录的日记删除动作，旧记录保留中性文案', async t => {
+  const { db, root } = makeDb();
+  t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const verbs = [undefined, 'self_delete', 'request', 'approve', 'reject', 'withdraw'];
+  const actions = verbs.map((diaryOperation, i) => ({ operationId: 'action-' + i, kind: 'diary_delete',
+    afterSequence: 1, status: 'committed', ...(diaryOperation ? { diaryOperation } : {}) }));
+  const reference = readHeartbeatProjection({ mode: 'draw', conversationId: 'primary', businessDate: '2026-11-30',
+    version: 2, state: 'declined', card: null, actions, messages: [] });
+  assert.ok(reference);
+  const feed = await decorateMomentResponse(new URL('http://est.test/api/v1/content/posts?include_references=1'), {
+    items: [{ kind: 'reference', id: 'diary-actions', revision: 1, reference }],
+  }, { db, messages: {} as never }) as { items: Array<{ blocks: Array<{ id: string; source_label: string }> }> };
+  assert.deepEqual(feed.items[0]!.blocks.filter(row => row.id.startsWith('action:')).map(row => row.source_label),
+    ['处理日记删除', '删除自己的日记', '申请删除日记', '批准删除日记', '拒绝删除日记', '撤回日记删除申请']);
+});

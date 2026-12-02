@@ -663,6 +663,9 @@ export class ConversationActivityService {
     currentControlRevision: number;
     sleepWindow: SleepWindowConfig;
     result: SolRestJudgment;
+    /** 2026-11-27 晚间复盘：本地判定消息只含"对他说"的睡眠句（催他睡/告别晚安），
+     *  与 Sol 的 rest 结论冲突时按 uncertain 兜底，防止方向性误判关掉心跳。 */
+    addressedFarewellOnly?: boolean;
   }): boolean {
     return tx(this.db, () => {
       const row = this.get(input.conversationId);
@@ -694,8 +697,10 @@ export class ConversationActivityService {
       const today = shanghaiDateOfMs(acceptMs);
       // 2026-11-27 裁定：白天已恢复聊天后的短暂打盹/等我回来不暂停心跳——旧口径
       // Sol 仍可能返回 rest+nap_or_wait，采纳侧统一按未休息处理（不进入 resting），
-      // 只有正式睡眠（sleep）才暂停心跳。
-      if (input.result.status === 'ok' && input.result.decision === 'rest' && input.result.restKind !== 'nap_or_wait') {
+      // 只有正式睡眠（sleep）才暂停心跳。同日晚间复盘补充：Sol 把"催他去睡/对他道
+      // 晚安"误判成 rest（方向性误判）时，本地否决信号同样拦截，落入 uncertain 兜底。
+      if (input.result.status === 'ok' && input.result.decision === 'rest' && input.result.restKind !== 'nap_or_wait'
+        && !input.addressedFarewellOnly) {
         return this.applyRestDecisionInTx({
           conversationId: input.conversationId,
           prev: row,

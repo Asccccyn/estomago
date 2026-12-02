@@ -51,6 +51,9 @@ function startSirenStub(): { url: string; stop(): void; calls: string[] } {
   const inviteState = new Map<string, string>();
   const server = http.createServer((req, res) => {
     const send = (status: number, body: unknown): void => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.method === 'POST' && req.url === '/v1/voice-profiles/sample-2/default') {
+      send(200, {default_profile_id:'sample-2',version:1}); return;
+    }
     if (req.method === 'POST' && req.url === '/v1/invites') {
       inviteSeq += 1;
       const id = `inv_${inviteSeq}`;
@@ -132,6 +135,16 @@ const ctx = (over: Partial<ToolExecContext> = {}): ToolExecContext => ({ roomId:
 
 const quietTransport: OrTransport = async () => ({ status: 200, headers: new Map(), body: frameStream(sse({ id: 'g', choices: [{ delta: { content: '好' } }] }) + sse({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 1 } }) + DONE) });
 
+test('网页更换声音经登录宿主的正式入口取得 Siren 默认档案回执', async () => {
+  const stub = await startSirenStub();
+  const c = compose(tempRoot('voice-default-route-'), quietTransport, stub.url);
+  try {
+    const response = await c.call('/api/v1/voice/profiles/sample-2/default','POST',{});
+    assert.equal(response.status,200);
+    assert.deepEqual(response.body,{default_profile_id:'sample-2',version:1});
+  } finally { await c.supervisor.stopAll(); c.close(); stub.stop(); }
+});
+
 test('F-02 接听交接：邀请 accept→宿主建呼→连接信息随响应交付 + voice_calls 立册', async () => {
   const stub = await startSirenStub();
   process.env.ESTOMAGO_SIREN_BASE_URL = stub.url;
@@ -162,17 +175,20 @@ test('F-02 接听交接：邀请 accept→宿主建呼→连接信息随响应�
     const row = c.db.prepare("SELECT state FROM voice_calls WHERE call_id=?").get(accepted.body['call_id']) as { state: string };
     assert.equal(row.state, 'active');
     // 通话期间工具资格：非 memory_only 工具被拒（wake_manage=预审 F-04 指出的受影响工具）
-    const gated = await c.tools.execute('wake_manage', { action: 'list' }, ctx());
+    const gated = await c.tools.execute('wake_manage', { action: 'list' }, ctx({purpose: 'proactive_turn'}));
     assert.equal(gated.ok, false);
     assert.equal((gated.output as Record<string, unknown>)['error_code'], 'TOOL_UNAVAILABLE_IN_CALL');
 
-    // F-04 S→E 终态：Siren 侧结束（服务间 DELETE /v1/calls/:id，ingress token 面）
+    // F-04 S→E 终态：Siren 侧结束（服务间 POST /v1/call-events，ingress token 面）
     process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'ingress-tok';
-    const ended = await c.call(`/v1/calls/${encodeURIComponent(accepted.body['call_id'] as string)}`, 'DELETE', undefined, { authorization: 'Bearer ingress-tok' });
+    const ended = await c.call('/v1/call-events', 'POST', {
+      event_id: 'cevt-f02-end', type: 'ended', call_id: accepted.body['call_id'], conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 2, initiator: 'assistant', reason: 'model_hangup', had_session: true,
+    }, { authorization: 'Bearer ingress-tok' });
     assert.equal(ended.status, 200);
-    assert.equal(ended.body['state'], 'ended');
+    assert.equal((c.db.prepare('SELECT state FROM voice_calls WHERE call_id=?').get(accepted.body['call_id']) as { state: string }).state, 'ended');
     // 工具资格恢复（普通聊天/自主唤醒不再被 memory_only 卡住）
-    const reopened = await c.tools.execute('wake_manage', { action: 'list' }, ctx());
+    const reopened = await c.tools.execute('wake_manage', { action: 'list' }, ctx({purpose: 'proactive_turn'}));
     assert.notEqual((reopened.output as Record<string, unknown>)['error_code'], 'TOOL_UNAVAILABLE_IN_CALL', JSON.stringify(reopened.output));
 
     console.log(JSON.stringify({ case: 'f02_accept_handoff', invite_id: inviteId, call_id: accepted.body['call_id'], tool_gate_reopened: true }));
@@ -309,9 +325,12 @@ test('R-03B token 过期：已连接的通话不被误结束；未连接的孤�
     const a1 = await c.call(`/api/v1/calls/invites/${encodeURIComponent(id1)}/accept`, 'POST');
     const callA = a1.body['call_id'] as string;
     process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'ingress-tok';
-    const reg = await c.call('/v1/calls', 'POST', { call_id: callA, conversation_id: 'primary' }, { authorization: 'Bearer ingress-tok' });
-    assert.equal(reg.body['state'], 'active');
-    assert.ok((c.db.prepare('SELECT connected_at FROM voice_calls WHERE call_id=?').get(callA) as { connected_at: string }).connected_at, 'register 通知记录连接事实');
+    const reg = await c.call('/v1/call-events', 'POST', {
+      event_id: 'cevt-r03b-conn', type: 'connected', call_id: callA, conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 1, initiator: 'user',
+    }, { authorization: 'Bearer ingress-tok' });
+    assert.equal(reg.status, 200);
+    assert.ok((c.db.prepare('SELECT connected_at FROM voice_calls WHERE call_id=?').get(callA) as { connected_at: string }).connected_at, 'connected 事件记录连接事实');
     // 时间推进加速：token 到期（生产为自然推进可达状态）
     c.db.prepare("UPDATE invite_call_handoffs SET expires_at='2000-01-01T00:00:00Z' WHERE invite_id=?").run(id1);
     const a2 = await c.call(`/api/v1/calls/invites/${encodeURIComponent(id1)}/accept`, 'POST');
@@ -363,10 +382,11 @@ test('R-01 正式宿主交付的 /chat-app.js = 重建后的前端产物（含 F
     const distSha = crypto.createHash('sha256').update(fs.readFileSync(path.join(import.meta.dirname, '../../apps/web/dist/chat-app.js'))).digest('hex');
     assert.equal(servedSha, distSha, '静态 handler 必须交付重建后的产物（修复前 SHA=452334d6…）');
     const body = served.toString('utf8');
-    for (const marker of ['setMuted', 'voice_interrupt', 'interrupted', 'playback_drained']) {
-      assert.ok(body.includes(marker), `产物缺少修复标记 ${marker}`);
+    for (const marker of ['setMuted', 'input_start', 'playback_progress', 'playback_drained']) {
+      assert.ok(body.includes(marker), `产物缺少 v3 客户端标记 ${marker}`);
     }
-    console.log(JSON.stringify({ case: 'r01_static_bundle', sha256: servedSha.slice(0, 16) + '…', markers: ['setMuted', 'voice_interrupt', 'interrupted', 'playback_drained'] }));
+    assert.ok(!body.includes('voice_interrupt'), '旧 v2 voice_interrupt 路径已从前端产物退役');
+    console.log(JSON.stringify({ case: 'r01_static_bundle', sha256: servedSha.slice(0, 16) + '…', markers: ['setMuted', 'input_start', 'playback_progress', 'playback_drained'] }));
   } finally { await c.supervisor.stopAll(); c.close(); stub.stop(); }
 });
 

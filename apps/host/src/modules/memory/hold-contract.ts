@@ -16,3 +16,20 @@ export const QUOTE_SELECTION = {type:'object',additionalProperties:false,require
   quote:{type:'string',minLength:1,maxLength:300,description:'逐字原话引语（1-300 字，与已见原文完全一致；引语本身即所选句段内容）'},
   speaker:{type:'string',enum:['宿主用户','char'],description:'可选：说话人（引语在双方消息中都出现时用于消歧；省略=按唯一匹配解析）'},
 },};
+
+/** Build the business fields sent by the host; operation identity is added by the client. */
+export function buildMemoryHoldPayload(args: Record<string, unknown>): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    original_title: args.original_title, categories: args.categories, text: args.text,
+  };
+  for (const field of ['plan_ids', 'plan_due_at', 'creation_mode', 'memory_date', 'date_confidence']) {
+    if (args[field] !== undefined) payload[field] = args[field];
+  }
+  if (args.mood_tags !== undefined || args.mood_note !== undefined) {
+    payload.mood = {
+      tags: Array.isArray(args.mood_tags) ? args.mood_tags : [],
+      ...(typeof args.mood_note === 'string' ? { text: args.mood_note } : {}),
+    };
+  }
+  return payload;
+}

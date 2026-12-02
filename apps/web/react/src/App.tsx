@@ -1,3 +1,4 @@
+import { PartnerActivityButton } from './PartnerActivity'
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { shouldSendOnKeydown } from '../../src/composer-logic.js'
 import { useEstomago } from './useEstomago'
@@ -7,20 +8,24 @@ import { IntegrationControls } from './IntegrationControls'
 import { BackgroundControls } from './BackgroundControls'
 import { AccessControls } from './AccessControls'
 import { AccountSettings } from './AccountSettings'
+import { VoiceSettings } from './VoiceSettings'
 import { SelectionCheck, SelectionMediaText, SelectionBar } from './SelectionControls'
 import AlbumPanel from './AlbumPanel'
 import { SystemAlertsButton, SystemAlertsPanel } from './SystemAlerts'
+import { ongoingNativeCall } from './native-call'
 import { CallPanel } from './CallPanel'
 import { CallInvites } from './CallInvites'
+import { pageAudioOccupancy } from './audio-occupancy'
 import { SurfacedMemories } from './SurfacedMemories'
 import { SurfacingSettings } from './SurfacingSettings'
 import { InlineMessageEditor } from './InlineMessageEditor'
+import { ImageViewer } from './ImageViewer'
 import { BackToLatestDot, HistoryBoundary, HistoryDatePicker } from './ChatHistoryControls'
 import { chatRows, replyContent } from './chat-rows'
 import type { ChatMessage as Msg, WorkItem, ActivityItem, EstomagoClient } from './chat-client'
 import {
   Phone, AudioLines, MoreHorizontal, ChevronDown, ChevronLeft, Check, Heart, ListChecks, Copy, Pencil,
-  Plus, Image, Camera, FileText, Archive, Mic, ArrowUp, Wrench, Sparkle, Play, Pause, LayoutGrid, Footprints, RotateCcw, X, AlarmClock, Square, Star,
+  Plus, Image, Camera, FileText, Archive, Mic, ArrowUp, Wrench, Sparkle, Play, Pause, LayoutGrid, Footprints, RotateCcw, X, AlarmClock, Square, Star, Download,
 } from 'lucide-react'
 
 function DotSpinner() {
@@ -181,7 +186,7 @@ function ProsodyPages({ analysisId }: { analysisId: string }): React.JSX.Element
 }
 
 const BARS = [4, 9, 14, 8, 16, 11, 6, 13, 18, 10, 7, 15, 12, 5, 9, 14, 8, 11, 6, 4]
-function VoiceBar({ text, ai, src, assetId, instant }: { text: string; ai?: boolean; src?: string; assetId?: string; instant?: boolean }) {
+function VoiceBar({ text, ai, src, assetId, instant, turnId }: { text: string; ai?: boolean; src?: string; assetId?: string; instant?: boolean; turnId?: string }) {
   // RE-15（2026-10-24 返修）：深听 UI 状态隔离——queued/409 不再显示成成功空卡；
   // 概览响应绑定发起时的 asset（消息修订换 v2 后，迟到的 v1 响应作废不挂新源）；
   // 收起再展开复用已有分析（查询），不重复发起新分析；卸载中止在途请求。
@@ -240,16 +245,19 @@ function VoiceBar({ text, ai, src, assetId, instant }: { text: string; ai?: bool
   const [duration, setDuration] = useState<number | null>(null)
   const [failed, setFailed] = useState(false)
   const audioRef = useRef<HTMLAudioElement>(null)
-  useEffect(() => { const audio = audioRef.current; return () => { audio?.pause() } }, [src])
+  useEffect(() => { const audio = audioRef.current; return () => { if (audio) { audio.pause(); pageAudioOccupancy.release(audio) } } }, [src])
   const togglePlay = async () => {
     const audio = audioRef.current
     if (!audio) return
-    if (!audio.paused) audio.pause()
+    if (!audio.paused) { audio.pause(); pageAudioOccupancy.release(audio) }
     else {
+      // D13：统一页面音频占用检查——通话进行中（含气泡态）不并发起播语音条，并先停掉其他在播语音条/试听
+      const lock = pageAudioOccupancy.acquire(audio)
+      if (!lock.ok) return
       // 元素此前加载失败（隧道一次断流等瞬态）：error 态下 play() 不会重新拉源、
       // 永远被拒——先 load() 重取；成功后 loadedmetadata/onPlay 会清 failed
       if (audio.error) audio.load()
-      try { await audio.play() } catch { setFailed(true) }
+      try { await audio.play() } catch { pageAudioOccupancy.release(audio); setFailed(true) }
     }
   }
   const prog = duration ? t / duration : 0
@@ -263,10 +271,10 @@ function VoiceBar({ text, ai, src, assetId, instant }: { text: string; ai?: bool
   }, [shown, text])
   return (
     <div className={`flex max-w-full flex-col gap-1.5 ${ai ? 'items-start' : 'items-end'}`}>
-    <audio hidden ref={audioRef} src={src} preload="metadata"
+    <audio hidden ref={audioRef} src={src} preload="metadata" data-voice-bar="1" data-voice-turn-id={ai && turnId ? turnId : undefined}
       onLoadedMetadata={(e) => { setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : null); setFailed(false) }}
-      onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} onPlay={() => { setPlay(true); setFailed(false) }} onPause={() => setPlay(false)}
-      onEnded={() => { setPlay(false); setT(0) }} onError={() => setFailed(true)} />
+      onTimeUpdate={(e) => setT(e.currentTarget.currentTime)} onPlay={() => { setPlay(true); setFailed(false) }} onPause={(e) => { setPlay(false); pageAudioOccupancy.release(e.currentTarget) }}
+      onEnded={(e) => { setPlay(false); setT(0); pageAudioOccupancy.advanceIfQueued(e.currentTarget) }} onError={(e) => { pageAudioOccupancy.release(e.currentTarget); setFailed(true) }} />
     <button onClick={() => void togglePlay()} className="flex max-w-full shrink-0 items-center gap-2.5 rounded-full bg-[#f0ede5] py-1.5 pl-1.5 pr-4">
       <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-white ${ai ? 'bg-[#3d3929]' : 'bg-[#c96442]'}`}>
         {play ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" className="ml-0.5" />}
@@ -312,6 +320,7 @@ function VoiceBar({ text, ai, src, assetId, instant }: { text: string; ai?: bool
 }
 
 function Sheet({ kind, onClose, workbench, activity, note }: { kind: 'bench' | 'log'; onClose: () => void; workbench: WorkItem[]; activity: ActivityItem[]; note: string }) {
+  const [viewing, setViewing] = useState<WorkItem | null>(null)
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/25" onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} className="sheet-in max-h-[75dvh] w-full overflow-y-auto rounded-t-3xl bg-[#faf9f5] px-5 pt-3 pb-[max(env(safe-area-inset-bottom),24px)] no-bar">
@@ -322,15 +331,19 @@ function Sheet({ kind, onClose, workbench, activity, note }: { kind: 'bench' | '
         </div>
         <p className="mb-4 text-[13px] text-[#8a8780]">{kind === 'bench' ? 'char给你做的小东西存档点' : '自动唤醒后char的足迹'}</p>
         {note && <p className="mb-4 text-[13px] text-[#8a8780]">{note}</p>}
+        {viewing?.href && <ImageViewer src={viewing.href} alt={viewing.t} fromAssistant={viewing.imageAuthor === 'jiaming'} onClose={() => setViewing(null)} />}
         {kind === 'bench' ? (
           <div className="grid grid-cols-2 gap-3">
             {workbench.map((w) => (
-              <div key={w.id} onClick={() => { if (w.href) window.open(w.href, '_blank', 'noopener') }} className="rounded-2xl bg-white p-3.5 ring-1 ring-black/5">
+              <button type="button" key={w.id} disabled={!w.href} onClick={() => {
+                if (w.imageAuthor) setViewing(w)
+                else if (w.href) window.open(w.href, '_blank', 'noopener')
+              }} className="rounded-2xl bg-white p-3.5 text-left ring-1 ring-black/5">
                 <div className="mb-6 h-8 w-8 rounded-lg bg-[#f3e6df]">{w.icon && <img src={w.icon} alt="" className="h-full w-full object-contain" />}</div>
                 <p className="text-[14px] font-medium leading-snug">{w.t}</p>
                 <p className="mt-0.5 text-[12px] text-[#8a8780]">{w.d}</p>
                 <p className="mt-2 text-[11px] text-[#b3afa5]">{w.at}</p>
-              </div>
+              </button>
             ))}
           </div>
         ) : (
@@ -353,10 +366,11 @@ function Sheet({ kind, onClose, workbench, activity, note }: { kind: 'bench' | '
 }
 
 function Media({ m, ai, showText = true, onFavorite }: { m: Msg; ai?: boolean; showText?: boolean; onFavorite?: (assetId: string) => void }) {
+  const [zoom, setZoom] = useState(false)
   if (m.media && m.media.length > 1) return <div className="flex flex-col gap-1.5">{m.media.map((item, i) => <Media key={item.src} ai={ai} showText={showText} onFavorite={onFavorite} m={{...m, media: [item], kind: item.kind, src: item.src, text: i === 0 ? m.text : item.text || ''}} />)}</div>
   const imageAssetId = m.media?.[0]?.assetId
   const voiceAssetId = m.src?.startsWith('/api/v1/assets/') ? decodeURIComponent(m.src.split('/')[4] ?? '') : ''
-  if (m.kind === 'voice') return <VoiceBar text={showText ? m.text : ''} ai={ai} src={m.src} assetId={voiceAssetId} instant={m.lateMedia} />
+  if (m.kind === 'voice') return <VoiceBar text={showText ? m.text : ''} ai={ai} src={m.src} assetId={voiceAssetId} instant={m.lateMedia} turnId={m.turnId} />
   // M02（包1 2026-11-15）：SVG/HTML 代码作品走沙箱 /preview（同服务端 CSP：脚本
   // 仅在隔离 iframe 内执行，主站不引入其来源）——不作为 <img> 渲染。
   if (m.kind === 'work') return (
@@ -368,7 +382,10 @@ function Media({ m, ai, showText = true, onFavorite }: { m: Msg; ai?: boolean; s
   )
   return (
     <div className={`flex max-w-full flex-col gap-1.5 ${ai ? 'items-start' : 'items-end'}`}>
-      <img src={m.src} alt={m.text || '图片'} className="max-h-64 w-full max-w-60 rounded-2xl object-cover ring-1 ring-black/5" />
+      <button type="button" onClick={() => setZoom(true)} aria-label="查看大图" title="点开查看大图" className="max-w-60 cursor-zoom-in rounded-2xl transition hover:brightness-[.97]">
+        <img src={m.src} alt={m.text || '图片'} className="max-h-64 w-full max-w-60 rounded-2xl object-cover ring-1 ring-black/5" />
+      </button>
+      {zoom && <ImageViewer src={m.src!} alt={m.text || '图片'} fromAssistant={Boolean(ai)} onClose={() => setZoom(false)} />}
       {onFavorite && imageAssetId && <IconBtn title="收藏到我们的相册" onClick={() => onFavorite(imageAssetId)}><Star size={15} /></IconBtn>}
       {showText && m.text && <p className={`text-[15px] leading-[1.6] text-[#1f1e1d] ${ai ? 'font-claude' : ''}`}>{m.text}</p>}
     </div>
@@ -383,12 +400,17 @@ function AssistantReply({ parts, client, copy, selectionMode, selected }: {
   const running = last.pending || last.streaming
   const content = selectionMode ? parts.map(part => ({ part, key: part.id, anchor: part.id })) : replyContent(parts)
   const tokens = parts.reduce((total, part) => total + (part.tokens ?? 0), 0)
+  if (first.silent && selectionMode) return null
   return (
     <div className="mb-8 w-[75%] pl-[2em]" data-reply-turn={first.turnId}>
-      {!first.heartbeat && (!selectionMode || first.pending) && (first.turnId || running || first.steps?.length) ? <Thinking m={last}
+      {!first.silent && (!selectionMode || first.pending) && (first.turnId || running || first.steps?.length) ? <Thinking m={last}
         onExpand={first.turnId ? () => client.loadTurnDetails(first.turnId!) : undefined}
         onStop={running && first.turnId ? () => void client.stopTurn(first.turnId!) : undefined} /> : null}
-      {!first.pending && <>
+      {first.silent && <>
+        <Thinking m={last} onExpand={() => client.loadTurnDetails(first.turnId!)} />
+        <p className="text-[12px] text-[#a3a099]">这次没有回复</p>
+      </>}
+      {!first.pending && !first.silent && <>
         <div className="flex min-w-0 flex-col gap-3">
           {content.map(({part, key, anchor}) => {
             const text = <div className="font-claude break-words space-y-3 text-[15.5px] leading-[1.6] tracking-[-0.003em] text-[#1f1e1d]">
@@ -439,16 +461,18 @@ export default function App() {
     }
   }, [state.attachments])
   const pauseAllVoice = () => {
-    document.querySelectorAll('audio').forEach(el => el.pause())
+    pageAudioOccupancy.pauseAll()
     previewAudio.current?.pause()
   }
   const togglePreview = (assetId: string) => {
     let el = previewAudio.current
-    if (el && !el.paused && el.dataset.assetId === assetId) { el.pause(); return }
+    if (el && !el.paused && el.dataset.assetId === assetId) { el.pause(); pageAudioOccupancy.release(el); return }
     if (!el) { el = new Audio(); previewAudio.current = el; }
+    const lock = pageAudioOccupancy.acquire(el)
+    if (!lock.ok) { client.notify('通话进行中，请先挂断再试听'); return }
     el.dataset.assetId = assetId
     el.src = '/api/v1/assets/' + encodeURIComponent(assetId) + '/content'
-    void el.play().catch(() => client.notify('试听失败，请稍后再试'))
+    void el.play().catch(() => { pageAudioOccupancy.release(el!); client.notify('试听失败，请稍后再试') })
   }
   const msgs = state.messages
   const rows = chatRows(msgs)
@@ -464,9 +488,23 @@ export default function App() {
   const [ctxOpen, setCtxOpen] = useState(false)
   const [more, setMore] = useState(false)
   const [callOpen, setCallOpen] = useState(false)
+  useEffect(() => {
+    pageAudioOccupancy.setCallActive(callOpen)
+    return () => pageAudioOccupancy.setCallActive(false)
+  }, [callOpen])
   const [callMode, setCallMode] = useState<'ordinary' | 'deep_listen'>('ordinary') // P6/V02：专属深听电话入口
   const [incomingCall, setIncomingCall] = useState<{ ws_url: string; token: string; call_id: string } | null>(null)
-  const [sheet, setSheet] = useState<null | 'bench' | 'log' | 'wake' | 'memory'>(null)
+  useEffect(() => {
+    let current = true
+    void ongoingNativeCall().then(id => {
+      if (current && id) {
+        setIncomingCall({ call_id: id, ws_url: '', token: '' })
+        setCallOpen(true)
+      }
+    }).catch(() => {})
+    return () => { current = false }
+  }, [])
+  const [sheet, setSheet] = useState<null | 'bench' | 'log' | 'wake' | 'memory' | 'voice'>(null)
   const [alertsOpen, setAlertsOpen] = useState(false)
   const [editing, setEditing] = useState<{ id: string; text: string; revision?: number; resend: boolean } | null>(null)
   const [historyAction, setHistoryAction] = useState<'earlier' | 'later' | 'date' | 'latest' | null>(null)
@@ -563,19 +601,20 @@ export default function App() {
               className="text-[17px] font-medium tracking-tight outline-none focus:bg-black/5">宇宙发明小机</h1>
           </div>
           <div className="flex">
+            <PartnerActivityButton />
             <HistoryDatePicker date={state.historyDate} timezone={state.historyTimezone} busy={state.historyLoading}
               disabled={editing !== null || state.selectionMode} onPick={jumpToDate} />
             <SystemAlertsButton unread={state.unreadAlerts} open={state.openAlerts}
               onClick={()=>{setAlertsOpen(true);setMore(false);setSheet(null)}} />
-            <IconBtn title="电话" onClick={() => { setCallMode('ordinary'); setCallOpen(true); }}><Phone size={18} /></IconBtn>
-            <IconBtn title="深听电话（他的话会做同轮声音观察）" onClick={() => { setCallMode('deep_listen'); setCallOpen(true); }}><AudioLines size={18} /></IconBtn>
+            <IconBtn title="电话" onClick={() => { pauseAllVoice(); setCallMode('ordinary'); setCallOpen(true); }}><Phone size={18} /></IconBtn>
+            <IconBtn title="深听电话（他的话会做同轮声音观察）" onClick={() => { pauseAllVoice(); setCallMode('deep_listen'); setCallOpen(true); }}><AudioLines size={18} /></IconBtn>
             <div className="relative">
               <IconBtn title="更多" onClick={() => setMore(!more)}><MoreHorizontal size={18} /></IconBtn>
               {more && (
                 <>
                   <div className="fixed inset-0 z-30" onClick={() => setMore(false)} />
                   <div className="pop-in absolute right-0 top-9 z-40 w-52 rounded-2xl border border-black/10 bg-white p-1 shadow-xl">
-                    {([['bench', LayoutGrid, '工作台', 'char给我做的小东西'], ['log', Footprints, '活动日志', '自动唤醒后的足迹'], ['wake', AlarmClock, '自主预约与保温', '他的自设唤醒和心跳保温'], ['memory', Sparkle, '自动记忆浮现', '回忆判断模型与模板设置'], ['access', Wrench, 'SDK / API key', '自主切换模型入口'], ['account', Wrench, '账号与密码', '自己设置网页登录凭据']] as const).map(([k, I, t, d]) => (
+                    {([['bench', LayoutGrid, '工作台', 'char给我做的小东西'], ['log', Footprints, '活动日志', '自动唤醒后的足迹'], ['wake', AlarmClock, '自主预约与保温', '他的自设唤醒和心跳保温'], ['memory', Sparkle, '自动记忆浮现', '回忆判断模型与模板设置'], ['voice', AudioLines, '默认声音', '电话和语音条用哪一版声音'], ['access', Wrench, 'SDK / API key', '自主切换模型入口'], ['account', Wrench, '账号与密码', '自己设置网页登录凭据']] as const).map(([k, I, t, d]) => (
                       <button key={k} onClick={() => { if (k === 'access') window.location.assign('/settings/model-access'); else if (k === 'account') window.location.assign('/settings/account'); else setSheet(k); setMore(false) }} className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left hover:bg-[#f3f1ea]">
                         <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#f3e6df] text-[#c96442]"><I size={16} /></span>
                         <span><span className="block text-[14px]">{t}</span><span className="block text-[11.5px] text-[#8a8780]">{d}</span></span>
@@ -637,7 +676,12 @@ export default function App() {
           {m.dateKey && (index === 0 || rows[index - 1]?.parts[0]?.dateKey !== m.dateKey) && <p className="mb-5 text-center text-[11px] text-[#a3a099]">{m.dateLabel ?? m.dateKey}</p>}
           <div data-message-id={m.system || m.role === 'user' ? m.id : undefined} className="flow-root">
           {m.system
-            ? <p role="status" aria-label="系统消息" className="mx-5 mb-4 whitespace-pre-wrap break-words text-center text-[12px] leading-relaxed text-[#8a8780]">{m.text}</p> : m.role === 'user' ? (
+            ? <>
+            <p role="status" aria-label="系统消息" className="mx-5 mb-4 whitespace-pre-wrap break-words text-center text-[12px] leading-relaxed text-[#8a8780]">{m.text}</p>
+            {/* 安静结束的心跳（noop）没有回复行可挂，思考开关落在唤醒提示下 */}
+            {m.heartbeat && m.turnId && !rows.some(row => row.key === 'reply:' + m.turnId) && !state.selectionMode
+              ? <div className="mb-4 pl-[2em]"><Thinking m={m} onExpand={() => client.loadTurnDetails(m.turnId!)} /></div> : null}
+            </> : m.role === 'user' ? (
           state.selectionMode ? (
             <button key={m.id} onClick={() => selectMessage(m.id)} aria-pressed={state.selected.has(m.id)}
               aria-label={state.selected.has(m.id) ? '取消选择这条' : '选择这条'}
@@ -705,10 +749,10 @@ export default function App() {
         {state.attachments.length > 0 && <div className="mb-2 flex flex-wrap gap-2 text-[12px] text-[#8a8780]">{state.attachments.map(a => {
           const locked = client.isAttachmentLocked(a.id)
           return <div key={a.id} className="flex items-center gap-1">
-            <button disabled={locked} onClick={() => { if (a.status === 'failed') void client.retryAttachment(a.id) }}>{a.name} · {{ready:'待发送',uploading:'上传中',transcribing:'转写中',failed:'失败，点击重试',uncertain:'结果未确认'}[a.status]}</button>
+            <button disabled={locked} onClick={() => { if (a.status === 'failed') void client.retryAttachment(a.id) }}>{a.name} · {a.removal === 'pending' ? '移除中…' : a.removal === 'unconfirmed' ? '移除未确认，点 × 重试' : {ready:'待发送',uploading:'上传中',transcribing:'转写中',failed:'失败，点击重试',uncertain:'结果未确认'}[a.status]}</button>
             {a.kind === 'voice' && <button disabled={locked} aria-label="重新录制" onClick={() => { client.removeAttachment(a.id); void startRec() }} className="text-[#8a8780]">重录</button>}
             {a.kind === 'voice' && a.assetId && <button aria-label="试听录音" onClick={() => togglePreview(a.assetId!)} className="text-[#8a8780]">试听</button>}
-            <button disabled={locked} aria-label="移除附件" onClick={() => client.removeAttachment(a.id)}>×</button>
+            <button disabled={locked || a.removal === 'pending'} aria-label="移除附件" onClick={() => client.removeAttachment(a.id)}>×</button>
           </div>
         })}</div>}
         <div className="flex items-center gap-2">
@@ -770,7 +814,7 @@ export default function App() {
             ) : <textarea ref={composerRef} rows={1} aria-label="回复消息" value={input} onChange={(e) => setInput(e.target.value)} title={`Enter 换行，⌘/Ctrl+Enter 发送${state.draftEstimate ? ` · 正文预计 ${state.draftEstimate.message_text_tokens ?? '未知'} token（粗估）` : ''}`}
               onCompositionStart={() => client.setComposing(true)} onCompositionEnd={() => client.setComposing(false)}
               onKeyDown={(e) => { if (shouldSendOnKeydown(e)) { e.preventDefault(); send(); } }}
-              placeholder="回复…" className="min-w-0 flex-1 resize-none bg-transparent px-1 text-[16px] outline-none placeholder:text-[#a3a099]" />}
+              placeholder={new URLSearchParams(location.search).get('activity') === 'reading' ? '想和char一起读哪本书？' : '回复…'} className="min-w-0 flex-1 resize-none bg-transparent px-1 text-[16px] outline-none placeholder:text-[#a3a099]" />}
             {msgs.some(m=>m.pending||m.streaming) && <button aria-label="停止回复" onClick={() => {const running=msgs.filter(m=>m.pending||m.streaming).at(-1);if(running?.turnId)void client.stopTurn(running.turnId)}} className="shrink-0 rounded-lg px-2 py-1 text-[13px] text-[#8a8780]">停止</button>}
             {rec !== null ? (
               <button onClick={() => stopRec(true)} aria-label="结束录音" title="结束录音（进入试听）"
@@ -791,8 +835,9 @@ export default function App() {
       </footer>
       {(sheet === 'bench' || sheet === 'log') && <Sheet kind={sheet} onClose={() => setSheet(null)} workbench={state.workbench} activity={state.activity} note={state.panelNote} />}
       {sheet === 'wake' && <BackgroundControls client={client} onClose={() => setSheet(null)} />}
-      <CallInvites onAccept={(conn) => { setIncomingCall(conn); setCallOpen(true); }} />
+      <CallInvites onAccept={(conn) => { pauseAllVoice(); setIncomingCall(conn); setCallOpen(true); }} />
       {callOpen && <CallPanel conversationId="primary" incoming={incomingCall ?? undefined} mode={callMode} onExit={() => { setCallOpen(false); setIncomingCall(null); }} />}
+      {sheet === 'voice' && <VoiceSettings client={client} onClose={() => setSheet(null)} />}
       {sheet === 'memory' && <SurfacingSettings client={client} onClose={() => setSheet(null)} />}
       {alertsOpen && <SystemAlertsPanel alerts={state.alerts} unread={state.unreadAlerts} open={state.openAlerts}
         error={state.alertsError} hasMore={state.alertsHasMore} onClose={()=>setAlertsOpen(false)}

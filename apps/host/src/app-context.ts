@@ -1,3 +1,4 @@
+import { recoverLegacyDiaryOpenings } from './memory-surfacing/legacy-diary-opening.ts';
 import { SourceBindingService } from './modules/sourcebinding/service.ts';
 import { GlmChatAdapter } from './integrations/glm/chat.ts';
 import { supportsSurfacingTransport } from './memory-surfacing/contracts.ts';
@@ -39,6 +40,8 @@ import { RuntimeSettingsService } from './runtime/runtime-settings.ts';
 import { SystemAlertService } from './observability/system-alerts.ts';
 import { MediaService } from './media/assets.ts';
 import { VoiceService } from './media/voice.ts';
+import { callHotwords } from './modules/voice/call-service.ts';
+import { CallEnvironmentStore } from './modules/voice/call-environment.ts';
 import { BackgroundSettingsService } from './runtime/background-settings.ts';
 import { BackgroundScheduler } from './runtime/background-scheduler.ts';
 import { runMediaBackfillTick } from './media/index/backfill.ts';
@@ -339,6 +342,7 @@ export class Host {
     const auth = new AuthService(paths);
     // EXEC_V1 WP3：媒体服务（同进程；文件进 paths.mediaDir——不另起服务）
     const voice = new VoiceService(db, media, opts.config);
+    media.setStagedDiscardHandler((assetId) => voice.cancelTranscription(assetId));
     messages.ensureConversation(PRIMARY_CONVERSATION, '私聊');
     // 原文归档同步：archive.enabled 且 mariposa base_url 已配置才实际发送。
     // 审计 F11（LC-050）：归档 worker 与主模型使用不同凭据引用（archive_credential_ref
@@ -348,6 +352,8 @@ export class Host {
       baseUrl: opts.config.integrations.mariposa.base_url ?? undefined,
       credentialEnv: opts.config.integrations.mariposa.credential_ref,
     });
+    const legacyPins = await recoverLegacyDiaryOpenings(db, modelMariposaClient);
+    if (legacyPins.verified || legacyPins.unverified) logger.info('diary_legacy_opening_checked', legacyPins);
     // 审计 F11：受限归档凭据缺失时——测试模式允许回退共用（联调）；生产形态直接不给归档客户端
     // 发凭据（ArchiveSyncService 发送将 401，如实 failed），不允许 worker 静默持有主模型业务凭据。
     const archiveSync = new ArchiveSyncService({ db, events, logger, client: archiveMariposaClient, config: opts.config, alerts });
@@ -422,8 +428,31 @@ export class Host {
     // P02.6：显式能力注册表装配（非自动发现）。本批只登记 oído 已迁能力（oido_get）；
     // 未迁工具继续走 HostToolExecutor 旧路径（集合不相交），旧路径不作为新路径回退。
     const capabilityRegistry = new (await import('./capabilities/registry.ts')).CapabilityRegistry();
+    const family = opts.config.integrations.family;
+    if (family.base_url) {
+      const { FamilyClient } = await import('./integrations/family/client.ts');
+      const { registerFamilyCapabilities } = await import('./modules/family/module.ts');
+      registerFamilyCapabilities(capabilityRegistry, new FamilyClient(family.base_url, family.credential_ref));
+    }
+    const antinomy = opts.config.integrations.antinomy;
+    let readingClient: import('./integrations/antinomy/client.ts').AntinomyClient | null = null;
+    let collectChatNotices: ((room: string, windowId: string, signal: AbortSignal) => Promise<void>) | undefined;
+    if (antinomy.base_url) {
+      const { AntinomyClient } = await import('./integrations/antinomy/client.ts');
+      const { registerAntinomyCapabilities } = await import('./modules/antinomy/module.ts');
+      const client = new AntinomyClient(antinomy.base_url, antinomy.credential_ref);
+      readingClient = client;
+      registerAntinomyCapabilities(capabilityRegistry, client);
+      const notices = await import('./integrations/antinomy/notices.ts');
+      collectChatNotices = (room, windowId, signal) => notices.collectReadingNotices(db, client, room, windowId, signal);
+    }
     // 包4 §6.2（03_PROJECTION_MIGRATION）：模型可见说话人标签统一取身份配置
     // 的双方真实姓名（宿主用户/char）——memory/conversation 域投影共用同一份。
+    const { PartnerActivity } = await import('./modules/partner-activity/service.ts');
+    const { activitySources } = await import('./modules/partner-activity/sources.ts');
+    const partnerActivity = new PartnerActivity(db, activitySources(db, {diary: modelMariposaClient, stars: wishstar,
+      content: contentClient, reading: readingClient, readingUrl: antinomy.base_url, photos: media}));
+    (await import('./modules/partner-activity/module.ts')).registerActivity(capabilityRegistry, partnerActivity);
     const speakerLabels = (await import('./identity/speaker-labels.ts')).speakerLabelsFromConfig(opts.config);
     // P04.2-4：memory 域（14 工具；同一服务实例供换窗评审恢复窄委托）
     const memoryService = (await import('./modules/memory/module.ts')).registerMemoryCapabilities(capabilityRegistry, {
@@ -478,7 +507,7 @@ export class Host {
     if (process.env.ESTOMAGO_TEST_MODE !== '1' || dailyFixture) dailyMemory.install();
     const heartbeat = new HeartbeatRuntime(db, contentClient, media, archives, messages, events, {
       wishstar, memory: modelMariposaClient,
-      extensions: [livingRoom, ...(opts.heartbeatSources ?? [])],
+      extensions: [livingRoom, ...(readingClient ? [(await import('./modules/heartbeat/reading-source.ts')).readingHighlightSource(readingClient)] : []), ...(opts.heartbeatSources ?? [])],
       dailyMemorySelection: dailyMemory.read,
     });
     contentOps?.setSourceMutationGuard((path, operation) => heartbeat.guardSourceMutation(path, operation));
@@ -488,6 +517,7 @@ export class Host {
       wishstar, replyTarget: (ref, ctx) => heartbeat.replyTarget(ref, ctx),
     });
     const supervisor = new TurnSupervisor({
+      collectChatNotices, partnerActivity,
       mediaTools,
       wishstar,
       voiceObservations: voiceObsService,
@@ -533,6 +563,7 @@ export class Host {
       db, sirenCall, media, messages, events,
       // RB01（复审 20261106）：accept_call 建呼也走统一 Sol 作业失效触发
       surfacing: surfacing.enabled ? surfacing : null,
+      hotwords: () => callHotwords(opts.config),
     });
     // P04.1：conversation 域（conversation_read/chat_send_text/chat_send_attachment）
     (await import('./modules/conversation/module.ts')).registerConversationCapabilities(capabilityRegistry, {
@@ -593,7 +624,9 @@ export class Host {
       selections,
       settings,
       sourceBinding,
+      partnerActivity,
       calendarMariposa: modelMariposaClient,
+      calendarWishstar: wishstar,
       alerts,
       media,
       bgSettings,
@@ -605,6 +638,7 @@ export class Host {
       oido: oido ?? undefined,
       voiceObservations: voiceObsService,
       callReplyLinks,
+      callEnvironment: new CallEnvironmentStore(),
       sirenCall: sirenCall ?? undefined,
       tools,
       bgExecutorReady,
@@ -672,6 +706,9 @@ export class Host {
     // EXEC_V1 §04.9.2：调度器随宿主恢复一次（孤儿处置在 start() 内）——单一唤醒源
     this.scheduler?.start();
     this.heartbeat?.recoverClosedRuns();
+    const syncDiaryReads = () => this.heartbeat?.recoverDiaryReads().catch(err =>
+      this.logger.warn('heartbeat_diary_read_sync_failed', { code: stableErrorCode(err) }));
+    void syncDiaryReads();
     // R8′（2026-10-23）：媒体索引后台补全——独立任务边界（不经调度器/会话串行链：
     // scheduler 的模型执行经 enqueueBackground 进 runSerialized，搬进去只是换入口排队）。
     // 有界批次（≤5 图/tick）+ 单飞门 + 每批独立 AbortController；worker 60s 请求边界不变。
@@ -679,7 +716,11 @@ export class Host {
     this.mediaBackfillTimer.unref?.();
     // 相册重构 P2：M 落正待同步推进——同 backfill 的独立任务边界（单飞、有界批次、
     // 不进调度器串行链）。指数退避按行上 attempts 计算（30s·2^min(n,5)）。
-    this.mediaSyncTimer = setInterval(() => { void this.mediaMSyncTick(); }, 15_000);
+    this.mediaSyncTimer = setInterval(() => {
+      void this.mediaMSyncTick().catch((err) => {
+        this.logger.warn('media_sync_tick_failed', { code: stableErrorCode(err) });
+      });
+    }, 15_000);
     this.mediaSyncTimer.unref?.();
     // 包2 批C（BIND-01/02/06）：午夜来源绑定——E 维护 tick 为唯一调度点（M 无调度设施），
     // 状态唯一正本=source_bind_jobs；60s 检查 due，实际处理沿 Asia/Shanghai 上一 00:00 边界。
@@ -692,6 +733,7 @@ export class Host {
     // F3（复审 2026-11-09 二轮）：存档 M 投影（建档/撤销 observation）共用本 60s 周期
     // 收口（同一消费者实例；不另加 timer）。
     this.objectMetaBackfillTimer = setInterval(() => {
+      void syncDiaryReads();
       void this.archiveSync.backfillObjectMeta().catch((err) => { this.logger.warn('object_meta_backfill_failed', { code: stableErrorCode(err) }); });
       void this.archiveSync.drainArchiveProjections().catch((err) => { this.logger.warn('archive_projection_drain_failed', { code: stableErrorCode(err) }); });
     }, 60_000);
@@ -736,21 +778,44 @@ export class Host {
     if (!media) return;
     this.mediaSyncTicking = true;
     try {
-      // A staged upload never reaches M, so its cleanup does not wait for the master store.
-      const pruned = media.pruneStagedUploads();
-      if (pruned > 0) this.logger.info('staged_uploads_pruned', { pruned });
-      if (!this.mediaSyncStore) return;
-      const now = Date.now();
-      for (const item of media.pendingMSyncBatch(5)) {
-        if ((this.mediaMSyncRetryNotBefore.get(item.id) ?? 0) > now) continue; // 退避期：跳过不占批次
-        const before = item.m_sync_attempts;
-        const synced = await media.attemptMSync(item.id);
-        if (synced) this.mediaMSyncRetryNotBefore.delete(item.id);
-        else this.mediaMSyncRetryNotBefore.set(item.id, Date.now() + 30_000 * 2 ** Math.min(before + 1, 5));
+      // 四类维护各自成步：一步失败不占掉本跳的其余几步。
+      const steps: Array<[string, () => void | Promise<void>]> = [
+        // A staged upload never reaches M, so its cleanup does not wait for the master store.
+        ['staged_uploads', () => {
+          const pruned = media.pruneStagedUploads();
+          if (pruned > 0) this.logger.info('staged_uploads_pruned', { pruned });
+        }],
+        // 已放弃上传留下的字节（含上一进程遗留、上次删不掉的）在这里重试。
+        ['discarded_bytes', () => {
+          const drained = media.drainDiscardQueue();
+          if (drained.removed + drained.kept + drained.missing > 0) this.logger.info('media_discards_drained', { ...drained });
+          if (drained.failed) {
+            const { failures, ...status } = media.discardQueueStatus();
+            this.logger.warn('media_discards_failed', { ...drained, ...status, failures: JSON.stringify(failures) });
+          }
+        }],
+        ['master_sync', async () => {
+          if (!this.mediaSyncStore) return;
+          const now = Date.now();
+          for (const item of media.pendingMSyncBatch(5)) {
+            if ((this.mediaMSyncRetryNotBefore.get(item.id) ?? 0) > now) continue; // 退避期：跳过不占批次
+            const before = item.m_sync_attempts;
+            const synced = await media.attemptMSync(item.id);
+            if (synced) this.mediaMSyncRetryNotBefore.delete(item.id);
+            else this.mediaMSyncRetryNotBefore.set(item.id, Date.now() + 30_000 * 2 ** Math.min(before + 1, 5));
+          }
+        }],
+        ['cache_eviction', () => {
+          if (!this.mediaSyncStore) return;
+          // ALB-01：本地缓存超预算 LRU 逐出（M 已落正者才可逐；每跳有界）
+          const ev = media.evictCacheOverBudget();
+          if (ev.evicted > 0) this.logger.info('media_cache_evicted', { evicted: ev.evicted, cache_bytes: ev.cacheBytes });
+        }],
+      ];
+      for (const [step, run] of steps) {
+        try { await run(); }
+        catch (err) { this.logger.warn('media_maintenance_step_failed', { step, code: stableErrorCode(err) }); }
       }
-      // ALB-01：本地缓存超预算 LRU 逐出（M 已落正者才可逐；每跳有界）
-      const ev = media.evictCacheOverBudget();
-      if (ev.evicted > 0) this.logger.info('media_cache_evicted', { evicted: ev.evicted, cache_bytes: ev.cacheBytes });
     } finally { this.mediaSyncTicking = false; }
   }
 
@@ -762,18 +827,16 @@ export class Host {
       .then(result => {
         if (result.ended || result.skipped) this.logger.warn('voice_calls_reconciled', { ...result });
       })
-      // A08（联合审计 2026-10-27）：自然未接的一次可选留言机会——同一对账周期消费，
-      // 幂等身份收敛重复事件/重启；串行入口（submitProgramFactTurn）提交，不等待后继轮
-      .then(() => import('./integrations/siren/missed-calls.ts'))
-      .then(({ consumeMissedCallOpportunities }) => consumeMissedCallOpportunities(this.db, sirenRef,
-        (kind, factText, dedupeKey) => { this.supervisor.submitProgramFactTurn('primary', kind, factText, dedupeKey); },
-        this.callReconcileAbort.signal))
-      .then(r => { if (r.submitted > 0 || r.skipped_superseded > 0) this.logger.info('missed_call_opportunities', { ...r }); })
+      // 未接 / 拒接 / 挂断的回应机会自协议 v3 起由 Siren 的通话事件送达 /v1/call-events，
+      // 不再在这里轮询 Siren 的邀请列表（旧 missed-calls.ts 已退役）
       .catch(error => this.logger.warn('voice_calls_reconcile_failed', { code: stableErrorCode(error) }))
       .finally(() => { this.callReconcileWork = null; });
   }
 
   async stop(): Promise<void> {
+    if (this.runnerSelection.status === 'ok' && this.runnerSelection.runner instanceof SubscriptionAccessRunner) {
+      this.runnerSelection.runner.consent.close();
+    }
     // 先停止接纳，已有请求的 close 会取消其准备/模型工作，再关闭各自拥有的资源。
     const serverStopped = new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 2000);
@@ -799,7 +862,7 @@ export class Host {
     await this.supervisor.stopAll(8000); // AUD-10：有界停止所有活动代
     await this.supervisor.waitIdle();
     await this.scheduler?.waitIdle();
-    await Promise.all([bindingStopped, serverStopped, oidoStopped, observationsStopped, linksStopped, contentOpsStopped, this.callReconcileWork, this.archiveSync.stop()]);
+    await Promise.all([this.heartbeat?.stopDiaryReads(), bindingStopped, serverStopped, oidoStopped, observationsStopped, linksStopped, contentOpsStopped, this.callReconcileWork, this.archiveSync.stop()]);
     this.db.close();
     this.logger.close();
   }

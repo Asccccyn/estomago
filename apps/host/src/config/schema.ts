@@ -172,7 +172,9 @@ export type Config = {
     siren: IntegrationConfig;
     oido: IntegrationConfig;
     superposition: IntegrationConfig;
-    zashidele: IntegrationConfig;
+    zashidele: ZashideleConfig;
+    antinomy: { base_url: string | null; credential_ref: string | null };
+    family: { base_url: string | null; credential_ref: string | null };
   };
   notifications: {
     remote_enabled: boolean;
@@ -255,10 +257,12 @@ export type Config = {
     port: number; // 同机工程初值；bind_host 固定 loopback（policy-constants）
   };
   wishstar: {
-    enabled: boolean; // 许愿星（superposition）接入：开窗临近纪念日提醒 + char工具面
+    enabled: boolean; // 许愿星（superposition）接入：开窗临近纪念日提醒 + char工具面 + 日历只读投影
     base_url: string; // 同机 loopback
-    readonly_token_env: string; // 只读服务凭据（仅 /special-dates/upcoming）
+    web_url: string | null; // 浏览器跳转用公开/本机地址（缺省回退 base_url）
+    readonly_token_env: string; // 只读服务凭据（仅特殊日期只读端点）
     jiaming_token_env: string; // char身份凭据（HTTP Bearer，服务端按 token 反推 actor）
+    qiaosheng_token_env: string; // 宿主用户身份凭据（仅日历星投影与显式点击详情，绝不用 jiaming 替代）
     upcoming_days: number; // 临近提醒窗口天数（含当天；她裁定：快到了才提醒）
   };
   system_alerts: {
@@ -313,6 +317,12 @@ export type Config = {
      *  资产超预算按 LRU 逐出本地文件（行保留，读取回源 M）；语音/未 synced 不逐。 */
     cache_budget_bytes: number;
   };
+};
+
+export type ZashideleConfig = IntegrationConfig & {
+  /** Stable AI reader for source permissions. Its credential is resolved only on the server. */
+  ai_id: string | null;
+  ai_credential_ref: string | null;
 };
 
 export type IntegrationConfig = {
@@ -377,6 +387,8 @@ export const CONFIG_DEFAULTS: Config = {
   openrouter: {
     base_url: 'https://openrouter.ai/api/v1',
     model: null,
+    // 她 2026-11-27 裁定（永久）：OR key 仅用于和她聊天（chat/心跳/主动说话）；
+    // 判断/嵌入/图像/绑定等一切其他用途自配钥匙，永远不得复用。
     api_key_env: 'OPENROUTER_API_KEY',
     max_output_tokens: 8192,
     provider_only: ['anthropic'], // 规范默认（§6.2）；非 anthropic 族可配置，型号门随上游族放宽
@@ -459,7 +471,9 @@ export const CONFIG_DEFAULTS: Config = {
     siren: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
     oido: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
     superposition: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
-    zashidele: { base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
+    zashidele: { ai_id: null, ai_credential_ref: null, base_url: null, credential_ref: null, archive_credential_ref: null, contract_version: null },
+    antinomy: { base_url: null, credential_ref: null },
+    family: { base_url: null, credential_ref: null },
   },
   notifications: {
     remote_enabled: false,
@@ -528,8 +542,10 @@ export const CONFIG_DEFAULTS: Config = {
   wishstar: {
     enabled: false,
     base_url: 'http://127.0.0.1:8321',
+    web_url: null,
     readonly_token_env: 'WISHSTAR_READONLY_TOKEN',
     jiaming_token_env: 'WISHSTAR_JIAMING_TOKEN',
+    qiaosheng_token_env: 'WISHSTAR_QIAOSHENG_TOKEN',
     upcoming_days: 3,
   },
   system_alerts: { usage_settlement_grace_ms: 60000, summary_refresh_debounce_ms: 1000 },
@@ -642,7 +658,9 @@ const SHAPE: SectionSpec = { section: {
     siren: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
     oido: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
     superposition: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
-    zashidele: { section: { base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
+    zashidele: { section: { ai_id: 'string?', ai_credential_ref: 'string?', base_url: 'string?', credential_ref: 'string?', archive_credential_ref: 'string?', contract_version: 'string?' } },
+    antinomy: { section: { base_url: 'string?', credential_ref: 'string?' } },
+    family: { section: { base_url: 'string?', credential_ref: 'string?' } },
   } },
   notifications: { section: {
     remote_enabled: 'boolean', provider: 'string?', credential_ref: 'string?', aggregate_by_turn: 'boolean',
@@ -684,8 +702,8 @@ const SHAPE: SectionSpec = { section: {
   } },
   content: { section: { enabled: 'boolean', port: 'number' } },
   wishstar: { section: {
-    enabled: 'boolean', base_url: 'string',
-    readonly_token_env: 'string', jiaming_token_env: 'string',
+    enabled: 'boolean', base_url: 'string', web_url: 'string?',
+    readonly_token_env: 'string', jiaming_token_env: 'string', qiaosheng_token_env: 'string',
     upcoming_days: 'number',
   } },
   system_alerts: { section: { usage_settlement_grace_ms: 'number', summary_refresh_debounce_ms: 'number' } },
@@ -774,6 +792,16 @@ export function dsModelIdIssue(model: string): string | null {
 }
 
 // 产品硬规则（v0.2.1 固定，配置不得放宽；01 §6.2/§11.1、05 §2.1 + ESTOMAGO_OR_SELF_HOLD §6/§7）
+function isMcpServiceBaseUrl(value: string | null): boolean {
+  if (!value) return true;
+  try {
+    const url = new URL(value);
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    return !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash
+      && (url.protocol === 'https:' || (loopback && url.protocol === 'http:'));
+  } catch { return false; }
+}
+
 function checkHardRules(c: Config, issues: ValidationIssue[]): void {
   if (!['configured', 'subscription-first'].includes(c.runtime.access_policy)) {
     issues.push({ path: 'runtime.access_policy', message: '必须为 configured 或 subscription-first' });
@@ -809,6 +837,8 @@ function checkHardRules(c: Config, issues: ValidationIssue[]): void {
     [c.reasoning.stop_transcript_main_capture === false, 'reasoning.stop_transcript_main_capture 必须为 false（主采集走 SDK 实时流）'],
     [c.safety.allow_unrestricted_shell === false, 'safety.allow_unrestricted_shell 必须为 false'],
     [c.identity.allow_unverified_fallback === false, 'identity.allow_unverified_fallback 必须为 false（缺身份即阻断）'],
+    [c.wishstar.qiaosheng_token_env.trim() !== '' && c.wishstar.qiaosheng_token_env.trim() !== c.wishstar.jiaming_token_env.trim(), 'wishstar.qiaosheng_token_env 不得与 jiaming_token_env 指向同一环境变量（D06/D07 身份隔离）'],
+    [c.wishstar.readonly_token_env.trim() !== '' && c.wishstar.readonly_token_env.trim() !== c.wishstar.jiaming_token_env.trim(), 'wishstar.readonly_token_env 不得与 jiaming_token_env 指向同一环境变量'],
     // ESTOMAGO_OR_SELF_HOLD §6.2/§7：OR 控制字段硬规则（缓存 1h、禁 fallback、禁隐藏压缩）
     [c.openrouter.cache_ttl === '1h', 'openrouter.cache_ttl 必须为 1h（一小时显式缓存是产品合同，不降 5m）'],
     [c.openrouter.allow_fallbacks === false, 'openrouter.allow_fallbacks 必须为 false'],
@@ -819,6 +849,10 @@ function checkHardRules(c: Config, issues: ValidationIssue[]): void {
     // WP-04（JFA-C09）：mariposa base_url 纪律——loopback 允许 http（本机
     // 联调），非 loopback 强制 https（对齐 OR/DS 门，凭据不落明文链路）
     [(() => { const u = c.integrations.mariposa.base_url; return u == null || u === '' || u.startsWith('https://') || /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/.*)?$/.test(u); })(), 'integrations.mariposa.base_url 必须 https（loopback 除外）'],
+    [isMcpServiceBaseUrl(c.integrations.antinomy.base_url), 'integrations.antinomy.base_url 必须是 HTTPS 源站（本机 HTTP 除外）'],
+    [!c.integrations.antinomy.credential_ref || /^[A-Za-z_][A-Za-z0-9_]*$/.test(c.integrations.antinomy.credential_ref), 'integrations.antinomy.credential_ref 必须是环境变量名'],
+    [isMcpServiceBaseUrl(c.integrations.family.base_url), 'integrations.family.base_url 必须是 HTTPS 源站（本机 HTTP 除外）'],
+    [!c.integrations.family.credential_ref || /^[A-Za-z_][A-Za-z0-9_]*$/.test(c.integrations.family.credential_ref), 'integrations.family.credential_ref 必须是环境变量名'],
     [c.openrouter.api_key_env.length > 0, 'openrouter.api_key_env 必须指定（凭据只经环境变量名引用）'],
     // DS 直连段硬规则（§6.1 同款纪律：https、凭据只经环境变量名、有界重试、粗估系数合理区间）
     [c.deepseek.base_url.startsWith('https://'), 'deepseek.base_url 必须 https（不降级明文）'],

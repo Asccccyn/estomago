@@ -30,7 +30,7 @@ function barrier() {
   return { reached, release };
 }
 
-for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'dispatch-before-delete-unknown',
+for (const order of ['delete-before-gate', 'delete-before-transport-handoff', 'dispatch-before-delete-success', 'dispatch-before-delete-unknown',
   'edit-before-gate', 'edit-after-delivery', 'edit-after-unknown', 'content-action-replay', 'content-action-late-receipt',
   'reserved-pre-only', 'reserved-pre-and-post', 'wake-action-receipts'] as const) {
   test(`T44/F05: real reserved-note mutation and delivery follow the authoritative gate order (${order})`, { timeout: 15000 }, async t => {
@@ -192,8 +192,6 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
     assert.equal(settings.status, 200, JSON.stringify(settings.body));
     host.db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('or_model_price',?,?)")
       .run(JSON.stringify({ input_micro_per_token: 0.000003, output_micro_per_token: 0.000015 }), new Date().toISOString());
-    if (order === 'content-action-replay' || order === 'content-action-late-receipt') host.db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('background_tool_prices',?,?)")
-      .run(JSON.stringify({ content_post_create: { max_cost_micro_usd: 1 } }), new Date().toISOString());
 
     async function chat(input: string, key: string) {
       const sent = await request('/conversations/primary/messages', 'POST', { content: input, client_message_id: key }, key);
@@ -206,24 +204,47 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
     assert.ok(evidence);
     const activity = host.db.prepare("SELECT last_real_activity_at FROM conversation_activity WHERE conversation_id='primary'").get() as { last_real_activity_at: string };
     const due = Math.max(Date.parse(evidence.startedAt), Date.parse(activity.last_real_activity_at)) + 3_000_001;
-    // Keep the production scheduler and its gates. Only advance its clock.
+    // Advance the scheduler and the HTTP view to the same Shanghai business day.
+    t.mock.timers.enable({ apis: ['Date'], now: due });
     (host.scheduler as any).d.now = () => due;
     (host.supervisor as any).d.now = () => due;
 
-    if (order === 'delete-before-gate' || order === 'edit-before-gate') {
+    if (order === 'delete-before-gate' || order === 'edit-before-gate' || order === 'delete-before-transport-handoff') {
       const runtime = (host as unknown as { heartbeat: HeartbeatRuntime }).heartbeat;
       const beforeDispatch = runtime.beforeDispatch.bind(runtime);
-      t.mock.method(runtime, 'beforeDispatch', async (runId: string, requestId: string, messages: OrMessage[], signal: AbortSignal) => {
+      t.mock.method(runtime, 'beforeDispatch', async (runId: string, requestId: string, messages: OrMessage[], signal: AbortSignal, check?: () => void) => {
+        if (order === 'delete-before-transport-handoff') {
+          await beforeDispatch(runId, requestId, messages, signal, check);
+          if (messages.some(message => message.tool_call_id === drawId)) {
+            entered.release();
+            await proceed.reached;
+          }
+          return;
+        }
         if (messages.some(message => message.tool_call_id === drawId)) {
           assert.equal(host!.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId)?.state, 'prepared');
           entered.release();
           await proceed.reached;
         }
-        await beforeDispatch(runId, requestId, messages, signal);
+        await beforeDispatch(runId, requestId, messages, signal, check);
       });
     }
     const run = host.scheduler!.tick();
     await Promise.race([entered.reached, run.then(() => { throw new Error('heartbeat ended before the intended synchronization point'); })]);
+    if (order === 'delete-before-transport-handoff') {
+      assert.equal(wire.length, 2);
+      const deleting = await request(notePath, 'DELETE', undefined, 'delete-note', 1);
+      assert.equal(deleting.status, 409);
+      assert.equal(deleting.body.error.code, 'content_source_dispatch_pending');
+      assert.equal((await request(notePath)).body.deleted, false);
+      proceed.release();
+      await run; await host.supervisor.waitIdle();
+      assert.equal(wire.filter(messages => JSON.stringify(messages).includes(secret)).length, 1);
+      const deleted = await request(notePath, 'DELETE', undefined, 'delete-note', 1);
+      assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+      assert.ok(deleted.body.deleted);
+      return;
+    }
     if (order.startsWith('reserved-') || order === 'wake-action-receipts') {
       proceed.release(); await run; await host.supervisor.waitIdle();
       const runtime = (host as unknown as { heartbeat: HeartbeatRuntime }).heartbeat;
@@ -264,15 +285,17 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
         const replay = pool.find(source => source.replay === 'first_reserved_response');
         assert.equal(!!replay, expectsReply);
         if (replay) {
-          const updated = await request(notePath, 'PUT', { body: '源已修改，但仍用实际旧修订' }, 'edit-after-draw', 1);
+          const updated = await request(notePath, 'PUT', { body: '源已修改后的正文' }, 'edit-after-draw', 1);
           assert.equal(updated.status, 200);
           const payload = await runtime.sources.resolve(replay, 'primary', AbortSignal.timeout(3000));
-          assert.equal(payload.status, 'available');
-          if (payload.status === 'available') {
-            assert.ok(payload.text.includes(afterReveal));
-            assert.ok(payload.text.includes(secret));
-            assert.ok(!payload.text.includes(beforeReveal));
-            assert.ok(!payload.text.includes('源已修改'));
+          assert.equal(payload.status, 'revision_unavailable');
+          const reread = await runtime.sources.resolve(replay, 'primary', AbortSignal.timeout(3000), 'qiaosheng', 'history');
+          assert.equal(reread.status, 'available');
+          if (reread.status === 'available') {
+            assert.ok(reread.text.includes(afterReveal));
+            assert.ok(reread.text.includes('源已修改后的正文'));
+            assert.ok(!reread.text.includes(beforeReveal));
+            assert.ok(!reread.text.includes(secret));
           }
         }
       }
@@ -298,6 +321,8 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
       const protocol = host.db.prepare('SELECT messages_json,manifest_json FROM window_trajectories WHERE window_id=?').get(window);
       const calls = wire.length;
       recoversAllowed = true;
+      host.db.prepare("UPDATE outbox SET updated_at=? WHERE target='content.operation' AND operation_key=?")
+        .run(new Date(Date.now() - 61_000).toISOString(), accepted.operation_key);
       // The same production recovery method resolves the original receipt and
       // updates the already-created reading projection, without resending POST.
       await coordinator.recoverOnce(20, limit => runtime.recoverProjections(limit));
@@ -354,7 +379,7 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
       proceed.release();
       await run;
       await host.supervisor.waitIdle();
-      const state = order.endsWith('unknown') ? 'unknown' : 'delivered';
+      const state = order === 'edit-before-gate' ? 'pending' : order.endsWith('unknown') ? 'unknown' : 'delivered';
       if (order !== 'edit-before-gate') {
         assert.equal((await request(notePath)).body.delivery_state, state);
         const updated = await update();
@@ -365,9 +390,10 @@ for (const order of ['delete-before-gate', 'dispatch-before-delete-success', 'di
       assert.equal(latest.body.revision, 2);
       assert.equal(latest.body.body, '专页改后的真实留言');
       assert.equal(latest.body.delivery_state, state);
-      assert.equal((await request(notePath + '?revision=1')).body.body, secret);
+      assert.equal((await request(notePath + '?revision=1')).status, 404);
       assert.equal((await update()).body.revision, 2, '同键重放不再改源');
-      assert.equal(host.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId)?.state, state);
+      assert.equal(host.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(drawId)?.state,
+        state === 'pending' ? 'rejected' : state);
       const deck = await request('/background/heartbeat');
       assert.equal(deck.body.available_numbers.includes(number), false);
       if (state === 'delivered') {

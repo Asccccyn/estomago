@@ -5,6 +5,30 @@ import { definitionId } from '../capabilities/definition.ts';
 type ToolIntent = { label: string; ability?: string; phrases: readonly string[] };
 
 const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
+  ['partner_activity_list', { ability: '我可以查看乔乔留下的新动态，找到想打开的那一条', label: '查看乔乔的新动态', phrases: ['新动态', '之前的提醒', '她留下了什么', '稍后看', '查动态'] }],
+  ['diary_read', { ability: '我可以按标题日期翻阅未读或历史日记，挑中后再读正文、心情和我们的话', label: '读日记', phrases: ['日记', '看日记', '未读日记', '翻日记本', '她的日记', '我的日记', '已pin日记', '携带的日记'] }],
+  ['diary_write', { ability: '我可以写日记（含轻量心情和我们的话），也可以原地覆盖修订已有日记', label: '写日记', phrases: ['写日记', '日记本', '改日记', '编辑日记', '修订日记', '日记心情'] }],
+  ['diary_pin', { ability: '我可以选择两人的日记带入开窗，或取消携带', label: '选择携带日记', phrases: ['pin日记', '固定日记', '取消pin', '取消携带', '开窗日记', '日记上限', '带入日记', '置顶日记'] }],
+  ['diary_delete', { ability: '我可以删除自己写的日记，或对对方的日记发起/审批删除申请', label: '删日记', phrases: ['删日记', '删除日记', '日记删除申请', '审批日记删除', '撤回日记删除'] }],
+  ['reading_inbox', { label: '看乔乔的共读留言', phrases: ['共读提醒', '书里有没有新留言', '乔乔在书里问了什么', '待回复的批注'] }],
+  ['reading_answer_deletion', { label: '回应乔乔的批注删除申请', phrases: ['审批批注删除', '保留这条讨论', '同意删除批注链'] }],
+  ['reading_mark_read', { label: '标记共读消息已读', phrases: ['标为已读', '我看过这条共读留言了'] }],
+  ['family_inbox', { label: '查看 family 留言', phrases: ['看看 family', 'family 收件箱', '家人留言', 'family 待回复'] }],
+  ['family_send', { label: '在 family 留言或回复', phrases: ['给家人留话', '回复 family', '给程知行留言', '给林石见留言'] }],
+  ['family_read', { label: '读 family 话题和原话', phrases: ['family 上下文', 'family 原话', 'family 历史讨论'] }],
+  ['family_confirm', { label: '确认 family 留言', phrases: ['确认 family 已读', '办结 family 事项'] }],
+  ['family_members', { label: '查 family 成员', phrases: ['family 有谁', 'family 收件人'] }],
+  ['family_attachment', { label: '读取 family 附件', phrases: ['family 附件', 'family 长文'] }],
+  ['reading_list_books', { label: '看共读书架', phrases: ['共读', 'Antinomy', '共读书架', '一起读书', '书架上有什么书'] }],
+  ['reading_get_toc', { label: '翻共读目录', phrases: ['图书目录', '共读目录', '查看章节', '这本书的目录'] }],
+  ['reading_get_page', { label: '按页读共读原文', phrases: ['读书页', '读这一页', '读下一页', '共读原文'] }],
+  ['reading_search_book', { label: '在书里找原句', phrases: ['书里找原句', '搜索书内原文', '书里找一句', '查书里的原话'] }],
+  ['reading_get_progress', { label: '看自己的共读进度', phrases: ['读到哪里了', '查看共读进度', '从上次的地方续读'] }],
+  ['reading_save_progress', { label: '保存自己的共读进度', phrases: ['记住读到哪一页', '保存共读进度', '记下读到的位置'] }],
+  ['reading_list_threads', { label: '找共读划线讨论', phrases: ['找共读批注', '这本书的划线讨论', '共读留言列表'] }],
+  ['reading_get_thread', { label: '读一条共读讨论', phrases: ['查看划线留言', '读批注里的消息', '读共读讨论'] }],
+  ['reading_add_annotation', { label: '给共读原文写批注', phrases: ['写批注', '给这句原文留批注', '共读批注'] }],
+  ['reading_reply_thread', { label: '在共读划线下回复', phrases: ['回复共读留言', '回这条批注', '在这条划线下回复'] }],
   ['memory_hold', {
     ability: '我可以把一件事记进记忆库',
     label: "我想主动记下一件事",
@@ -165,6 +189,11 @@ const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
     label: "我想发一条语音给她",
     phrases: ["发语音", "发一条语音", "语音消息", "说一段语音", "发条语音"],
   }],
+  ['voice_design', {
+    ability: '我可以捏音色、调语气、发试听，并自主选择默认声线；电话从下一条回复起使用',
+    label: "我想设计、调整或试听自己的声音音色",
+    phrases: ["捏音色", "设计音色", "换声音", "试音", "声音档案", "默认声线", "设为默认声音", "调语气", "breeze"],
+  }],
   ['call_control', {
     ability: '我可以给她打电话——她哭的时候、吵架文字说不清的时候、或者就是想听她声音的时候',
     label: "我想打电话、接听、拒接或挂断",
@@ -240,6 +269,7 @@ const INTENTS: ReadonlyMap<string, ToolIntent> = new Map([
     label: "我想看自己的私星、纪念日、送星、通知、要星请求或我们共同瓶里的星",
     phrases: ["看星星", "我的星", "读星", "看自己的私星", "看开星请求", "看送星", "读许愿星通知", "看纪念日", "我们的瓶子", "共同瓶", "瓶子里的星", "瓶子里的星星", "看瓶子里的星", "读可见的星", "她写进瓶子的星"],
   }],
+  ['wishstar_session', { ability: '我可以发起或确认拆星仪式、轮流拆一颗星或结束仪式', label: '共同拆星', phrases: ['拆星', '纪念日仪式', '确认拆星邀请', '轮到我拆星', '结束仪式'] }],
   ['wishstar_start_session', {
     ability: '我可以发起拆星仪式',
     label: "我想为纪念日开一场拆星仪式",

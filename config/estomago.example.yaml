@@ -150,6 +150,15 @@ integrations:
     credential_ref: null
     # base_url: http://127.0.0.1:8791
     # credential_ref: ESTOMAGO_OIDO_TOKEN   # 环境变量名（值绝不入配置/日志）
+  # Antinomy 共读 MCP。凭据须为 Antinomy 的 api 陪读身份，值只注入 Host 环境。
+  family:
+    base_url: null
+    credential_ref: null  # char family 凭据的宿主环境变量名
+  antinomy:
+    base_url: null
+    credential_ref: null
+    # base_url: http://127.0.0.1:8000
+    # credential_ref: ESTOMAGO_ANTINOMY_TOKEN
   siren:
     base_url: null
     credential_ref: null
@@ -159,8 +168,10 @@ integrations:
     credential_ref: null
     contract_version: null
   zashidele:
+    ai_id: null               # 已有char的源端稳定 ID
+    ai_credential_ref: null   # 绑定同一 AI 的 MCP 读取及派发凭据环境变量名
     base_url: null
-    credential_ref: null
+    credential_ref: null     # 客厅只读投影和未完成派发的回收
     contract_version: null
 notifications:
   remote_enabled: false

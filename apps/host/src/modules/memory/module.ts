@@ -11,6 +11,7 @@ import { projectMemoryToolResult } from './projection.ts';
 import { HOLD_INPUT, HOLD_MOOD_RULE, MEMORY_UPDATE_INPUT, RECALL_PLAN, ROUND2_INPUT, TRACE_INPUT, RELATION_INPUT, I_ITEM_INPUT, QUOTE_SELECTION } from './hold-contract.ts';
 import { currentMoodCategories } from './mood-vocab.ts';
 import { MemoryToolsService } from './service.ts';
+import { registerDiaryCapabilities } from './diary.ts';
 
 /** memory_hold 定义工厂（唯一正本；P04.5：词表枚举随 currentMoodCategories() 每次构建，
  *  已冻结窗口仍读数据库原 spec 不受影响——04 §J definition() 口径）。 */
@@ -24,9 +25,11 @@ export function memoryHoldDefinition(): HostToolSpec {
         type: 'object',
         properties: {
           original_title: { ...HOLD_INPUT.properties.original_title, description:'记忆标题（长度按 Unicode 码点计）' },
-          categories: {type:HOLD_INPUT.properties.categories.type,items:HOLD_INPUT.properties.categories.items,minItems:1,description:HOLD_INPUT.properties.categories.description},
+          categories: {type:HOLD_INPUT.properties.categories.type,items:HOLD_INPUT.properties.categories.items,minItems:1,
+            description:HOLD_INPUT.properties.categories.description+'。成篇日记请用 diary_write。'},
           text: { ...HOLD_INPUT.properties.text, description: HOLD_INPUT.properties.text.description },
           plan_ids: { ...HOLD_INPUT.properties.plan_ids },
+          plan_due_at: { ...HOLD_INPUT.properties.plan_due_at },
           creation_mode: { ...HOLD_INPUT.properties.creation_mode },
           memory_date: { type:'string', description:HOLD_INPUT.properties.memory_date.description },
           date_confidence: { ...HOLD_INPUT.properties.date_confidence },
@@ -84,7 +87,7 @@ export const MEMORYRECALL_DEFINITION: HostToolSpec = {
         properties: {
           query: { ...RECALL_PLAN.properties.original_request,maxLength:2000,description:'所有分支必填的查询意图，如“中秋看月亮”。深查沿用原 query，不更换服务端计划。' },
           channel: { type:'string',enum:RECALL_PLAN.properties.channels.items.enum,description:RECALL_PLAN.properties.channels.description+'首轮省略默认 event，普通续查必填。' },
-          lexical_terms: {type:'array',items:{type:'string',minLength:1},description:RECALL_PLAN.properties.lexical_terms.description+'仅首轮 start 消费；refine/原文第二轮不使用此字段。'},
+          lexical_terms: {type:'array',items:{type:'string',minLength:1},description:'首轮若提到具体人名、作品、地点或物件，将原问中这些短词分别传入；省略时词面匹配尝试整句。关键词不限制并行语义检索。refine 和原文第二轮不消费此字段。'},
           refine_session_id: { type: 'string', minLength: 1, maxLength: 256, description: '普通续查/深查：上一轮 recall_session_id' },
           refine_continue_ref: { type: 'string', minLength: 1, maxLength: 256, description: '普通续查：上一轮 next.arguments 中的同名引用，与 refine_session_id 成对' },
           reject_candidate_ref: { type: 'string', minLength: 1, maxLength: 256, description: '原样传回已交付候选的 resource_ref；仅在 query 写否定不会排除。与普通续查参数合用，或配 deep_search=true、refine_session_id 进入第二轮；后一种 deep_reason 可省略，默认 EXPLICIT_REJECT_AFTER_DELIVERY' },
@@ -218,7 +221,7 @@ export const PLANSWRITE_DEFINITION: HostToolSpec = {
     type: 'function',
     function: {
       name: 'plans_write',
-      description: '维护计划：create（新建，title 必填）、update（修改字段——必须带 plan_id + expected_version 乐观锁）、complete（标记完成）、cancel（放弃）。状态机 planned/active/waiting/blocked/done/cancelled；不物理删除。',
+      description: '维护计划：create（新建，title 和 due_at 必填；due_at 支持 YYYY-MM-DD 全天日期或带时区 ISO 时刻）、update（修改字段——必须带 plan_id + expected_version 乐观锁，不可清空 DDL）、complete（标记完成）、cancel（放弃）。状态机 planned/active/waiting/blocked/done/cancelled；不物理删除。',
       parameters: {
         type: 'object',
         properties: {
@@ -227,7 +230,7 @@ export const PLANSWRITE_DEFINITION: HostToolSpec = {
           text: { type: 'string', description: '可选：计划正文' },
           state: { type: 'string', enum: ['planned', 'active', 'waiting', 'blocked', 'done', 'cancelled'], description: 'update 可选：直接设状态（complete/cancel 动作更常用）' },
           starts_at: { type: 'string', description: '可选：开始时间（ISO 日期/时间）' },
-          due_at: { type: 'string', description: '可选：截止时间' },
+          due_at: { type: 'string', description: 'create 必填 / update 可选：明确截止日期 DDL（YYYY-MM-DD 或带时区 ISO 日期时间）' },
           plan_id: { type: 'string', minLength: 1, maxLength: 128, description: 'update/complete/cancel 必填：计划 ID' },
           expected_version: { type: 'integer', minimum: 1, description: 'update/complete/cancel 必填：plans_read(plan_id=…) 或成功写回执中的 version；冲突后读回，不能猜测 CAS' },
         },
@@ -414,12 +417,15 @@ export type MemoryModuleDeps = {
 
 /** 装配入口：memory 域已迁能力。 */
 export function registerMemoryCapabilities(registry: { register(d: CapabilityDescriptor<any, any>): void }, deps: MemoryModuleDeps, service?: MemoryToolsService): MemoryToolsService {
+  registerDiaryCapabilities(registry, deps.mariposa);
   const svc = service ?? new MemoryToolsService(deps);
   void svc;
   const labels = deps.speakerLabels;
   registry.register(toolCapability({
     owner: 'memory',
     id: 'memory_hold', baselineOrder: 1, definition: memoryHoldDefinition, memoryOnlyAllowed: true, label: '写记忆',
+    // Mariposa 的写入只访问自有存储，写后语义索引由本地 MLX 执行。
+    free: true,
     heartbeatAction: 'memory_hold',
     run: (input: Record<string, unknown>, ctx) => svc.memoryHold(input as never, ctx),
     toModel: (value, input) => projectMemoryToolResult('memory_hold', input as Record<string, unknown>, value as Record<string, unknown>),

@@ -20,10 +20,11 @@ process.env.EST_TEST_GLM_KEY = 'test-glm-key';
 
 let root: string;
 let db: ReturnType<typeof openDatabase>;
-type BindCall = { memoryId: string; members: Array<{ source_message_id: string; content_hash: string }> };
+type BindCall = { memoryId: string; existing: string[]; members: Array<{ source_message_id: string; content_hash: string }> };
 let bindCalls: BindCall[];
+const diaryIds = new Set<string>();
 let bindResult: 'ok' | 'transport_error' = 'ok';
-let existingBindings: {memory_id:string;binding_id:string}[] = [];
+let existingBindings: {memory_id:string;binding_id:string;is_event_source?:boolean}[] = [];
 let failQuery = false;
 let lookupCalls = 0;
 before(() => {
@@ -39,15 +40,18 @@ function stubMariposa(): MariposaClient {
     withSignal: () => stubMariposa(),
     sourceBindingsOfMemory: async (mid:string) => {
       lookupCalls++;
-      return failQuery ? {ok:false,code:'HTTP_503',httpStatus:503} : {ok:true,result:{bindings:existingBindings.filter(b=>b.memory_id===mid)}};
+      if (failQuery) return {ok:false,code:'HTTP_503',httpStatus:503};
+      const all = existingBindings.filter(b=>b.memory_id===mid);
+      const events = all.filter(b=>b.is_event_source !== false);
+      return {ok:true,result:{bindings:all,event_bindings:events}};
     },
-    memoryGet: async () => ({ok:true,result:{version:3,original_title:'海边的对话',text:'我们聊了在海边看落日的事。'}}),
+    memoryGet: async (id: string) => ({ok:true,result:{version:3,categories:[diaryIds.has(id) ? 'diary' : 'daily'],original_title:'海边的对话',text:'我们聊了在海边看落日的事。'}}),
     sourceBindingDecision: async (memoryId:string, version:number, existing:string[], ranges:{conversation_id:string;members:BindCall['members']}[], operationId:string) => {
       assert.equal(version,3);
       if(bindResult==='transport_error') throw Error('connection reset');
       const ids = ranges.map(range=>{
         assert.equal(range.conversation_id,'sc1');
-        bindCalls.push({memoryId,members:range.members});
+        bindCalls.push({memoryId,existing:[...existing],members:range.members});
         return 'bnd_'+bindCalls.length;
       });
       return {ok:true,result:{memory_id:memoryId,operation_id:operationId,binding_ids:ids}};
@@ -264,4 +268,94 @@ test('写失败保留完整意图；定时任务不重发，手动一次只发�
   bindResult='transport_error';await svc.runBatch();const first=svc.job('pending-write')!;
   assert.equal(first.status,'failed');assert.ok(first.pending_segments_json);assert.equal(svc.dueNow(),false);
   bindResult='ok';await svc.recalculate('pending-write',first.revision);assert.equal(calls,2);assert.equal(svc.job('pending-write')!.status,'bound');
+});
+test('2026-11-27 复盘：判断提示词含字面 json（DS json_object 硬性要求）；适配器 400 带回有界错误体', async () => {
+  // 复盘：11-21 前绑定成功、11-23 起同一配置同一代码全 400——最可能是 DS 对
+  // response_format=json_object 的"提示词须含字面 json"要求开始严格执行。
+  seedHoldAndConversation('mem_json_fix', new Date(new Date(SourceBindingService.lastBoundary()).getTime() - 1800_000).toISOString());
+  const prompts: string[] = [];
+  const glm: GlmChatTransport = async (body) => {
+    prompts.push((body as { messages: Array<{ content: string }> }).messages[0]!.content);
+    return { status: 200, json: { choices: [{ message: { content: JSON.stringify({ match: false, reason: 'x' }) } }] } };
+  };
+  await makeService(glm).runBatch();
+  assert.ok(prompts.length >= 1 && prompts.every(p => p.includes('json')), '判断提示词含字面 json');
+  const glm400 = new GlmChatAdapter({ baseUrl: 'http://synthetic', apiKeyEnv: 'EST_TEST_GLM_KEY', model: 'glm-test',
+    transport: async () => ({ status: 400, json: { error: { message: "Invalid request: the word 'json' must appear in\nthe prompt (id: req_x)" } } }) });
+  const r = await glm400.chat([{ role: 'user', content: 'q' }], { responseJson: true });
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.ok(r.reason.startsWith('HTTP 400：'), '状态码保留');
+    assert.ok(r.reason.includes('must appear in the prompt'), '服务商错误消息带回（有界）');
+    assert.ok(!r.reason.includes('\n'), '换行压平');
+  }
+});
+
+test('2026-11-27 Round-2 P1-1: 仅有旧引语绑定(is_event_source=false)的桶进入匹配，并携带全部已有 binding_id 作为 expected_binding_ids 提交', async () => {
+  bindResult = 'ok';
+  bindCalls = [];
+  failQuery = false;
+  db.prepare('DELETE FROM source_bind_jobs').run();
+  db.prepare("DELETE FROM tool_side_effects WHERE kind='hold'").run();
+  const seed = seedHoldAndConversation('mem_legacy_quote', new Date(new Date(SourceBindingService.lastBoundary()).getTime() - 1800_000).toISOString());
+  existingBindings = [{ memory_id: 'mem_legacy_quote', binding_id: 'msb_legacy_quote', is_event_source: false }];
+  try {
+    let calls = 0;
+    const glm: GlmChatTransport = async () => {
+      calls++;
+      return {
+        status: 200,
+        json: {
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                match: true,
+                ranges: [{ start: seed.msgIds[0], end: seed.msgIds[2], basis: '旧引语桶补齐正式事件原文' }],
+                confidence: 'high',
+              }),
+            },
+          }],
+        },
+      };
+    };
+    const svc = makeService(glm);
+    await svc.runBatch();
+    assert.equal(calls, 1, '仅有旧引语绑定不得当成已有正式事件原文而 skipped_existing');
+    assert.equal(bindCalls.length, 1, '应正常调用 source.binding.bind');
+    assert.deepEqual(bindCalls[0]!.existing, ['msb_legacy_quote'], 'expected_binding_ids 必须携带全部现存绑定快照以通过 M 并发校验');
+    assert.equal(svc.job('mem_legacy_quote')!.status, 'bound');
+  } finally {
+    existingBindings = [];
+  }
+});
+
+test('旧日记的自动绑定任务和中断待提交结果均保留已解绑状态', async () => {
+  const old = seedHoldAndConversation('legacy-diary-pending', '2024-01-01T00:00:00.000Z');
+  const service = makeService(async () => ({
+    status: 200, json: { choices: [{ message: {
+      content: JSON.stringify({ match: true, ranges: [{ start: old.msgIds[0], end: old.msgIds[0] }] }),
+    } }] },
+  }));
+  bindResult = 'transport_error';
+  try {
+    await service.runBatch();
+    assert.ok(service.job('legacy-diary-pending')!.pending_segments_json);
+  } finally {
+    bindResult = 'ok';
+  }
+  // Startup resumes an interrupted commit from precisely this persisted state.
+  db.prepare("UPDATE source_bind_jobs SET status='pending' WHERE memory_id=?").run('legacy-diary-pending');
+  seedHoldAndConversation('legacy-diary-new', '2024-01-01T00:00:00.000Z');
+  diaryIds.add('legacy-diary-pending');
+  diaryIds.add('legacy-diary-new');
+  const writes = bindCalls.length, lookups = lookupCalls;
+  let judgements = 0;
+  await makeService(async () => { judgements++; throw Error('unexpected judgement'); }).runBatch();
+  for (const id of diaryIds) {
+    assert.equal(service.job(id)!.status, 'skipped_existing');
+    assert.equal(service.job(id)!.pending_segments_json, null);
+  }
+  assert.equal(judgements, 0);
+  assert.equal(bindCalls.length, writes);
+  assert.equal(lookupCalls, lookups);
 });

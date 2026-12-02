@@ -28,14 +28,21 @@
   <script>
     (() => {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('feature') === 'reading') {
+        location.replace('/chat?activity=reading');
+        return;
+      }
       const pages = {
         calendar: { title: '日历与记忆', season: 'spring' },
-        reading: { title: '共读', season: 'winter' },
         anniversaries: { title: '纪念日', season: 'summer' },
         moments: { title: '朋友圈', season: 'autumn' },
         album: { title: '相册', season: 'summer' },
         voice: { title: '语音深听', season: 'winter' },
         upstairs: { title: '二楼', season: 'winter' },
+        admin: { title: '后台', season: 'winter', note: '后台入口已预留。' },
+        radio: { title: '电台', season: 'autumn', note: '电台正在筹备中。' },
+        cinema: { title: '观影', season: 'winter', note: '观影功能正在准备中。' },
+        else: { title: '其他', season: 'winter', note: '以后新增的小功能会放在这里。' },
       };
       const requestedFeature = params.get('feature');
       const feature = Object.hasOwn(pages, requestedFeature) ? requestedFeature : null;
@@ -45,7 +52,7 @@
       const subject = Object.hasOwn(albumNames, requestedSubject) ? requestedSubject : null;
       const title = feature === 'album' && subject ? albumNames[subject] : page.title;
       document.getElementById('feature-title').textContent = title;
-      document.getElementById('feature-note').textContent = '跳转入口已接通，完整功能页面待接入。';
+      if (page.note) document.getElementById('feature-note').textContent = page.note;
       const returnSeason = feature === 'calendar' && params.get('season') === 'summer' ? 'summer' : page.season;
       document.getElementById('back-to-seasons').href = '/home/index.html?season=' + returnSeason;
       document.title = title + ' · estómago';

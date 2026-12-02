@@ -195,3 +195,124 @@ test('SU-7：帖子保存时，草稿里的暂存附件先落正再交给 Conten
     assert.equal(f.media.getAsset(a.id).m_sync_state, 'synced');
   } finally { f.close(); }
 });
+
+// —— 生命周期审计（2026-11-30）：放弃在事务里成立；本地字节交 media_discard_queue 逐项重试 ——
+
+type Fixture = ReturnType<typeof fixture>;
+type QueueEntry = { content_sha256: string; attempts: number; next_attempt_at: string | null; last_error: string | null };
+const queue = (f: Fixture) => f.db.prepare('SELECT content_sha256, attempts, next_attempt_at, last_error FROM media_discard_queue ORDER BY content_sha256').all() as QueueEntry[];
+const storedFile = (f: Fixture, id: string) => {
+  const row = f.db.prepare('SELECT storage_key FROM media_assets WHERE id = ?').get(id) as { storage_key: string };
+  return path.join(f.root, 'media', row.storage_key);
+};
+const dueNow = (f: Fixture) => f.db.prepare('UPDATE media_discard_queue SET next_attempt_at = NULL').run();
+/** 让指定路径的 rmSync 以目录不可写的 errno 失败；其它路径照常。返回还原函数。 */
+const failRmFor = (paths: string[]) => {
+  const real = fs.rmSync;
+  fs.rmSync = ((target: fs.PathLike, options?: fs.RmOptions) => {
+    if (paths.includes(String(target))) throw Object.assign(new Error(`EACCES: permission denied, unlink '${String(target)}'`), { code: 'EACCES', syscall: 'unlink' });
+    return real(target, options);
+  }) as typeof fs.rmSync;
+  return () => { fs.rmSync = real; };
+};
+
+test('SU-8：一份草稿的字节删不掉时放弃照样成立，也不挡同一轮里后面的过期清理；障碍消除后下一跳删掉', async () => {
+  const f = fixture(fakeM());
+  const now = Date.now();
+  const age = (a: Asset, ms: number) => f.db.prepare('UPDATE media_assets SET created_at = ? WHERE id = ?').run(new Date(now - ms).toISOString(), a.id);
+  try {
+    const stuck = await f.staged(11, 'upload:pick-stuck'); age(stuck, STAGED_UPLOAD_MAX_AGE_MS + 60_000);
+    const later = await f.staged(12, 'upload:pick-later'); age(later, STAGED_UPLOAD_MAX_AGE_MS + 30_000);
+    const stuckFile = f.file(stuck);
+    const deny = failRmFor([stuckFile]);
+    try {
+      assert.equal(f.media.pruneStagedUploads(now), 2, '两份都已放弃，没有因为第一份删不掉而中止');
+    } finally { deny(); }
+    assert.throws(() => f.media.getAsset(stuck.id), missing);
+    assert.throws(() => f.media.getAsset(later.id), missing);
+    assert.equal(fs.existsSync(f.file(later)), false, '排在后面的那份字节已删除');
+    assert.ok(fs.existsSync(stuckFile), '删不掉的字节留着，等重试');
+    const [entry] = queue(f);
+    assert.equal(entry!.content_sha256, stuck.content_sha256);
+    assert.equal(entry!.attempts, 1);
+    assert.equal(entry!.last_error, 'EACCES unlink');
+    assert.ok(entry!.next_attempt_at && Date.parse(entry!.next_attempt_at) > Date.now(), '失败后进入退避');
+    const status = f.media.discardQueueStatus();
+    assert.equal(status.pending, 1);
+    assert.deepEqual(status.failures, { 'EACCES unlink': 1 });
+    assert.ok(status.oldestAgeSeconds !== null && status.oldestAgeSeconds >= 0);
+    assert.ok(status.lastSuccessAt, '排在后面的那一份清理成功，记下了时间');
+    // 退避期内不重复尝试；到点后障碍已消除则删掉并清空队列。
+    assert.deepEqual(f.media.drainDiscardQueue(), { removed: 0, kept: 0, missing: 0, failed: 0 });
+    dueNow(f);
+    assert.deepEqual(f.media.drainDiscardQueue(), { removed: 1, kept: 0, missing: 0, failed: 0 });
+    assert.equal(fs.existsSync(stuckFile), false);
+    assert.deepEqual(queue(f), []);
+    assert.ok(f.media.discardQueueStatus().lastSuccessAt, '记下最近一次清理成功的时间');
+  } finally { f.close(); }
+});
+
+test('SU-9：静态 SVG 的 PNG 视图删不掉时原件与视图都已放弃，不留下“行还在、文件没了”的半删状态', async () => {
+  const f = fixture(fakeM());
+  try {
+    const a = await f.media.saveStaticSvg({ bytes: SVG, operationId: 'upload:svg-stuck', createdBy: 'qiaosheng', origin: 'upload', staged: true });
+    assert.ok(a);
+    const svgFile = storedFile(f, a.id);
+    const view = f.db.prepare("SELECT id, content_sha256 FROM media_assets WHERE origin_ref = ? AND ingest_purpose = 'derived_view'").get(a.id) as { id: string; content_sha256: string };
+    const pngFile = storedFile(f, view.id);
+    assert.ok(fs.existsSync(svgFile) && fs.existsSync(pngFile));
+    const deny = failRmFor([pngFile]);
+    try {
+      assert.equal(f.media.discardStagedAssets([a.id]), 1, '放弃成立，不因视图删不掉而报错');
+    } finally { deny(); }
+    assert.throws(() => f.media.getAsset(a.id), missing, '原件的行已删除');
+    assert.equal((f.db.prepare('SELECT COUNT(*) AS n FROM media_assets WHERE origin_ref = ?').get(a.id) as { n: number }).n, 0, '视图的行已删除');
+    assert.equal(fs.existsSync(svgFile), false, '原件字节已删除');
+    assert.ok(fs.existsSync(pngFile), '删不掉的视图字节留着，等重试');
+    assert.deepEqual(queue(f).map((e) => e.content_sha256), [view.content_sha256]);
+    dueNow(f);
+    assert.equal(f.media.drainDiscardQueue().removed, 1);
+    assert.equal(fs.existsSync(pngFile), false);
+    assert.deepEqual(queue(f), []);
+  } finally { f.close(); }
+});
+
+test('SU-10：待清理的字节在重启后继续处理、退避照常生效；其间同内容的新上传仍用得上这份文件；文件已不在按已清理', async () => {
+  const m = fakeM(); const f = fixture(m);
+  try {
+    const a = await f.staged(13, 'upload:pick-13');
+    const file = f.file(a);
+    const deny = failRmFor([file]);
+    try { assert.equal(f.media.discardStagedAssets([a.id]), 1); } finally { deny(); }
+    assert.ok(fs.existsSync(file));
+    assert.equal(queue(f)[0]!.attempts, 1);
+    // 重启：同一份库与媒体目录上的新服务实例。退避期内不动，到点再试，再失败则次数递增。
+    const restarted = new MediaService(f.db, path.join(f.root, 'media'), buildConfig({}), storeOf(m));
+    assert.deepEqual(restarted.drainDiscardQueue(), { removed: 0, kept: 0, missing: 0, failed: 0 });
+    dueNow(f);
+    const denyAgain = failRmFor([file]);
+    try { assert.deepEqual(restarted.drainDiscardQueue(), { removed: 0, kept: 0, missing: 0, failed: 1 }); } finally { denyAgain(); }
+    assert.equal(queue(f)[0]!.attempts, 2);
+    // 排队期间同一张图又被选中：新资产直接复用这份字节，清理必须把文件留给它。
+    dueNow(f);
+    const again = await restarted.saveBuffer({ bytes: f.png(13), purpose: 'chat_image', operationId: 'upload:pick-again', createdBy: 'qiaosheng', origin: 'upload', staged: true });
+    assert.equal(again.duplicate, true);
+    assert.deepEqual(restarted.drainDiscardQueue(), { removed: 0, kept: 1, missing: 0, failed: 0 });
+    assert.ok(fs.existsSync(file));
+    assert.equal(restarted.readContent(again.id).bytes.length, f.png(13).length);
+    assert.deepEqual(queue(f), []);
+    // 这份新草稿也放弃后文件才删。
+    assert.equal(restarted.discardStagedAssets([again.id]), 1);
+    assert.equal(fs.existsSync(file), false);
+    // 文件在重试之前已经不在（例如人工清掉）：按已清理收口，不反复报错。
+    const b = await restarted.saveBuffer({ bytes: f.png(14), purpose: 'chat_image', operationId: 'upload:pick-14', createdBy: 'qiaosheng', origin: 'upload', staged: true });
+    const fileB = f.file(b);
+    const denyB = failRmFor([fileB]);
+    try { assert.equal(restarted.discardStagedAssets([b.id]), 1); } finally { denyB(); }
+    fs.rmSync(fileB);
+    dueNow(f);
+    assert.deepEqual(restarted.drainDiscardQueue(), { removed: 0, kept: 0, missing: 1, failed: 0 });
+    assert.deepEqual(queue(f), []);
+    assert.deepEqual(m.uploads, [], '整个过程 M 什么都没收到');
+  } finally { f.close(); }
+});

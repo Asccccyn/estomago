@@ -10,6 +10,7 @@ import { sha256Hex } from '../../apps/host/src/util/id.ts';
 import { buildConfig } from '../../apps/host/src/config/schema.ts';
 import { MediaService } from '../../apps/host/src/media/assets.ts';
 import { MessageService } from '../../apps/host/src/messages/service.ts';
+import { VOICE_WITHOUT_TRANSCRIPT, withoutPublishedVoiceEcho } from '../../apps/host/src/media/voice-publication.ts';
 import { projectRevisionBlocks } from '../../apps/host/src/media/model-input.ts';
 import { OidoAdapter } from '../../apps/host/src/integrations/oido/adapter.ts';
 import { oidoHearingAvailable } from '../../apps/host/src/application/voice-hearing-port.ts';
@@ -102,6 +103,34 @@ test('A05: 历史投影零变化（isCurrentInput=false 不带 audio_ref/引用�
     const r2 = projectRevisionBlocks('', [voiceAttachment('ast_voice4', '早')], {});
     const text2 = r2.blocks.map((b) => b.type === 'text' ? b.text : '').join('\n');
     assert.doesNotMatch(text2, /audio_ref/, '历史块绝不带新引用（缓存前缀不可变）');
+  } finally { f.close(); }
+});
+
+test('自己发出的试听只投影台词；历史气泡只隐藏本轮已发语音的完整重复附件尾段', async () => {
+  const f = fixture();
+  try {
+    const turn = f.messages.submitUserMessageWithTurn({conversationId:'primary',content:'试一次声音。',clientMessageId:'req-1'}).turnId;
+    const wav = await f.media.saveBuffer({bytes:Uint8Array.from([0x1a,0x45,0xdf,0xa3,0x02,0]),purpose:'chat_voice',
+      operationId:'synth-preview',createdBy:'assistant-voice-preview',origin:'import',originService:'siren'});
+    const script = '把声音放轻一点。';
+    const voice = f.messages.publishAssistantMessage({conversationId:'primary',turnId:turn,kind:'voice',content:script,
+      clientMessageId:`voice-preview:${turn}:one`,attachments:[{asset_id:wav.id,presentation:'voice'}]});
+    const p = f.media.projectForRevision(voice.id,1);
+    assert.equal(p.authoredVoice,true);
+    assert.deepEqual(projectRevisionBlocks(p.content,p.attachments,{authoredVoice:p.authoredVoice}).blocks,[{type:'text',text:script}]);
+    const note = VOICE_WITHOUT_TRANSCRIPT;
+    const actualReply = `这个标记“${note}”我看见了。🌙`;
+    const echoed = actualReply + '\n\n' + script + note + note;
+    const legacy = f.messages.publishAssistantMessage({conversationId:'primary',turnId:turn,content:echoed});
+    assert.equal(legacy.display_content,actualReply);
+    assert.equal(legacy.revision.content,echoed);
+    assert.equal(legacy.revision.content_hash,sha256Hex(echoed));
+    assert.equal(f.messages.getMessage(voice.id)?.revision.attachments[0]?.asset_id,wav.id);
+    assert.equal(withoutPublishedVoiceEcho(f.db,'primary',turn,script+note),'');
+    assert.equal(withoutPublishedVoiceEcho(f.db,'primary',turn,actualReply),actualReply);
+    assert.equal(withoutPublishedVoiceEcho(f.db,'other',turn,echoed),echoed);
+    assert.equal(withoutPublishedVoiceEcho(f.db,'primary','another-turn',echoed),echoed);
+    assert.equal(withoutPublishedVoiceEcho(f.db,'primary',turn,script),script);
   } finally { f.close(); }
 });
 

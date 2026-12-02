@@ -44,12 +44,13 @@ for (const scenario of ['completed', 'interrupted', 'late-reply', 'no-reply'] as
         schema_version: 1, call_id: 'a04-call', audio_finalized: audioFinalized,
         turns: [{ turn_id: 'a04-turn', turn_index: 1, outcome: interrupted ? 'interrupted' : 'completed', user_audio: { asset_id: 'sir-user', duration_ms: 900 },
           reply_audio: replyReady && scenario !== 'no-reply' ? { asset_id: 'sir-reply', duration_ms: 1500, completeness: interrupted ? 'partial' : 'complete' } : null,
-          sent_audio_ms: 1500, filler_audio_ms: 0, playback: { basis: 'client_drained' } }],
+          sent_audio_ms: 1500, filler_audio_ms: 0, playback: { basis: 'client_drained' },
+          segments: [{ response_id: 'a04-turn', sequence: 1, attempt_id: 'att_1', total_samples: 36000, played_samples: 36000, state: 'drained' }] }],
       });
     }
-    if (url === 'http://127.0.0.1:47901/v1/calls/a04-call/hangup-request' && method === 'POST') {
+    if (url === 'http://127.0.0.1:47901/v1/calls/a04-call/hangup' && method === 'POST') {
       calls.hangupRequests++;
-      return Response.json({ accepted: true });
+      return Response.json({ call_id: 'a04-call', ended: true });
     }
     if (url === 'https://api.deepseek.com/chat/completions') {
       calls.modelRequests++;
@@ -119,11 +120,11 @@ for (const scenario of ['completed', 'interrupted', 'late-reply', 'no-reply'] as
     assert.ok(host.db.prepare("SELECT 1 FROM messages WHERE speaker='assistant'").get(), '断开不打断生成——回复完整生成并正式发布');
     assert.equal(calls.modelRequests, 1, '一轮=一次模型请求');
 
-    // B3-D：挂断命令=est 收口 + 尽力 Siren 终止控制 + 关联 wake
+    // 协议 v3（R11）：用户挂断＝硬终结——est 收口 + Siren 立即挂断 + 关联 wake
     const ended = await httpJson<{ state: string; media_close: string }>(host, '/api/v1/calls/a04-call', 'DELETE', undefined, owner);
     assert.equal(ended.status, 200);
     assert.equal(ended.json.state, 'ended');
-    assert.equal(ended.json.media_close, 'hangup_requested', '挂断经既有 Siren 终止控制（A11）');
+    assert.equal(ended.json.media_close, 'ended', '用户挂断经 Siren 硬终结接口');
     assert.equal(calls.hangupRequests, 1);
 
     if (late) {

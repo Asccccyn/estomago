@@ -127,7 +127,10 @@ export async function runSdkHostQuery(
     }
   }
   let replay: SdkHistoryReplay;
-  try { replay = new SdkHistoryReplay(history, req.abortController.signal, host.readImage); }
+  try {
+    const retained = resume && history.length ? messages.slice(0, resume.messageCount) : [];
+    replay = new SdkHistoryReplay(history, req.abortController.signal, host.readImage, retained);
+  }
   catch (error) { return { outcome: 'error', errorCode: (error as Error).message, errorClassified: 'unknown', errorMessage: 'SDK 历史输入格式不受支持，未发送模型请求', sessionId: null, requestId: null, attempts: 0, activityStarted: false }; }
   let activityStarted = false;
   // P2-a（审计 2026-11-15）：会话是否实际接收到输入（历史重放帧或当前输入）——
@@ -168,19 +171,20 @@ export async function runSdkHostQuery(
     pendingBatch.get(id)?.();
   };
   const sealHeartbeatBatch = (): void => {
-    if (!host.observeHeartbeatBatch || !heartbeatBatchStopped || heartbeatBatchSealed || !completeHeartbeatCalls.size
+    if (!heartbeatBatchStopped || heartbeatBatchSealed || !completeHeartbeatCalls.size
         || req.abortController.signal.aborted || [...streamedHeartbeatCalls].some(id => !completeHeartbeatCalls.has(id))) return;
     // Native SDK assistant frames can carry single blocks of the same message.
     // Wait for the provider message to close before admitting any paired tool.
-    host.observeHeartbeatBatch(messages.slice(lastSentMessages.length), lastSentMessages);
-    heartbeatRetainedLength = messages.length;
+    host.observeHeartbeatBatch?.(messages.slice(lastSentMessages.length), lastSentMessages);
+    if (host.observeHeartbeatBatch) heartbeatRetainedLength = messages.length;
     heartbeatBatchSealed = true;
     for (const id of completeHeartbeatCalls) releaseObservedCall(id);
   };
-  async function observedAssistantBatch(callId: string): Promise<boolean> {
-    if (observedCalls.has(callId)) return true;
-    // MCP and stream events are independent SDK surfaces. Do not accept a
-    // terminal operation without the complete assistant packet to recover.
+  async function observedAssistantBatch(callId: string, wholeBatch = false): Promise<boolean> {
+    const observed = () => wholeBatch ? heartbeatBatchSealed && completeHeartbeatCalls.has(callId) : observedCalls.has(callId);
+    if (observed()) return true;
+    // MCP may run before the provider iterator finishes its assistant packet.
+    // A diary draw waits for declarations only, never for a peer MCP callback.
     const signal = AbortSignal.any([req.abortController.signal, AbortSignal.timeout(3000)]);
     if (signal.aborted) return false;
     await new Promise<void>(resolve => {
@@ -189,7 +193,7 @@ export async function runSdkHostQuery(
       signal.addEventListener('abort', finish, { once: true });
     });
     pendingBatch.delete(callId);
-    return observedCalls.has(callId) && !signal.aborted;
+    return observed() && !signal.aborted;
   }
   const deferredReview: Array<{ name: string; args: Record<string, unknown>; id: string; argumentSource?: string }> = [];
   const assistantIndexes = new Map<string, number>();
@@ -250,6 +254,11 @@ export async function runSdkHostQuery(
       toolAdmissionFailure ??= error.code;
       failure ??= error.code;
       result = { ok: false, output: { error_code: error.code, executed: false } };
+    }
+    const card = result.output.heartbeat_card as {source_kind?:string} | undefined;
+    if (host.diaryDrawReceipt && result.ok && card?.source_kind === 'diary') {
+      const complete = await observedAssistantBatch(id,true);
+      result = await host.diaryDrawReceipt(id,messages,{start:lastSentMessages.length,complete}) ?? result;
     }
     return { ...result, recordDelivery: delivered => {
       executing.delete(id);
@@ -417,7 +426,7 @@ export async function runSdkHostQuery(
             && stream.content_block.name.startsWith('mcp__est__')) {
             toolIdsByBlock.set(stream.index, stream.content_block.id);
             argumentSources.set(stream.content_block.id, '');
-            if (host.observeHeartbeatBatch) streamedHeartbeatCalls.add(stream.content_block.id);
+            streamedHeartbeatCalls.add(stream.content_block.id);
           } else if (stream.type === 'content_block_delta' && stream.delta.type === 'input_json_delta'
             && typeof stream.delta.partial_json === 'string') {
             const toolId = toolIdsByBlock.get(stream.index);
@@ -436,6 +445,10 @@ export async function runSdkHostQuery(
           }
         }
         if (event.event.type === 'message_start') {
+          if (requestUsage) {
+            req.onEvent({ kind: 'usage', scope: 'request', usage: requestUsage, source: 'sdk_stream', completeness: 'partial' });
+            requestUsage = null;
+          }
           host.modelStarted(event.event.message.id, round, event.event.message.model);
           requestUsage = event.event.message.usage ? sdkUsageFields(event.event.message.usage) : null;
           observedRequestUsage ||= requestUsage !== null;
@@ -495,13 +508,14 @@ export async function runSdkHostQuery(
       if (event.type === 'assistant' && normalized.some(output => output.kind === 'complete_message' && output.channel === 'main')) {
         for (const block of event.message.content) {
           if (block.type === 'tool_use') {
-            if (host.observeHeartbeatBatch) completeHeartbeatCalls.add(block.id);
-            else releaseObservedCall(block.id);
+            completeHeartbeatCalls.add(block.id);
+            if (!host.observeHeartbeatBatch && effectiveToolName(block.name.replace(/^mcp__est__/,''),block.input) !== 'heartbeat_draw')
+              releaseObservedCall(block.id);
           }
         }
         sealHeartbeatBatch();
       }
-      if (host.observeHeartbeatBatch && event.type === 'stream_event' && !event.parent_tool_use_id
+      if (event.type === 'stream_event' && !event.parent_tool_use_id
           && event.event.type === 'message_stop') {
         heartbeatBatchStopped = true;
         sealHeartbeatBatch();

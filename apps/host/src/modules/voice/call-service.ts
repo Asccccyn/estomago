@@ -5,47 +5,63 @@ import { tx, type Db } from '../../db/connection.ts';
 import type { SirenAdapter } from '../../integrations/siren/adapter.ts';
 import type { CapabilityOutcome, ToolExecContext } from '../../capabilities/contracts.ts';
 import type { SurfacingService } from '../../memory-surfacing/service.ts';
+import { speakerLabelsFromConfig } from '../../identity/speaker-labels.ts';
+
+/** 通话识别的提示热词上限（与 Siren 建呼合同一致：≤16 个、每个 ≤16 字） */
+const MAX_CALL_HOTWORDS = 16;
+const MAX_CALL_HOTWORD_CHARS = 16;
+
+/** 建呼时的识别提示热词：身份配置里双方的真实姓名。只是识别提示，不是把近音词强制替换成姓名。 */
+export function callHotwords(config: Parameters<typeof speakerLabelsFromConfig>[0]): string[] {
+  const labels = speakerLabelsFromConfig(config);
+  const words = [labels.owner, labels.assistant].map((name) => name.trim()).filter((name) => name.length > 0 && name.length <= MAX_CALL_HOTWORD_CHARS);
+  return [...new Set(words)].slice(0, MAX_CALL_HOTWORDS);
+}
 
 export type CallControlInput = { action: 'invite' | 'status' | 'end' | 'cancel' | 'accept_call' | 'decline_call'; ttl_seconds?: number };
 
-/** 生命周期重构（复核 20261104 R3）："是否真实建立过通话"的**统一证据解释器**。
- *  根因修正：connected_at 只证明"register 通知到达过"，为空不等于从未连接（通知可丢）。
- *  证据（任一成立即视为真实通话）：
- *  a) connected_at 非空——register 通知到达，或真实话轮到达时回填（voice-stream）；
- *  b) 该 call 有真实接纳的语音话轮（voice_stream_turns）——话轮经通话 WS 抵达，是硬证据；
- *  c) S 权威事实 started_at（对账/查询路径传入，来自 S call_sessions 持久行）；
- *  d) lifecycle end 回调携带的 had_session 正本事实（RV02 复审 20261106：onDestroyed=true、
- *     预留终止=started_at null——从未连接的预留取消不再被任何 end 通知冒充真实会话）。
- *  四皆无的收口（未连接预留到期）不产生结束事实（R2 语义保留）。 */
-export type RealSessionEvidence = { sirenStartedAt?: number | null; lifecycleEnd?: boolean };
-export function callHadRealSession(db: Db, callId: string, external?: RealSessionEvidence): boolean {
-  const row = db.prepare('SELECT connected_at FROM voice_calls WHERE call_id=?').get(callId) as { connected_at: string | null } | undefined;
-  if (!row) return false;
-  if (row.connected_at !== null) return true;
-  if (external?.lifecycleEnd === true) return true;
-  if (external?.sirenStartedAt != null) return true;
-  return Boolean(db.prepare('SELECT 1 FROM voice_stream_turns WHERE call_id=? LIMIT 1').get(callId));
+/** C14：按 Db 登记通话终态回收监听，保证无论走 endCallConfirmed 还是 call-events 都能回收内存级通话元数据 */
+const callEndedListeners = new WeakMap<Db, Set<(callId: string) => void>>();
+
+export function onCallEnded(db: Db, listener: (callId: string) => void): () => void {
+  let listeners = callEndedListeners.get(db);
+  if (!listeners) {
+    listeners = new Set();
+    callEndedListeners.set(db, listeners);
+  }
+  listeners.add(listener);
+  return () => { listeners?.delete(listener); };
 }
 
-/** F01（四仓审计 20261104）：通话**确认终态**的共同出口——更新投影 + 登记同 call 幂等的
- *  pending_program_facts 事实（随下一次正常文字轮附带，B4 合同）。
- *  调用方限定两类：Siren lifecycle end 回调（正本确认结束）与宿主对账（正本 ended/
- *  无此通话）。前端面板挂断与模型 end 工具**不走这里**——requestHangup 只是
- *  可取消的 linger 意图，S 仍可接受新输入，不能凭意图登记"通话已结束"（真假事实混用）。
- *  幂等：投影只在 active→ended 时更新；事实主键 call_end:{callId}，INSERT OR IGNORE。
- *  是否登记事实由 callHadRealSession 统一判定（证据见其注释）。 */
-export function endCallConfirmed(db: Db, callId: string, external?: RealSessionEvidence): { ended: boolean; factRegistered: boolean } {
-  const now = new Date().toISOString();
-  const upd = db.prepare("UPDATE voice_calls SET state='ended', ended_at=? WHERE call_id=? AND state='active'").run(now, callId);
-  const ended = Number(upd.changes) === 1;
-  const conv = db.prepare("SELECT conversation_id FROM voice_calls WHERE call_id=? AND state='ended'").get(callId) as { conversation_id: string } | undefined;
-  let factRegistered = false;
-  if (conv && callHadRealSession(db, callId, external)) {
-    db.prepare('INSERT OR IGNORE INTO pending_program_facts(id, conversation_id, kind, fact_text, created_at) VALUES (?,?,?,?,?)')
-      .run(`call_end:${callId}`, conv.conversation_id, 'call_end', '语音通话已结束。本轮回到文字聊天。', now);
-    factRegistered = true;
+export function notifyCallEnded(db: Db, callId: string): void {
+  const listeners = callEndedListeners.get(db);
+  if (!listeners) return;
+  for (const fn of listeners) {
+    try { fn(callId); } catch { /* 单一监听异常不影响终态落库 */ }
   }
-  return { ended, factRegistered };
+}
+
+/** 通话**投影**的确认终态（语音升级 2026-11-27，协议 v3）：把 voice_calls 从 active 收口为 ended。
+ *  调用方：Siren 的 ended 通话事件（call-events.ts）与宿主对账（正本 ended / 无此通话）。
+ *  幂等：只在 active→ended 时更新。
+ *  "通话已结束"要不要让char回应，由通话事件按 Siren 的 had_session / initiator 正本事实决定
+ *  （见 call-events.ts）；这里不另发事实——是否真实建立过会话以 Siren 的记录为准，est 不再自行推断。 */
+export function endCallConfirmed(db: Db, callId: string): { ended: boolean } {
+  const upd = db.prepare("UPDATE voice_calls SET state='ended', ended_at=? WHERE call_id=? AND state='active'").run(new Date().toISOString(), callId);
+  notifyCallEnded(db, callId);
+  return { ended: Number(upd.changes) === 1 };
+}
+
+/** 通话相关的事实现在还成立吗：入队时与派发前各查一次。
+ *  拒接 / 未接 / 挂断之后若她已经开始下一通电话、或已有更新的拨号请求，
+ *  再回应这件旧事就不合时宜——按邀请时间检查，派发按事实入队时间复核。
+ *  formerly missedCallOpportunityIsCurrent（未接来电专用）；协议 v3 起拒接与挂断的回应共用。 */
+export function callEventResponseIsCurrent(db: Db, conversationId: string, since: string, excludeCallId?: string | null): boolean {
+  const newerCall = excludeCallId
+    ? db.prepare("SELECT 1 FROM voice_calls WHERE conversation_id=? AND call_id!=? AND (state='active' OR started_at>=?) LIMIT 1").get(conversationId, excludeCallId, since)
+    : db.prepare("SELECT 1 FROM voice_calls WHERE conversation_id=? AND (state='active' OR started_at>=?) LIMIT 1").get(conversationId, since);
+  if (newerCall) return false;
+  return !db.prepare('SELECT 1 FROM dial_requests WHERE conversation_id=? AND created_at>=? LIMIT 1').get(conversationId, since);
 }
 
 /** E02（四仓审计 20261104）：voice_calls active 判定的单一窄能力。
@@ -53,6 +69,12 @@ export function endCallConfirmed(db: Db, callId: string, external?: RealSessionE
  *  supervisor（B4 事实消费条件）共用同一判定；通用桥不再各自手写表结构 SQL。 */
 export function isVoiceCallActive(db: Db, conversationId: string): boolean {
   return Boolean(db.prepare("SELECT 1 FROM voice_calls WHERE conversation_id=? AND state='active' LIMIT 1").get(conversationId));
+}
+
+/** 前台电话和文字聊天共享窗口的工具权限。通话期间的后台及维护回合沿用其限制。 */
+export function callRestrictsTools(db: Db, ctx: ToolExecContext): boolean {
+  return Boolean(ctx.turnId) && (ctx.purpose !== 'chat' || Boolean(ctx.backgroundRunId))
+    && isVoiceCallActive(db, ctx.roomId);
 }
 
 // 同一邀请的建呼执行位同时代表当前准备活动；跟随实际请求结束，不借用响铃 TTL。
@@ -73,9 +95,9 @@ export function isCallActivityActive(db: Db, conversationId: string, nowMs: numb
 }
 
 export function ensureInviteHandoff(inviteId: string, conversationId: string, deps: {
-  db: Db; sirenCall: SirenAdapter; surfacing?: SurfacingService | null;
+  db: Db; sirenCall: SirenAdapter; surfacing?: SurfacingService | null; hotwords?: string[];
 }): Promise<boolean> {
-  const { db, sirenCall, surfacing } = deps;
+  const { db, sirenCall, surfacing, hotwords } = deps;
   if (db.prepare('SELECT 1 FROM invite_call_handoffs WHERE invite_id=?').get(inviteId)) return Promise.resolve(false);
   let gates = inviteHandoffs.get(db);
   if (!gates) { gates = new Map(); inviteHandoffs.set(db, gates); }
@@ -86,7 +108,7 @@ export function ensureInviteHandoff(inviteId: string, conversationId: string, de
   // 等待同一请求。成功提交后由 voice_calls 接管活动，失败则 finally 释放本次执行位。
   const completion = Promise.resolve().then(async () => {
     surfacing?.cancelForActiveCall(conversationId);
-    const created = await sirenCall.createCall(conversationId);
+    const created = await sirenCall.createCall(conversationId, { hotwords });
     if (!created.ok) throw new Error(created.code);
     const now = new Date().toISOString();
     tx(db, () => {
@@ -105,11 +127,19 @@ export class VoiceCallService {
   private readonly db: Db;
   private readonly sirenCall: SirenAdapter | null;
   private readonly surfacing: import('../../memory-surfacing/service.ts').SurfacingService | null | undefined;
+  /** 建呼时的识别提示热词（身份配置里的姓名）；每次建呼取当前值 */
+  private readonly hotwords: () => string[];
 
-  constructor(deps: { db: Db; sirenCall: SirenAdapter | null; surfacing?: import('../../memory-surfacing/service.ts').SurfacingService | null }) {
+  constructor(deps: {
+    db: Db;
+    sirenCall: SirenAdapter | null;
+    surfacing?: import('../../memory-surfacing/service.ts').SurfacingService | null;
+    hotwords?: () => string[];
+  }) {
     this.db = deps.db;
     this.sirenCall = deps.sirenCall;
     this.surfacing = deps.surfacing;
+    this.hotwords = deps.hotwords ?? (() => []);
   }
 
   /** 协议①（2026-10-24）：通话控制。逐字迁移（含备注文案与错误码）。 */
@@ -124,7 +154,8 @@ export class VoiceCallService {
         const invite = await this.sirenCall!.createInvite(ctx.roomId, { ttlSeconds: args.ttl_seconds });
         if (!invite) return { ok: false, error: { error_code: 'SIREN_NOT_CONFIGURED' } };
         // RB2-01：S 为邀请正本；E 落忠实投影供同步准入（Sol 门/忙时判定按
-        // expires_at 读时解释，不依赖前端轮询）。接听/拒接由路由收口 ended。
+        // expires_at 读时解释，不依赖前端轮询）。接听/拒接由路由收口 ended；
+        // 她拒接时 Siren 另发 rejected 通话事件，宿主据此给char一次回应机会（call-events.ts）。
         this.db.prepare("INSERT OR REPLACE INTO voice_invites(invite_id, conversation_id, state, expires_at, created_at) VALUES (?,?,'pending',?,?)")
           .run(invite.inviteId, ctx.roomId, invite.expiresAt, new Date().toISOString());
         // 通话活动开始（他向她响铃）——统一触发在途 Sol 作业失效
@@ -138,7 +169,7 @@ export class VoiceCallService {
         if (!req) return { ok: false, error: { error_code: 'NO_PENDING_DIAL', detail: '没有等待中的通话请求（可能已过期或已处理）' } };
         if (args.action === 'decline_call') {
           this.db.prepare("UPDATE dial_requests SET state='declined', updated_at=? WHERE id=? AND state='pending'").run(new Date().toISOString(), req.id);
-          // B5：不强制说明——拒绝事实如实回执，说不说由他在原续轮自主决定
+          // 她发起的通话请求被他拒绝：工具回执就是事实，说不说由他在本轮自主决定
           return { ok: true, value: { request_id: req.id, state: 'declined', note: '已拒绝。她那边会显示你没接；回复里想说什么自己决定，不说也可以。' } };
         }
         // accept_call：est 建 Siren 通话，连接信息挂到请求上（前端轮询取走）
@@ -146,9 +177,10 @@ export class VoiceCallService {
         // config.integrations.siren 装配，与邀请族同一来源）——不再读
         // env-only 的第二套变量，否则正式 config 部署下 accept_call 误报未配置。
         if (!this.sirenCall) return { ok: false, error: { error_code: 'SIREN_UNCONFIGURED', detail: 'Siren 通话服务未配置（无法接听）' } };
-        const created = await this.sirenCall.createCall(ctx.roomId);
+        const created = await this.sirenCall.createCall(ctx.roomId, { hotwords: this.hotwords() });
         if (!created.ok) {
           if (created.code === 'SIREN_UNREACHABLE') return { ok: false, error: { error_code: 'SIREN_UNREACHABLE', detail: '通话服务不可达，稍后可再试 accept_call' } };
+          if (created.code === 'SIREN_ASR_UNAVAILABLE') return { ok:false, error:{ error_code:created.code, detail:'语音识别已暂停，暂时无法接通电话。' } };
           if (created.code === 'SIREN_CALL_FAILED') return { ok: false, error: { error_code: 'SIREN_CALL_FAILED', detail: `建呼失败（${created.httpStatus ?? ''}）` } };
           return { ok: false, error: { error_code: 'SIREN_CONTRACT_INVALID' } };
         }
@@ -158,7 +190,7 @@ export class VoiceCallService {
         this.db.prepare("INSERT OR REPLACE INTO voice_calls(call_id,conversation_id,state,started_at,reserved_until,analysis_mode) VALUES (?,?,'active',?,?,?)").run(created.callId, ctx.roomId, new Date().toISOString(), created.expiresAt ?? null, req.analysis_mode === 'deep_listen' ? 'deep_listen' : 'ordinary');
         // RB01（复审 20261106）：接听建呼=通话活动事实写入——统一触发 Sol 浮现作业失效
         this.surfacing?.cancelForActiveCall(ctx.roomId);
-        return { ok: true, value: { request_id: req.id, state: 'accepted', call_id: created.callId, note: '已接听；她那边的电话面板马上会接通，正常和她说话即可。' } };
+        return { ok: true, value: { request_id: req.id, state: 'accepted', call_id: created.callId, note: '已接受来电，正在等她的设备接通。当前回复只会显示在文字聊天。想让她听到的第一句话，请留到接通后的开场回合。' } };
       }
       if (args.action === 'cancel') {
         const st = await this.sirenCall!.listInvites(ctx.roomId);

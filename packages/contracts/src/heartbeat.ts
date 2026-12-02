@@ -1,4 +1,4 @@
-export const HEARTBEAT_SOURCE_KINDS = ['wishstar', 'memory', 'archive', 'album', 'moments', 'reserved_note'] as const;
+export const HEARTBEAT_SOURCE_KINDS = ['wishstar', 'memory', 'diary', 'archive', 'album', 'moments', 'reserved_note'] as const;
 export type HeartbeatExtensionKind = `ext:${string}`;
 export type HeartbeatSourceKind = (typeof HEARTBEAT_SOURCE_KINDS)[number] | HeartbeatExtensionKind;
 
@@ -55,6 +55,7 @@ export type HeartbeatProjection = {
 export const HEARTBEAT_ACTION_KINDS = [
   'selection', 'star_reply', 'star_write', 'star_request', 'star_respond', 'star_offer', 'star_accept',
   'memory_hold', 'memory_update', 'relation_link', 'relation_correct',
+  'diary_write', 'diary_pin', 'diary_delete',
   'anchor_write', 'plan_write', 'i_write', 'post', 'comment', 'album', 'creation', 'image', 'archive', 'wake', 'chat',
 ] as const;
 export type HeartbeatActionKind = (typeof HEARTBEAT_ACTION_KINDS)[number];
@@ -64,6 +65,7 @@ export type HeartbeatAction = {
   afterSequence: number;
   status: 'committed' | 'partial' | 'failed' | 'cancelled' | 'unknown';
   cardNumber?: number;
+  diaryOperation?: 'self_delete' | 'request' | 'approve' | 'reject' | 'withdraw';
   wakeOperation?: 'schedule' | 'update' | 'cancel';
   source?: { namespace: string; id: string; revision?: string | number; parentId?: string };
 };
@@ -181,6 +183,7 @@ export function readHeartbeatProjection(value: unknown): HeartbeatProjection | n
       if (!action || !text(action.operationId) || !HEARTBEAT_ACTION_KINDS.some(kind => kind === action.kind)
         || !integer(action.afterSequence, 0) || !['committed', 'partial', 'failed', 'cancelled', 'unknown'].includes(String(action.status))
         || action.cardNumber !== undefined && (!integer(action.cardNumber) || action.cardNumber > 10)
+        || action.diaryOperation !== undefined && (action.kind !== 'diary_delete' || !['self_delete','request','approve','reject','withdraw'].includes(String(action.diaryOperation)))
         || action.wakeOperation !== undefined && (action.kind !== 'wake' || !['schedule','update','cancel'].includes(String(action.wakeOperation)))
         || action.source !== undefined && (!source || !text(source.namespace) || !text(source.id)
           || source.revision !== undefined && !(text(source.revision) || integer(source.revision))
@@ -188,6 +191,7 @@ export function readHeartbeatProjection(value: unknown): HeartbeatProjection | n
       actions.push({ operationId: action.operationId, kind: action.kind as HeartbeatActionKind,
         afterSequence: action.afterSequence, status: action.status as HeartbeatAction['status'],
         ...(action.cardNumber !== undefined ? { cardNumber: action.cardNumber as number } : {}),
+        ...(action.diaryOperation !== undefined ? { diaryOperation: action.diaryOperation as HeartbeatAction['diaryOperation'] } : {}),
         ...(action.wakeOperation !== undefined ? { wakeOperation: action.wakeOperation as HeartbeatAction['wakeOperation'] } : {}),
         ...(source ? { source: { namespace: source.namespace as string, id: source.id as string,
           ...(source.revision !== undefined ? { revision: source.revision as string | number } : {}),

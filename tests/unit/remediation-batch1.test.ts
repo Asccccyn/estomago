@@ -1,7 +1,7 @@
 // 审计整改批次①回归（estomago-audit-18a1f1f：F04/F05/F07/F08/F09/F10/F15/F16）。
 // 审计的复现脚本是"缺陷成功复现"；本文件把同一场景翻成"正确行为必须成立"的断言。
 import { test } from 'node:test';
-import { assembleTestTools, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
+import { assembleTestTools, legacyRotationLimit, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -69,15 +69,13 @@ function orTransportWith(script: {
   return transport;
 }
 
-function compose(root: string, orTransport: OrTransport, mariposa: MariposaTransport, configOver: Record<string, unknown> = {}) {
+function compose(root: string, orTransport: OrTransport, mariposa: MariposaTransport) {
   writeApprovedIdentity(root);
   const config = buildConfig({
     ...readyRuntimePatch(), runtime: { ...readyRuntimePatch().runtime, provider: 'openrouter' },
     openrouter: { model: MODEL },
     archive: { enabled: true, source_scope: 'sync-test' },
     integrations: { mariposa: { base_url: 'http://127.0.0.1:9', credential_ref: 'MODEL_TOKEN', archive_credential_ref: 'ARCHIVE_TOKEN' } },
-    windows: { soft_limit_tokens: 1500 + 16_150 + 60 /* 2026-11-26 recall 精简：memory_recall 说明 +116B≈+45 token 平移留余量 */ /* /* 2026-11-23 聊天抽牌：普通聊天的工具目录多出 heartbeat_draw 一行 +103B≈+40 token，按 +60 平移留余量 */ /* Codex P2-1：里程碑文案 +50B≈+80 token 平移 */ /* 包2 DBG-04：锚点参数目录 +722B≈+400 token 平移 */ /* 包2批A：+memory_update 目录 +1361B≈+780 token 平移 */ /* 2026-11-15 包1：目录底座 +572 token */ }, // 2026-11-09 R5：+content_album_entry_write 后目录底座 ≈13.66k（相册重构后曾 ≈13.2k）——同款底座+正文标定
-    ...configOver,
   });
   const paths = buildPaths(root);
   const db = openDatabase(path.join(root, 'data'));
@@ -91,7 +89,8 @@ function compose(root: string, orTransport: OrTransport, mariposa: MariposaTrans
   const reviews = new RotationReviewService(db);
   const checkpoint = new HoldCheckpointService(db);
   const mariposa_wire_1 = new MariposaClient({ transport: mariposa });
-  const { tools: tools } = assembleTestTools({ db: db, mariposa: mariposa_wire_1, reviews: reviews, checkpoint: checkpoint });;
+  const { tools, registry } = assembleTestTools({ db: db, mariposa: mariposa_wire_1, reviews: reviews, checkpoint: checkpoint });
+  config.windows.soft_limit_tokens = legacyRotationLimit(registry, config.openrouter.estimate_chars_per_token, 320);
   const trajectory = new WindowTrajectoryService(db);
   const runner = new OpenRouterRunner({ providerOnly: ['anthropic'], allowFallbacks: false, requireParameters: true, retryMax: 0 }, orTransport);
   const supervisor = new TurnSupervisor({bootstrap: new MariposaClient({ transport: mariposa }), // S18：显式 BootstrapPort（原经 tools.mariposaClient 隐式取得）

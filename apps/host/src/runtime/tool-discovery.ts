@@ -1,6 +1,6 @@
 import type { Db } from '../db/connection.ts';
 import type { ToolSchemaMode } from '../config/schema.ts';
-import { describeLiteralHanFields } from '../capabilities/model-arguments.ts';
+import { describeLiteralHanFields, unwrapToolInvocation } from '../capabilities/model-arguments.ts';
 import { definitionId, renderDefinition } from '../capabilities/definition.ts';
 export { definitionId } from '../capabilities/definition.ts';
 import type { ToolGroup } from '../capabilities/registry.ts';
@@ -287,9 +287,8 @@ export function recordToolContext(db: Db, requestId: string, windowId: string, m
   db.prepare('UPDATE provider_requests SET tool_context_json=? WHERE id=?').run(JSON.stringify(proofs),requestId);
 }
 
-export function effectiveToolName(name:string,raw:unknown):string {
-  if(name!=='tool_invoke')return name;
-  try{const a=typeof raw==='string'?JSON.parse(raw):raw;return typeof a?.name==='string'?a.name:name}catch{return name}
+export function effectiveToolName(name: string, raw: unknown): string {
+  return name === 'tool_invoke' ? unwrapToolInvocation(name, raw).name : name;
 }
 
 /** 冷启动目录同步（她 2026-11-25 裁定：不换窗也要能用最新版工具）。
@@ -325,20 +324,27 @@ export function syncWindowToolsetsToCurrent(db: Db, catalog: readonly HostToolSp
       merged.push(spec);
       groups[spec.function.name] = freshGroups[spec.function.name] ?? 'D';
     }
+    // Move the newly approved resident into existing active direct windows as well.
+    // Explicit initial selections still take precedence. Frozen history and closed windows stay intact.
+    if (freshGroups.diary_write === 'C' && groups.diary_write === 'D') groups.diary_write = 'C';
     const summaries = Object.fromEntries(merged.map(spec => [spec.function.name, toolAbility(spec)]));
     // wire 重建与 freeze 同构：discovery 两入口 + C 组 compact（按合并目录顺序）；
     // 激活名单不在 wire——装载时从 catalog 动态物化，catalog 已同步。
     const [search, define] = buildDeferredTools();
-    const wire = [compactNativeTool(search!), compactNativeTool(define!),
-      ...merged.filter(spec => groups[spec.function.name] === 'C').map(compactNativeTool)];
+    const wire = set.onDemand ? [compactNativeTool(search!), compactNativeTool(define!),
+      ...merged.filter(spec => groups[spec.function.name] === 'C').map(compactNativeTool)]
+      : [search!, define!, ...merged.filter(spec => groups[spec.function.name] !== 'T')];
     const next = {
       catalog_json: JSON.stringify(merged),
       groups_json: JSON.stringify(groups),
       tool_summaries_json: JSON.stringify(summaries),
       wire_tools_json: JSON.stringify(wire),
     };
-    const current = db.prepare('SELECT wire_tools_json, catalog_json, groups_json, tool_summaries_json FROM window_toolsets WHERE window_id=?').get(window_id) as Record<string, string>;
-    if (Object.keys(next).every(key => current[key] === next[key as keyof typeof next])) continue;
+    const current = db.prepare('SELECT wire_tools_json, catalog_json, groups_json, tool_summaries_json, activated_tools_json FROM window_toolsets WHERE window_id=?').get(window_id) as Record<string, string | null>;
+    const active = current.activated_tools_json;
+    const activated = active === null || active === undefined ? null
+      : JSON.stringify((JSON.parse(active) as string[]).filter(name => groups[name] === 'D'));
+    if (active === activated && Object.keys(next).every(key => current[key] === next[key as keyof typeof next])) continue;
     for (const frozen of frozenCatalog) {
       const replacement = freshByName.get(frozen.function.name);
       if (replacement && definitionId(replacement) !== definitionId(frozen)) out.replaced.push(frozen.function.name);
@@ -346,8 +352,8 @@ export function syncWindowToolsetsToCurrent(db: Db, catalog: readonly HostToolSp
     for (const spec of fresh) {
       if (!frozenCatalog.some(frozen => frozen.function.name === spec.function.name)) out.added.push(spec.function.name);
     }
-    db.prepare('UPDATE window_toolsets SET wire_tools_json=?, catalog_json=?, groups_json=?, tool_summaries_json=? WHERE window_id=?')
-      .run(next.wire_tools_json, next.catalog_json, next.groups_json, next.tool_summaries_json, window_id);
+    db.prepare('UPDATE window_toolsets SET wire_tools_json=?, catalog_json=?, groups_json=?, tool_summaries_json=?, activated_tools_json=? WHERE window_id=?')
+      .run(next.wire_tools_json, next.catalog_json, next.groups_json, next.tool_summaries_json, activated, window_id);
     // 写后校验：与生产同一条装载路径必须能读回（快照完整性 + published/expected 一致）。
     try { storedToolset(db, window_id)!; } catch (err) {
       throw new Error(`WINDOW_TOOLSET_SYNC_CORRUPTED:${window_id}:${(err as Error).message}`);

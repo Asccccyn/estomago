@@ -7,12 +7,12 @@ import { definitionId, freezeWindowTools, storedToolset } from '../../apps/host/
 
 const expectedResident = [
   'memory_hold', 'memory_update', 'memory_recall', 'memory_read_full',
-  'image_generate', 'media_view', 'chat_send_voice', 'call_control', 'wake_manage', 'wishstar_write_star', 'wishstar_request_star',
+  'diary_write', 'image_generate', 'media_view', 'chat_send_voice', 'call_control', 'wake_manage', 'wishstar_write_star', 'wishstar_request_star',
   'content_album_entry_write', 'content_albums_read', 'content_post_create', 'conversation_archive', 'heartbeat_draw',
 ];
 const expectedTask = ['context_review_complete'];
 
-test('新窗冻结十六份简明用法与一条工具地图提醒，旧窗和显式选择保留各自合同', t => {
+test('新窗冻结常驻工具简明用法与一条工具地图提醒，旧窗和显式选择保留各自合同', t => {
   const { db, root } = makeDb(tempRoot('resident-catalog-policy-'), { seed: false });
   t.after(() => { db.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const { registry } = assembleTestTools({ db, media: {} as never, messages: {} as never });
@@ -39,7 +39,7 @@ test('新窗冻结十六份简明用法与一条工具地图提醒，旧窗和�
   assert.deepEqual(Object.keys(frozen.groups).filter(name => frozen.groups[name] === 'T'), expectedTask);
   assert.equal(frozen.groups.heartbeat_draw, 'C');
   assert.equal(frozen.groups.wishstar_reply_star, 'D');
-  assert.equal(Object.values(frozen.groups).filter(group => group === 'D').length, 40);
+  assert.equal(Object.values(frozen.groups).filter(group => group === 'D').length, catalog.length - expectedResident.length - expectedTask.length);
   assert.ok(initial.startsWith('你想记下一件事'));
   assert.equal([...initial.matchAll(/用 tool_catalog 的 query/g)].length, 1);
   assert.match(initial, /发现记错了也可以改/);
@@ -80,12 +80,16 @@ test('自然意图匹配真实工具并一次返回该窗口的完整定义', ()
     ['把刚才那句话收进那条记忆里', 'memory_words_write'],
     ['我要把这句话留进我们的记忆里', 'memory_words_write'],
     ['发一条语音给她', 'chat_send_voice'],
+    ['我想自己捏音色试音', 'voice_design'],
     ['想主动给她打电话', 'call_control'],
     ['帮我改计划', 'plans_write'],
     ['我想在本轮心跳抽卡选号码', 'heartbeat_draw'],
     ['回应抽到的星', 'wishstar_reply_star'],
     ['拒绝抽卡', 'background_complete'],
     ['memory_recall', 'memory_recall'],
+    ['写日记', 'diary_write'],
+    ['看日记', 'diary_read'],
+    ['取消pin', 'diary_pin'],
   ]) {
     const result = searchToolCatalog(catalog, query, groups);
     assert.equal(result.state, 'match', query);

@@ -2,6 +2,7 @@
 import type { Db } from './connection.ts';
 import { validateAbsoluteIso } from '../util/time.ts';
 import { tx } from './connection.ts';
+import { v97PendingDiaryEdits, reconcileLegacyDiaryReceipts, preserveLegacyDiaryDisplays } from './legacy-diary-hints.ts';
 
 export const MIGRATIONS: Array<{ version: number; name: string; sql: string; preSql?: string; postSql?: string; repair?: (db: Db) => number }> = [
   {
@@ -1134,7 +1135,15 @@ export function migrate(db: Db, codeHashOf: (sql: string) => string, upTo?: numb
   }>;
   const have = new Map(rows.map((r) => [r.version, r.code_hash]));
   const applied: number[] = [];
+  const record = (m: typeof MIGRATIONS[number]) => {
+    db.exec(m.sql);
+    if (m.repair) m.repair(db);
+    db.prepare('INSERT INTO schema_migrations(version,name,applied_at,code_hash) VALUES(?,?,?,?)').run(
+      m.version, m.name, new Date().toISOString(), codeHashOf(m.sql + (m.repair ? '\n--with-repair' : '')));
+    applied.push(m.version);
+  };
   for (const m of MIGRATIONS) {
+    if (applied.includes(m.version)) continue;
     if (upTo !== undefined && m.version > upTo) break;
     if (have.has(m.version)) {
       if (have.get(m.version) !== codeHashOf(m.sql + (m.repair ? '\n--with-repair' : ''))) {
@@ -1145,20 +1154,22 @@ export function migrate(db: Db, codeHashOf: (sql: string) => string, upTo?: numb
     if (m.preSql) db.exec(m.preSql); // F01：事务外 PRAGMA
     try {
       tx(db, () => {
-        db.exec(m.sql);
-        if (m.repair) m.repair(db); // F14：数据修复与 schema 变更同事务（repair 的存在参与 code_hash）
-        db.prepare('INSERT INTO schema_migrations(version, name, applied_at, code_hash) VALUES (?,?,?,?)').run(
-          m.version,
-          m.name,
-          new Date().toISOString(),
-          codeHashOf(m.sql + (m.repair ? '\n--with-repair' : '')),
-        );
+        if (m.version === 98 && (upTo ?? Infinity) >= 99) {
+          // v98 erased the numeric revision. Preserve pending edit provenance
+          // atomically across both migrations, including a crash during upgrade.
+          const edits = v97PendingDiaryEdits(db);
+          record(m);
+          record(MIGRATIONS.find(next => next.version === 99)!);
+          reconcileLegacyDiaryReceipts(db, edits);
+        } else {
+          record(m);
+          if (m.version === 99) reconcileLegacyDiaryReceipts(db);
+        }
       });
     } finally {
       // 迁移事务回滚后也必须恢复 PRAGMA（否则同连接 FK 保持 OFF，孤儿写入可成功）
       if (m.postSql) db.exec(m.postSql);
     }
-    applied.push(m.version);
   }
   return { applied };
 }
@@ -2127,6 +2138,140 @@ MIGRATIONS.push({
   version: 93,
   name: 'heartbeat-v21-reenable-suppression',
   sql: 'ALTER TABLE conversation_activity ADD COLUMN keepwarm_suppressed_due_before_at TEXT;',
+});
+
+// v94（语音升级 2026-11-27，协议 v3）：登记通话内的程序触发机会（接通开场 / 主动发言），
+// 关联 opportunity_id → (call_id, turn_id)，供取消接口按 opportunity_id 取消尚未派发的回合，
+// 以及 supervisor 派发前复核该通话是否仍在活动状态（防先接通后立刻挂断产生迟到开场）。
+MIGRATIONS.push({
+  version: 94,
+  name: 'voice-call-opportunities',
+  sql: `CREATE TABLE IF NOT EXISTS voice_call_opportunities(
+    opportunity_id TEXT PRIMARY KEY,
+    call_id TEXT NOT NULL,
+    turn_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_voice_call_opportunities_turn ON voice_call_opportunities(turn_id);`,
+});
+
+// v95（生命周期审计 2026-11-30）：已放弃的暂存上传——资产行与转写行在事务里直接删除，
+// 本地字节的删除单独登记在此：后台逐项重试（失败按次数退避、互不阻塞、重启续跑）。
+MIGRATIONS.push({
+  version: 95,
+  name: 'media-discard-queue',
+  sql: `CREATE TABLE IF NOT EXISTS media_discard_queue(
+  content_sha256 TEXT PRIMARY KEY,
+  storage_key TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  last_error TEXT,
+  created_at TEXT NOT NULL
+);`,
+});
+
+// v96（日记审计整改 2026-11-30）：heartbeat_cards 放行独立 diary 来源（与 memory 隔离）。
+MIGRATIONS.push({
+  version: 96,
+  name: 'heartbeat-isolated-diary-source',
+  sql: `
+CREATE TABLE heartbeat_cards_v96 (
+  deck_id TEXT NOT NULL REFERENCES heartbeat_decks(id),
+  card_number INTEGER NOT NULL CHECK(card_number BETWEEN 1 AND 10),
+  source_identity TEXT NOT NULL,
+  source_kind TEXT NOT NULL CHECK(source_kind IN ('wishstar','memory','diary','archive','album','moments','reserved_note')
+    OR (source_kind GLOB 'ext:[a-z]*' AND length(source_kind) BETWEEN 5 AND 68
+       AND substr(source_kind,5) NOT GLOB '*[^a-z0-9_-]*' AND source_kind!='ext:family')),
+  source_ref_json TEXT NOT NULL,
+  first_response_replay INTEGER NOT NULL DEFAULT 0 CHECK(first_response_replay IN (0,1)),
+  invalid_reason TEXT,
+  PRIMARY KEY (deck_id, card_number),
+  UNIQUE (deck_id, source_identity)
+);
+INSERT INTO heartbeat_cards_v96 SELECT * FROM heartbeat_cards;
+CREATE TABLE heartbeat_draw_operations_v96 (
+  run_id TEXT NOT NULL REFERENCES heartbeat_runs(run_id),
+  operation_id TEXT NOT NULL,
+  selection_key TEXT NOT NULL,
+  deck_id TEXT,
+  card_number INTEGER,
+  source_identity TEXT,
+  state TEXT NOT NULL CHECK(state IN ('rejected','claimed','prepared','dispatching','delivered','not_dispatched','unknown')),
+  reason TEXT,
+  remaining_json TEXT,
+  retry_allowed INTEGER CHECK(retry_allowed IN (0,1)),
+  attempted_at TEXT,
+  delivered_at TEXT,
+  provider_request_id TEXT,
+  PRIMARY KEY (run_id, operation_id),
+  FOREIGN KEY (deck_id, card_number) REFERENCES heartbeat_cards_v96(deck_id, card_number),
+  CHECK(state != 'delivered' OR (provider_request_id IS NOT NULL AND delivered_at IS NOT NULL))
+);
+INSERT INTO heartbeat_draw_operations_v96 SELECT * FROM heartbeat_draw_operations;
+DROP TABLE heartbeat_draw_operations;
+DROP TABLE heartbeat_cards;
+ALTER TABLE heartbeat_cards_v96 RENAME TO heartbeat_cards;
+ALTER TABLE heartbeat_draw_operations_v96 RENAME TO heartbeat_draw_operations;
+CREATE INDEX idx_heartbeat_draw_source ON heartbeat_draw_operations(source_identity,state,delivered_at,attempted_at);
+CREATE INDEX idx_heartbeat_draw_card ON heartbeat_draw_operations(deck_id,card_number,state);
+CREATE UNIQUE INDEX idx_heartbeat_draw_one_per_run ON heartbeat_draw_operations(run_id)
+  WHERE state IN ('claimed','prepared','dispatching','delivered','unknown');
+CREATE UNIQUE INDEX idx_heartbeat_draw_source_in_flight ON heartbeat_draw_operations(source_identity)
+  WHERE state IN ('claimed','prepared','dispatching');
+CREATE UNIQUE INDEX idx_heartbeat_card_delivered ON heartbeat_draw_operations(deck_id,card_number)
+  WHERE state='delivered';
+`,
+});
+
+MIGRATIONS.push({
+  version: 97, name: 'partner-activity-delivery',
+  sql: `CREATE TABLE partner_activity_delivery(
+    viewer TEXT NOT NULL CHECK(viewer IN ('qiaosheng','jiaming')),
+    item_key TEXT NOT NULL, revision TEXT NOT NULL, receipt TEXT NOT NULL UNIQUE,
+    delivered INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(viewer,item_key)
+  );
+  CREATE TABLE partner_activity_start(started_at TEXT NOT NULL);
+  INSERT INTO partner_activity_start VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'));`,
+});
+
+MIGRATIONS.push({
+  version: 98, name: 'partner-activity-open-separate-from-delivery',
+  sql: `ALTER TABLE partner_activity_delivery ADD COLUMN opened INTEGER NOT NULL DEFAULT 0;
+  UPDATE partner_activity_delivery SET opened=delivered;
+  UPDATE partner_activity_delivery SET revision='created' WHERE item_key LIKE 'diary:%';`,
+});
+
+MIGRATIONS.push({
+  version: 99, name: 'activity-detail-delivery',
+  sql: `ALTER TABLE partner_activity_delivery ADD COLUMN detail_receipt TEXT;
+        ALTER TABLE partner_activity_delivery ADD COLUMN notice_policy TEXT NOT NULL DEFAULT 'normal'
+          CHECK(notice_policy IN ('normal','historical','list_only'));`,
+});
+
+MIGRATIONS.push({
+  version: 100, name: 'distinguish-historical-diary-displays',
+  sql: `UPDATE partner_activity_delivery SET revision='legacy-completed',opened=0,delivered=0
+    WHERE item_key LIKE 'diary:%' AND revision='created' AND notice_policy='normal'
+      AND delivered=1 AND opened=1;`,
+  repair: preserveLegacyDiaryDisplays,
+});
+
+MIGRATIONS.push({
+  version: 101, name: 'heartbeat-window-album-membership',
+  sql: `CREATE TABLE heartbeat_window_albums(
+    window_id TEXT PRIMARY KEY REFERENCES windows(id) ON DELETE CASCADE,
+    sources_json TEXT NOT NULL
+  );`,
+});
+
+MIGRATIONS.push({
+  version: 102, name: 'partner-activity-action-identity',
+  sql: `ALTER TABLE partner_activity_delivery ADD COLUMN event_at TEXT;
+    ALTER TABLE partner_activity_delivery ADD COLUMN group_key TEXT;
+    ALTER TABLE partner_activity_delivery ADD COLUMN superseded_by TEXT;
+    CREATE INDEX idx_partner_activity_pending_group ON partner_activity_delivery(viewer,group_key,event_at)
+      WHERE delivered=0 AND opened=0 AND superseded_by IS NULL;`,
 });
 
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

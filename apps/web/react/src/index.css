@@ -7,6 +7,12 @@ body { background: #faf9f5; color: #1f1e1d; font-family: 'Inter', system-ui, san
 .dotspin { animation: dotspin 1s steps(8) infinite; }
 html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .chat-app { position: fixed; top: 0; left: 0; height: var(--app-height, 100dvh); transform: translateY(var(--app-offset-top, 0px)); padding-top: max(env(safe-area-inset-top), 50px); padding-bottom: max(env(safe-area-inset-bottom), 8px); padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.image-viewer {
+  padding: max(env(safe-area-inset-top), 8px) env(safe-area-inset-right) max(env(safe-area-inset-bottom), 8px) env(safe-area-inset-left);
+}
+@media (pointer: coarse) and (orientation: portrait) {
+  .image-viewer { padding-top: max(env(safe-area-inset-top), 50px); }
+}
 .chat-app[data-keyboard='true'] { padding-bottom: 8px; }
 .chat-app .sheet-in { max-height: 75%; }
 .no-bar { scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }

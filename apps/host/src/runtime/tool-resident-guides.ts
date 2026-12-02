@@ -3,13 +3,14 @@ import type { HostToolSpec } from '../capabilities/contracts.ts';
 // 开窗里的简明用法。执行和按需查询仍读取窗口冻结的完整 schema。
 const GUIDES = new Map<string, string>([
   ['memory_hold', `记下你自己想记的一件事。填 original_title、完整的 text、至少一个 categories 和 creation_mode。标题 1 到 30 字。原话用你能核对的引语。
-分类值是 daily 日常、milestone 关系重大转折、sad 难过、sweet 甜蜜、date 约会、plan 计划、sex 性事、anniversary 纪念或第一次、reloplay 角色扮演、diary 成篇信或日记。diary 和 reloplay 要各自单选。选 plan 时给相应的已有 plan_ids。
+分类值是 daily 日常、milestone 关系重大转折、sad 难过、sweet 甜蜜、date 约会、plan 计划、sex 性事、anniversary 纪念或第一次、reloplay 角色扮演。reloplay 单选。成篇日记用 diary_write，日记不能补档。选 plan 时关联已有计划给 plan_ids；新建计划则省略 plan_ids 并填 plan_due_at（明确 DDL，YYYY-MM-DD 或带时区 ISO 时刻）。
 当下记录选 contemporaneous，省略 memory_date 就用今天。可填 mood_tags 和 mood_note，心情标签最多三个{mood_values}。补记选 retrospective，并填事情发生的 memory_date，格式 YYYY-MM-DD。日期把握可填 date_confidence，值为 exact、inferred 或 unknown。
 回执 saved: true 和 memory_id 表示已记下。可以直接存。结果未知时先等宿主核对。`],
   ['memory_update', `发现一条已经记下的事写错了，可以直接改那一条。填原来的 memory_id 和最新版本 expected_version，版本从保存或读取回执取。改正文时，text 填改好的全文。也可改 original_title、categories、memory_date 或 date_confidence。其余字段省略就保留。版本冲突时先读新的内容和版本，再决定怎么改。`],
   ['memory_recall', `主动回想一件事，或找一句存过的原话。首轮填 query，用自己的话说你在找什么。默认 channel: event 找事，选 words 找原话。可以用 lexical_terms 补关键词，用 date_from 和 date_to 一起限定日期，单日就填同一天。明确要重看或逐字核对时用 reread: true。
 回执给 next 时，可按它给你的 tool 和 arguments 继续。同一组结果翻下一页用 memory_recall_next。想换说法再找，沿用回执里的 refine_session_id 和 refine_continue_ref，并填 channel 和新的 query。想排除一条已交付候选，用它的 resource_ref 填 reject_candidate_ref。需要继续搜聊天原文时，按回执给你的原文续查参数进行。`],
   ['memory_read_full', `已经搜到或想起一条记忆，想仔细看时，把回执里的 memory_ref 原样传回。section 省略时读记忆详情，用 source 读它连着的原文，用 relations 看关系。翻下一页沿用同样的 section，把 next_cursor 填进 cursor。她明确要重看或逐字核对时，填 reread: true。`],
+  ['diary_write', '想写日记时直接用 action=create，填 original_title、text 和 idempotency_key，也可以写 mood 或 our_words。想修改已有日记用 action=update，带 memory_id 和 expected_version。重试沿用原键。'],
   ['image_generate', `画一张图。填 prompt 描述画面，再给这次生成的 client_operation_id。默认生成静态图、存到相册并发到当前聊天。想先自己看，填 deliver: save_only。sent: true 表示已经发出。
 选填 title、size 和 format。格式可用 png、jpeg、webp、gif。动图要填 format: gif，可填 frame_count 2 到 16、frame_duration_ms 至少 20 毫秒。帧越多，单帧可用尺寸越小。
 结果里的 asset_ref 可以实际看图，asset_id 可以收藏或发图。重试沿用同一 client_operation_id。结果未知先核对，保存或发布失败按回执补那一步。`],

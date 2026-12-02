@@ -8,7 +8,7 @@ type AccessSettings = {
   access: { policy: 'configured' | 'subscription-first'; actual_entry: string | null; next_entry?: string; last_error?: string | null
     subscription: { status: string; limit_type?: string | null; resets_at?: string | null; reset_state?: string; extra_usage?: string } }
 }
-const entryName = (value: string | null | undefined) => value === 'claude-agent-sdk' ? 'Claude 订阅 SDK' : value === 'openrouter' ? 'OpenRouter' : value === 'deepseek' ? 'DeepSeek' : '尚无已派发请求'
+const entryName = (value: string | null | undefined) => value === 'claude-agent-sdk' ? 'Claude 订阅 SDK' : value === 'awaiting_owner_approval' ? '需要你允许本条使用 OpenRouter' : value === 'openrouter' ? 'OpenRouter' : value === 'deepseek' ? 'DeepSeek' : '尚无已派发请求'
 
 export function AccessControls({ client, onClose }: { client: EstomagoClient; onClose: () => void }) {
   const [settings, setSettings] = useState<AccessSettings | null>(null)
@@ -50,7 +50,7 @@ export function AccessControls({ client, onClose }: { client: EstomagoClient; on
       {settings?.access.last_error && <p className="mt-2">最近状态：{settings.access.last_error}</p>}
       {error && <p role="alert" className="mt-2 text-[#a54b35]">{error}</p>}
       <p className="mt-3 text-[12px] text-[#8a8780]">切换在下一回合生效，当前回合继续使用原入口。当前有效上下文继续保留，不会因此换窗。</p>
-      <p className="mt-2 text-[12px] text-[#8a8780]">订阅额度被明确拒绝且本轮尚未输出或执行工具时，按现有策略回退 OpenRouter；网络、登录故障和 flag 不触发额度回退。</p>
+      <p className="mt-2 text-[12px] text-[#8a8780]">订阅额度用尽时会弹窗询问。只有点“允许本条”才通过 OpenRouter 发送当前回复所需的上下文，下一条会重新询问。</p>
       <button className="mt-5 rounded-lg border border-black/10 px-3 py-2" disabled={busy} onClick={() => void refresh().catch(e => setError((e as Error).message))}>刷新状态</button>
       <a href="/settings/account" className="ml-4 underline">账号与密码</a>
     </section>

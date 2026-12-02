@@ -20,7 +20,7 @@ import { SurfacingRepository } from '../../apps/host/src/memory-surfacing/reposi
 import { MessageService } from '../../apps/host/src/messages/service.ts';
 import { EventService } from '../../apps/host/src/events/service.ts';
 import { handleDialRoutes } from '../../apps/host/src/server/routes/dial.ts';
-import { handleVoiceCallLifecycle } from '../../apps/host/src/server/routes/voice-call.ts';
+import { handleCallEventRoutes } from '../../apps/host/src/server/routes/call-events.ts';
 
 class FakeRes extends Writable {
   status = 0; lines: string[] = []; buffer = '';
@@ -67,7 +67,7 @@ function fixture() {
     const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []) as Readable & { headers: Record<string, string>; method: string; url: string };
     req.headers = { 'content-type': 'application/json', ...headers }; req.method = method; req.url = url;
     const res = new FakeRes();
-    await (handler === 'dial' ? handleDialRoutes : handleVoiceCallLifecycle)(req as never, res as never, deps, `${method} ${url}`);
+    await (handler === 'dial' ? handleDialRoutes : handleCallEventRoutes)(req as never, res as never, deps, `${method} ${url}`);
     await new Promise((r) => setTimeout(r, 20));
     res.flushTail();
     return { status: res.status, body: res.lines.length > 0 ? JSON.parse(res.lines.join('')) as Record<string, unknown> : {} };
@@ -121,19 +121,22 @@ test('RB01：dial 响铃期（真实 POST /api/v1/calls/dial）普通文字零�
   } finally { f.close(); }
 });
 
-test('RB01：S register（真实 POST /v1/calls）取消 preparing 作业并中止在途；augmentFor 不绕过通话门', async () => {
+test('RB01：S connected 事件（真实 POST /v1/call-events）取消 preparing 作业并中止在途；augmentFor 不绕过通话门', async () => {
   const f = fixture();
   const oldToken = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
   process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'synthetic-ingress';
   try {
     const chat = f.submit('sol-gate-reg-1', '注册前想起一件事');
     f.register(chat.message.id, 1, chat.message.sequence, '注册前想起一件事', null);
-    // 推到 preparing（模拟 Sol 已在途）：真实 register 触发取消
+    // 推到 preparing（模拟 Sol 已在途）：真实 connected 事件触发取消
     f.repo.transition((f.db.prepare('SELECT id FROM surfacing_jobs WHERE source_message_id=?').get(chat.message.id) as { id: string }).id, ['pending'], 'preparing');
-    const reg = await f.http('lifecycle', 'POST', '/v1/calls', { call_id: 'c-reg-1', conversation_id: 'primary' }, { authorization: 'Bearer synthetic-ingress' });
+    const reg = await f.http('lifecycle', 'POST', '/v1/call-events', {
+      event_id: 'cevt-sol-1', type: 'connected', call_id: 'c-reg-1', conversation_id: 'primary',
+      at: new Date().toISOString(), state_version: 1, initiator: 'user',
+    }, { authorization: 'Bearer synthetic-ingress' });
     assert.equal(reg.status, 200);
     const row = f.db.prepare('SELECT state, reason_code FROM surfacing_jobs WHERE source_message_id=?').get(chat.message.id) as { state: string; reason_code: string | null };
-    assert.equal(row.state, 'cancelled', 'S register=活动事实写入：preparing 作业被取消（复审反例4）');
+    assert.equal(row.state, 'cancelled', 'S connected=活动事实写入：preparing 作业被取消（复审反例4）');
     assert.equal(row.reason_code, 'CALL_ACTIVE');
     // augmentFor 装配路径不绕过：通话活动期装配准入返回 null 且不发起 Sol
     const aug = await f.svc.augmentFor({ conversationId: 'primary', windowId: 'w1', turnId: 't1', attemptId: 'a1', message: { id: chat.message.id, revision: 1, sequence: chat.message.sequence, content: '注册前想起一件事', hash: 'h' } });

@@ -42,12 +42,21 @@ test('real Host registration shares one deck/ledger with enabled seventh source,
       return { status: 'available', text: `合成第七源 ${source.id}`, assetIds: [], imageIds: [] };
     },
   };
-  const memory = (id: string) => ({ memory_id: id, version: 1, text: `合成记忆 ${id}`, visibility: 'active' });
+  const memory = (id: string) => ({ memory_id: id, version: 1, text: `合成记忆 ${id}`, visibility: 'active',
+    categories: [id.startsWith('diary-') ? 'diary' : 'daily'], pinned: id === 'diary-pinned' });
   t.mock.method(MariposaClient.prototype, 'memoryListForHeartbeat', async () => {
     memoryLists++;
-    return { ok: true, result: { items: ['memory-a', 'memory-b'].map(memory), next_cursor: null } };
+    // Both diary states are readable in M's direct list, but neither belongs
+    // in the automatic midnight choice sent to Sol.
+    return { ok: true, result: { items: ['memory-a', 'memory-b', 'diary-pinned', 'diary-unpinned'].map(memory), next_cursor: null } };
   });
   t.mock.method(MariposaClient.prototype, 'memoryGet', async (id: string) => ({ ok: true, result: memory(id) }));
+  t.mock.method(MariposaClient.prototype, 'diaryDispatch', async (action, operationId, id, revision, _signal, kind) => {
+    assert.equal(kind, 'memory');
+    assert.equal(id, 'memory-b');
+    assert.equal(revision, action === 'acquire' ? 1 : undefined);
+    return { ok: true, result: { operation_id: operationId, phase: action === 'acquire' ? 'active' : 'released' } };
+  });
   const livingItems = new Map(['living-post-a','living-post-b'].map(id => [id,{ id, revision: 'a'.repeat(64), author_id: 'fixture-author', author_name: '合成作者', author_kind: 'human', scope: 'everyone', source_kind: 'manual_post', created_at: new Date().toISOString(), text: `合成客厅原帖 ${id}` }]));
   t.mock.method(ZashideleMoments.prototype, 'read', async (id: string | null) => {
     livingReads++;
@@ -55,6 +64,9 @@ test('real Host registration shares one deck/ledger with enabled seventh source,
     const item = livingItems.get(id);
     return item ? { status: 200, body: item } : { status: 404, body: { error: { code: 'not_found' } } };
   });
+  t.mock.method(ZashideleMoments.prototype, 'dispatch', async (_action, _operationId, id) =>
+    livingItems.has(id) ? 'confirmed' : 'stale');
+  t.mock.method(ZashideleMoments.prototype, 'dispatchConfigured', () => true);
   const fakeSol = async (url: string, headers: Record<string,string>, payload: any) => {
     solCalls++;
     assert.ok(url.endsWith('/responses'));
@@ -274,15 +286,17 @@ test('real Host registration shares one deck/ledger with enabled seventh source,
   assert.equal(livingReads,beforeClaim);
   await setLiving(true,'living-on-for-gate');
   operation='draw-living-gate';
-  const originalGate = runtime.beforeDispatch.bind(runtime);
+  const originalRead = ZashideleMoments.prototype.read;
   let gateDisabled=false;
-  t.mock.method(runtime,'beforeDispatch',async (runId:string,requestId:string,messages:Parameters<HeartbeatRuntime['beforeDispatch']>[2],signal:AbortSignal)=>{
-    if (!gateDisabled && messages.some(message=>message.role==='tool' && message.tool_call_id===operation)) {
+  t.mock.method(ZashideleMoments.prototype, 'read', async function (this: ZashideleMoments, ...args: Parameters<ZashideleMoments['read']>) {
+    const result = await originalRead.apply(this,args);
+    if (!gateDisabled && args[0] === nextLiving!.source.id && result.status === 200 &&
+      host!.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(operation)?.state === 'prepared') {
       assert.equal(host!.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(operation)?.state,'prepared');
       gateDisabled=true;
-      await setLiving(false,'living-off-at-gate');
+      await setLiving(false,'living-off-before-read-reply');
     }
-    await originalGate(runId,requestId,messages,signal);
+    return result;
   });
   await chatAndHeartbeat();
   assert.equal(gateDisabled,true); assert.equal(livingReveals,1);

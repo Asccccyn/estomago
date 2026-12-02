@@ -3,6 +3,7 @@
 // turn+attempt+turn_id 回填+幂等判定；commit 后才进 executor 队列。
 // 幂等自愈：同 key 重试不只查 message，还校验并补齐缺失 side effects（turn/attempt/outbox）。
 import type { Db } from '../db/connection.ts';
+import { withoutPublishedVoiceEcho } from '../media/voice-publication.ts';
 import type { MessageLifecycleHooks } from './lifecycle.ts';
 import { tx } from '../db/connection.ts';
 import { genId, sha256Hex } from '../util/id.ts';
@@ -572,12 +573,15 @@ function rowToDto(db: Db, r: MessageRow, includePublicationBreaks = false): Mess
         ORDER BY first.rowid`).all(r.id, r.id, r.id, r.revision, r.turn_id) as NonNullable<MessageDto['publication_breaks']>
     : [];
   const attachments = attachmentsFor(db, r.id, r.revision);
+  const displayContent = r.speaker === 'assistant' && r.kind === 'text' && !r.client_message_id && r.turn_id
+    ? withoutPublishedVoiceEcho(db, r.conversation_id, r.turn_id, r.content) : r.content;
   const heartbeatNotice = r.speaker === 'system' && r.turn_id
     ? /^heartbeat:([\w-]+):(invite|card|decline)$/.exec(r.client_message_id ?? '') : null;
   const heartbeat: MessageDto['heartbeat'] = heartbeatNotice
     ? heartbeatNotice[2] === 'invite' ? 'invite' : 'progress'
     : r.speaker === 'assistant' && r.turn_trigger === 'cache_keepalive' ? 'assistant' : undefined;
   return {
+    ...(displayContent !== r.content ? { display_content: displayContent } : {}),
     ...(breaks.length ? { publication_breaks: breaks } : {}),
     ...(heartbeat ? { heartbeat } : {}),
     // A card revealed while chatting belongs to an ordinary turn, not to a heartbeat turn.

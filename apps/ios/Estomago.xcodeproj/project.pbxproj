@@ -1,0 +1,193 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		B02FD01654C2DAF28247EBBB = {
+			isa = PBXFileReference;
+			path = Estomago.app;
+			explicitFileType = wrapper.application;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		E777BF7A6BE1E15B7D195E0F = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Estomago;
+			sourceTree = "<group>";
+		};
+		347F84AC4F386A6015AB3324 = {
+			isa = PBXFileReference;
+			path = Build.xcconfig;
+			lastKnownFileType = text.xcconfig;
+			sourceTree = "<group>";
+		};
+		46B015A77DE7622436017964 = {
+			isa = PBXGroup;
+			name = Products;
+			children = (
+				B02FD01654C2DAF28247EBBB,
+			);
+			sourceTree = "<group>";
+		};
+		D7FE568B08DCDDF05ED3192C = {
+			isa = PBXGroup;
+			children = (
+				E777BF7A6BE1E15B7D195E0F,
+				347F84AC4F386A6015AB3324,
+				46B015A77DE7622436017964,
+			);
+			sourceTree = "<group>";
+		};
+		6879676E06A46271F1B0DCD6 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5B585AEA3508611133C5B31F = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F0A4517189AA3BACBB53AE27 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DA9E57E8260FAB55775EFC58 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				PRODUCT_NAME = Estomago;
+				PRODUCT_BUNDLE_IDENTIFIER = net.owner.estomago;
+				MARKETING_VERSION = 1.0;
+				CURRENT_PROJECT_VERSION = 5;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CallInfo.plist;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在聊天中录制语音或与char通话。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "拍摄要发到聊天或相册的照片。";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "保存你在 estómago 里选中的图片。";
+				INFOPLIST_KEY_CFBundleDisplayName = "estómago";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = 1;
+				CODE_SIGN_STYLE = Automatic;
+			};
+			baseConfigurationReference = 347F84AC4F386A6015AB3324;
+		};
+		7EBBB46BE858134C541609CB = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				PRODUCT_NAME = Estomago;
+				PRODUCT_BUNDLE_IDENTIFIER = net.owner.estomago;
+				MARKETING_VERSION = 1.0;
+				CURRENT_PROJECT_VERSION = 5;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CallInfo.plist;
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在聊天中录制语音或与char通话。";
+				INFOPLIST_KEY_NSCameraUsageDescription = "拍摄要发到聊天或相册的照片。";
+				INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "保存你在 estómago 里选中的图片。";
+				INFOPLIST_KEY_CFBundleDisplayName = "estómago";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				TARGETED_DEVICE_FAMILY = 1;
+				CODE_SIGN_STYLE = Automatic;
+			};
+			baseConfigurationReference = 347F84AC4F386A6015AB3324;
+		};
+		B2007EAA4C57CDC92D5252DE = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DA9E57E8260FAB55775EFC58,
+				7EBBB46BE858134C541609CB,
+			);
+			defaultConfigurationName = Release;
+			defaultConfigurationIsVisible = 0;
+		};
+		750982FF467BE7354767DB22 = {
+			isa = PBXNativeTarget;
+			name = Estomago;
+			productName = Estomago;
+			productReference = B02FD01654C2DAF28247EBBB;
+			productType = com.apple.product-type.application;
+			buildConfigurationList = B2007EAA4C57CDC92D5252DE;
+			buildPhases = (
+				6879676E06A46271F1B0DCD6,
+				5B585AEA3508611133C5B31F,
+				F0A4517189AA3BACBB53AE27,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				E777BF7A6BE1E15B7D195E0F,
+			);
+		};
+		4AA155150342BB41BE430B00 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SWIFT_VERSION = 5.0;
+				CLANG_ENABLE_MODULES = YES;
+				SWIFT_OPTIMIZATION_LEVEL = -Onone;
+			};
+		};
+		63A1061A71898364BBCEA4E5 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SWIFT_VERSION = 5.0;
+				CLANG_ENABLE_MODULES = YES;
+				SWIFT_OPTIMIZATION_LEVEL = -O;
+			};
+		};
+		710C6FE4B00B53BC6B6B8684 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4AA155150342BB41BE430B00,
+				63A1061A71898364BBCEA4E5,
+			);
+			defaultConfigurationName = Release;
+			defaultConfigurationIsVisible = 0;
+		};
+		8AA66A926D3C4B8857D070D7 = {
+			isa = PBXProject;
+			attributes = {
+				LastUpgradeCheck = 2700;
+			};
+			buildConfigurationList = 710C6FE4B00B53BC6B6B8684;
+			developmentRegion = zh-Hans;
+			knownRegions = (
+				zh-Hans,
+				en,
+				Base,
+			);
+			mainGroup = D7FE568B08DCDDF05ED3192C;
+			productRefGroup = 46B015A77DE7622436017964;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				750982FF467BE7354767DB22,
+			);
+			preferredProjectObjectVersion = 77;
+		};
+	};
+	rootObject = 8AA66A926D3C4B8857D070D7;
+}

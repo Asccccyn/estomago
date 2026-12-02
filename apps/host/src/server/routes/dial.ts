@@ -2,7 +2,7 @@
 // 自 server/http.ts 逐字搬迁：路径/方法/认证顺序/响应与错误码逐字保持（Siren 内部凭据不进前端）。
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { json, readJson } from '../http-leaf.ts';
-import { ensureInviteHandoff } from '../../modules/voice/call-service.ts';
+import { callHotwords, ensureInviteHandoff } from '../../modules/voice/call-service.ts';
 import type { RequestDeps } from '../http.ts';
 import { SirenTranscriptionError, type SirenCallAudioTurn } from '../../integrations/siren/adapter.ts';
 import { serveAudioContent } from './assets.ts';
@@ -11,7 +11,7 @@ import { serveAudioContent } from './assets.ts';
 export async function handleDialRoutes(req: IncomingMessage, res: ServerResponse, d: RequestDeps, route: string): Promise<void> {
 // —— B2/RE-04（2026-10-24）：正式前端建呼代理（owner 面）——est 后端持 Siren 内部地址，
 //    短 call token 只回给本次通话的页面（Siren 内部凭据不进前端）；同键立册 voice_calls
-//    （memory_only 生效）。挂断：DELETE /api/v1/calls/:callId（est 收口；WS 1000 由面板关闭）。
+//    。挂断：DELETE /api/v1/calls/:callId（est 收口；WS 1000 由面板关闭）。
 // —— 她→他通话请求（2026-10-24 她要的功能：她发起，char可接可拒）——
 //     pending → accepted（他接：est 建 Siren 通话，连接信息挂请求上供前端取）
 //            | declined（他拒：他的话=拒绝轮正文自然落会话）
@@ -104,7 +104,7 @@ if (route === 'GET /api/v1/calls/records') {
       }
       return { turn_id: id, text_state: admission?.state ?? null, outcome: media?.outcome ?? null,
         messages: text, audio, sent_audio_ms: media?.sent_audio_ms ?? null, filler_audio_ms: media?.filler_audio_ms ?? null,
-        playback: media?.playback ?? { basis: 'unknown' } };
+        playback: media?.playback ?? { basis: 'unknown' }, segments: media?.segments ?? [] };
     });
     return { call_id: c.call_id, mode: c.analysis_mode, state: c.state, started_at: c.started_at, ended_at: c.ended_at,
       ...(mediaError ? { media_error: mediaError } : {}), turns };
@@ -150,9 +150,10 @@ if (route === 'POST /api/v1/calls') {
   // JV-06（联合审计 2026-10-26）：建呼经注入的 SirenAdapter（正式 config 装配，
   // 与邀请族同源）——删除 route 内 env-only 的重复 fetch，两套配置来源收敛为一套。
   if (!d.sirenCall) return json(res, 503, { error: { code: 'siren_unconfigured', message: 'Siren 通话服务未配置（能力缺口，如实拒绝）' } });
-  const created = await d.sirenCall.createCall(rawBody.conversation_id);
+  const created = await d.sirenCall.createCall(rawBody.conversation_id, { hotwords: callHotwords(d.config) });
   if (!created.ok) {
     if (created.code === 'SIREN_UNREACHABLE') return json(res, 502, { error: { code: 'siren_unreachable', message: 'Siren 通话服务不可达（文字聊天不受影响）' } });
+    if (created.code === 'SIREN_ASR_UNAVAILABLE') return json(res, 503, { error: { code:'siren_asr_unavailable', message:'语音识别已暂停，暂时无法接通电话。' } });
     if (created.code === 'SIREN_CALL_FAILED') return json(res, 502, { error: { code: 'siren_call_failed', message: `Siren 建呼失败（${created.httpStatus ?? ''}）` } });
     return json(res, 502, { error: { code: 'siren_contract_invalid', message: 'Siren 建呼回执合同不符' } });
   }
@@ -165,23 +166,21 @@ if (route === 'POST /api/v1/calls') {
   d.surfacing?.cancelForActiveCall?.(rawBody.conversation_id);
   // RB2-01：建呼即通话活动事实——该会话的邀请投影收口（活动由 voice_calls 承载）
   d.db.prepare("UPDATE voice_invites SET state='ended', ended_at=? WHERE conversation_id=? AND state='pending'").run(new Date().toISOString(), rawBody.conversation_id);
-  return json(res, 200, { call_id: created.callId, ws_url: created.wsUrl, token: created.token, ...(created.expiresAt ? { expires_at: created.expiresAt } : {}), memory_only: true });
+  return json(res, 200, { call_id: created.callId, ws_url: created.wsUrl, token: created.token, ...(created.expiresAt ? { expires_at: created.expiresAt } : {}), memory_only: false });
 }
 const estCallEnd = /^DELETE \/api\/v1\/calls\/([^/]+)$/.exec(route);
 if (estCallEnd) {
   const callId = decodeURIComponent(estCallEnd[1]!);
   const row = d.db.prepare('SELECT state FROM voice_calls WHERE call_id=?').get(callId) as { state: string } | undefined;
   if (!row) return json(res, 404, { error: { code: 'not_found', message: '通话不存在' } });
-  // B3-D（联合审计 2026-10-27）：本端点是"est 收口 + 尽力挂断命令"——不再只改投影。
-  // 真实媒体停止走 Siren 既有终止控制（A11 hangup-request：drain→linger→结束）与
-  // WS 断开生命周期；本回执的 ended 是 est 投影事实，不冒充"音频已停"——
-  // producer 是否仍在以 Siren GET /v1/calls/:id（session_active）为准。
-  let mediaClose: 'hangup_requested' | 'siren_unavailable' | 'session_not_active' = 'session_not_active';
+  // 语音升级（2026-11-27，协议 v3，R11）：用户挂断＝硬终结——Siren 立即收口该通电话及其在途任务，
+  // 不再走模型软结束（hangup-request 的 drain→linger）。
+  let mediaClose: 'ended' | 'siren_unavailable' | 'session_not_active' = 'session_not_active';
   if (row.state === 'active') {
     if (d.sirenCall) {
       try {
-        const hangup = await d.sirenCall.requestHangup(callId);
-        mediaClose = hangup?.accepted ? 'hangup_requested' : 'session_not_active';
+        const hangup = await d.sirenCall.hangup(callId);
+        mediaClose = hangup === 'ended' ? 'ended' : hangup === 'not_found' ? 'session_not_active' : 'siren_unavailable';
       } catch {
         mediaClose = 'siren_unavailable'; // 尽力请求失败：投影照常收口，Siren 生命周期/对账兜底
       }
@@ -189,13 +188,15 @@ if (estCallEnd) {
       mediaClose = 'siren_unavailable';
     }
     d.db.prepare("UPDATE voice_calls SET state='ended', ended_at=? WHERE call_id=?").run(new Date().toISOString(), callId);
-    // F01（四仓审计 20261104）：本端点=挂断命令 + est 投影收口，**不再登记"通话已结束"事实**——
-    // requestHangup 只是可取消的 linger 意图（S drain 期间仍可接受新输入），不能凭意图写真事实。
-    // 确认终态的事实登记统一由 Siren lifecycle 回调与宿主对账走 endCallConfirmed（call-service.ts）。
+    d.callEnvironment?.clear(callId);
+    d.supervisor.releaseCallRuleState(callId);
+    // 复审 D04：权威硬挂断立即定向取消本通电话运行中与排队中的模型/工具（绝不调用全局 stopAll）
+    d.supervisor.cancelCallTurns(callId);
+    // 结束回应机会由 Siren 的 ended 通话事件统一送达 /v1/call-events（幂等、防迟到），此处只收口投影。
     d.callReplyLinks?.wake(); // 通话收口：最终媒体关联拉取（恢复兜底仍走 worker 周期）
   }
   return json(res, 200, { call_id: callId, state: 'ended', media_close: mediaClose,
-    note: 'est 已收口；媒体停止以 Siren 会话生命周期为准（挂断请求已尽力发出，真实停止经 drain→结束）' });
+    note: '已挂断；Siren 立即收口该通电话，真实状态以通话事件为准' });
 }
 
 // —— 协议①（2026-10-24）：来电邀请前端面（owner）——est 代理 Siren（内部凭据不进前端）。
@@ -233,7 +234,7 @@ if (inviteAction) {
     if (inviteAction[2] === 'accept' && (out?.['state'] as string | undefined) === 'accepted') {
       let createdNow = false;
       try {
-        createdNow = await ensureInviteHandoff(inviteId, 'primary', { db: d.db, sirenCall: d.sirenCall, surfacing: d.surfacing });
+        createdNow = await ensureInviteHandoff(inviteId, 'primary', { db: d.db, sirenCall: d.sirenCall, surfacing: d.surfacing, hotwords: callHotwords(d.config) });
       } catch { /* 首次建呼失败：无归属，走下方如实分支 */ }
       const prior = d.db.prepare('SELECT call_id, ws_url, call_token, expires_at FROM invite_call_handoffs WHERE invite_id=?').get(inviteId) as { call_id: string; ws_url: string; call_token: string; expires_at: string | null } | undefined;
       if (!prior) {
@@ -257,12 +258,87 @@ if (inviteAction) {
       }
       return json(res, 200, { ...(out ?? {}), call_id: prior.call_id, state: 'accepted', note: '该邀请已接听，但通话已结束——需要通话请让他重新发起邀请' });
     }
-    // B5（联合审计 2026-10-27，A08 执行口径）：她拒接不再触发独立付费反应轮——
-    // 拒接事实保留在 Siren 邀请正本与 call_control status 查询面（既有非派发型读取），
-    // 后续合法轮次按需消费；不为"告诉模型被拒接了"新增收费通知轮。
+    // 语音升级（2026-11-27，协议 v3，R05/§12.2）：她拒接后 Siren 落定终态并向宿主 /v1/call-events
+    // 投递 rejected 通话事件，由宿主给char一次可选回应机会（聊天出口、不自动回拨）。
     return json(res, 200, out ?? {});
   } catch (err) {
     return json(res, 502, { error: { code: 'siren_invite_transition_failed', message: String((err as Error).message ?? err).slice(0, 120) } });
+  }
+}
+// —— 裁定 2（2026-11-27）：owner 面声音档案 / 本地 Breeze TTS 2 声音设计与试音代理（Siren 内部凭据不进前端）——
+if (route === 'GET /api/v1/voice/profiles') {
+  if (!d.sirenCall || d.sirenCall.status !== 'available') {
+    return json(res, 503, { error: { code: 'siren_not_configured', message: '语音服务未配置' } });
+  }
+  try {
+    const data = await d.sirenCall.listVoiceProfiles();
+    return json(res, 200, data ?? { activeTts: '', capabilities: {}, profiles: [] });
+  } catch (err) {
+    return json(res, 502, { error: { code: 'siren_voice_profile_failed', message: String((err as Error).message ?? err).slice(0, 120) } });
+  }
+}
+if (route === 'POST /api/v1/voice/profiles/design') {
+  if (!d.sirenCall || d.sirenCall.status !== 'available') {
+    return json(res, 503, { error: { code: 'siren_not_configured', message: '语音服务未配置' } });
+  }
+  const body = (await readJson(req, d, 32 * 1024)) as Record<string, unknown> | null;
+  if (!body || typeof body['profile_id'] !== 'string' || typeof body['display_name'] !== 'string' || typeof body['description'] !== 'string' || typeof body['sample_text'] !== 'string') {
+    return json(res, 400, { error: { code: 'invalid_body', message: 'profile_id / display_name / description / sample_text 必填' } });
+  }
+  try {
+    const result = await d.sirenCall.designVoiceProfile({
+      profileId: body['profile_id'],
+      displayName: body['display_name'],
+      description: body['description'],
+      sampleText: body['sample_text'],
+      ...(typeof body['seed'] === 'number' ? { seed: body['seed'] } : {}),
+      ...(typeof body['default_direction'] === 'string' ? { defaultDirection: body['default_direction'] } : {}),
+      ...(typeof body['default_emotion'] === 'string' ? { defaultEmotion: body['default_emotion'] } : {}),
+      ...(typeof body['language'] === 'string' ? { language: body['language'] } : {}),
+    });
+    return json(res, 201, result ?? {});
+  } catch (err) {
+    const code = String((err as Error).message ?? err);
+    return json(res, code === 'SIREN_VOICE_BUSY' ? 409 : 502, { error: { code: code.toLowerCase(), message: code.slice(0, 120) } });
+  }
+}
+const voiceProfileAction = /^POST \/api\/v1\/voice\/profiles\/([^/]+)\/(rebuild|preview|default)$/.exec(route);
+if (voiceProfileAction) {
+  if (!d.sirenCall || d.sirenCall.status !== 'available') {
+    return json(res, 503, { error: { code: 'siren_not_configured', message: '语音服务未配置' } });
+  }
+  const profileId = decodeURIComponent(voiceProfileAction[1]!);
+  const action = voiceProfileAction[2]!;
+  try {
+    if (action === 'default') {
+      const selected = await d.sirenCall.setDefaultVoiceProfile(profileId);
+      return selected ? json(res, 200, selected) : json(res, 503, { error: { code: 'siren_not_configured' } });
+    }
+    if (action === 'rebuild') {
+      const rebuilt = await d.sirenCall.rebuildVoiceProfile(profileId);
+      return json(res, 200, rebuilt ?? {});
+    }
+    const body = (await readJson(req, d, 32 * 1024)) as Record<string, unknown> | null;
+    if (!body || typeof body['text'] !== 'string' || !body['text'].trim()) {
+      return json(res, 400, { error: { code: 'invalid_body', message: 'text 必填' } });
+    }
+    const preview = await d.sirenCall.previewVoiceProfile(profileId, {
+      text: body['text'],
+      ...(typeof body['direction'] === 'string' ? { direction: body['direction'] } : {}),
+      ...(typeof body['emotion'] === 'string' ? { emotion: body['emotion'] } : {}),
+    });
+    if (!preview) return json(res, 503, { error: { code: 'siren_not_configured' } });
+    res.writeHead(200, {
+      'Content-Type': preview.mime,
+      'Content-Length': String(preview.bytes.byteLength),
+      ...(preview.durationMs !== null ? { 'X-Siren-Duration-Ms': String(preview.durationMs) } : {}),
+      ...(preview.completeness ? { 'X-Siren-Completeness': preview.completeness } : {}),
+    });
+    res.end(Buffer.from(preview.bytes));
+    return;
+  } catch (err) {
+    const code = String((err as Error).message ?? err);
+    return json(res, 502, { error: { code: code.toLowerCase(), message: code.slice(0, 120) } });
   }
 }
 }

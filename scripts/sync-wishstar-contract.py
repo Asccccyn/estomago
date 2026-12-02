@@ -81,19 +81,19 @@ with tempfile.TemporaryDirectory(prefix='wishstar-contract-') as temp:
     special = ritual.add_special_date('qiaosheng','合成特殊日',today.month,today.day)
     ritual.create_star('jiaming','SYNTHETIC_SELF_QUOTA','hidden')
     ritual.create_star('qiaosheng','SYNTHETIC_TAKE_BODY AbC  原生空格。','hidden')
+    ritual.create_star('jiaming','SYNTHETIC_SECOND_QUOTA','hidden')
+    ritual.create_star('qiaosheng','SYNTHETIC_SECOND_STAR','hidden')
     session = ritual.start_special_session('jiaming',special_date_id=special['id'])
     confirmed = ritual.confirm_special_session('qiaosheng',session['id'])
     taken = ritual.take_next_session_star('jiaming',session['id'],operation_id='synthetic-take')
-    try:
-        ritual.take_next_session_star('jiaming',session['id'],operation_id='synthetic-second-take')
-        raise AssertionError('next star opened before response')
-    except InvalidStateError:
-        pass
+    second = ritual.take_next_session_star('jiaming',session['id'],operation_id='synthetic-second-take')
+    assert second['id'] != taken['id'] and second['state'] == 'SHARED'
     finished = ritual.finish_special_session('jiaming',session['id'])
-    fixture = {'source':contract,'verified_rejections':['wrong_recipient','duplicate_accept','content_limit','unresponded_star'],'responses':{
+    fixture = {'source':contract,'verified_rejections':['wrong_recipient','duplicate_accept','content_limit'],'next_star_without_reply':True,'responses':{
         'wishstar_write_star':created,'wishstar_hidden_stars':svc.list_my_hidden_stars('jiaming'),
+        'wishstar_shared_stars':svc.list_shared_stars('jiaming'),'wishstar_bottle':svc.count_bottles('jiaming'),
         'wishstar_special_dates':ritual.list_special_dates('jiaming'),'wishstar_list_offers':offers,
-        'wishstar_notifications':svc.list_notifications('jiaming'),'wishstar_requests':pending_requests,'wishstar_offer_star':outgoing,
+        'wishstar_notifications':svc.list_notifications('jiaming',unread_only=True,limit=5,consume=True,operation_id='fixture-notifications'),'wishstar_requests':pending_requests,'wishstar_offer_star':outgoing,
         'wishstar_accept_offer':accepted,'wishstar_request_star':request,'wishstar_respond_request':response,
         'wishstar_start_session':session,'wishstar_confirm_session':confirmed,
         'wishstar_take_star':taken,'wishstar_finish_session':finished,

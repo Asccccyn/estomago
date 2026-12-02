@@ -14,6 +14,27 @@ import { spawnSync } from 'node:child_process';
 // It proves adapter behavior, not provider inference; --apply records that scope.
 if (process.argv.includes('--local')) {
   const repo = path.resolve(import.meta.dirname, '..');
+  const root = path.resolve(process.env.ESTOMAGO_HOME || path.join(os.homedir(), 'Library', 'Application Support', 'estomago'));
+  const database = path.join(root, 'data', 'chat.sqlite3');
+  const { REQUIRED_PROBES, defaultObservedSdkVersion } = await import('../apps/host/src/identity/service.ts');
+  const installed = defaultObservedSdkVersion();
+  if (!installed) throw Error('SDK_PACKAGE_NOT_FOUND');
+  let due = null;
+  if (process.argv.includes('--renew-if-due')) {
+    if (!process.argv.includes('--apply')) throw Error('RENEWAL_REQUIRES_LOCAL_APPLY');
+    const { localProbeRenewalDue } = await import('../apps/host/src/identity/probe-renewal.ts');
+    const { buildPaths } = await import('../apps/host/src/config/paths.ts');
+    const { loadConfig } = await import('../apps/host/src/config/load.ts');
+    const { config } = loadConfig({ argv: process.argv.slice(2), paths: buildPaths(root) });
+    due = db => localProbeRenewalDue(db, root, installed, config.identity.probe_evidence_max_age_days);
+    const db = new DatabaseSync(database, { readOnly: true });
+    let needsRenewal;
+    try { needsRenewal = due(db); } finally { db.close(); }
+    if (!needsRenewal) {
+      console.log(JSON.stringify({ applied: false, status: 'not_due' }));
+      process.exit(0);
+    }
+  }
   const env = Object.fromEntries(['PATH','HOME','TMPDIR','LANG'].filter(k=>process.env[k]!==undefined).map(k=>[k,process.env[k]]));
   const execution = spawnSync(process.execPath, [path.join(repo,'scripts/probe-claude-sdk.mjs')], {cwd:repo,env,encoding:'utf8',timeout:60000,maxBuffer:4*1024*1024});
   if (execution.status !== 0) {
@@ -25,28 +46,35 @@ if (process.argv.includes('--local')) {
   const result = JSON.parse(execution.stdout.trim().split('\n').at(-1));
   const source = path.join(result.captureDirectory,'capabilities.json');
   const report = JSON.parse(fs.readFileSync(source,'utf8'));
-  const installed = JSON.parse(fs.readFileSync(path.join(repo,'node_modules/@anthropic-ai/claude-agent-sdk/package.json'),'utf8')).version;
-  const required = ['system_prompt_explicit','settings_sources_isolated','interrupt_supported','thinking_delta_observed','complete_block_mapping_verified'];
-  if (report.sdk_version !== installed || report.verification_scope !== 'official_runtime_local_transport' || required.some(key=>report.probes[key]!=='supported')) throw Error('LOCAL_PROBE_EVIDENCE_INVALID');
+  if (report.sdk_version !== installed || report.verification_scope !== 'official_runtime_local_transport' ||
+      report.upstream !== 'loopback_synthetic' || !Number.isFinite(Date.parse(report.observed_at)) ||
+      REQUIRED_PROBES.some(key => report.probes[key] !== 'supported')) throw Error('LOCAL_PROBE_EVIDENCE_INVALID');
   let evidence = source;
+  let applied = false;
   if (process.argv.includes('--apply')) {
-    const root = process.env.ESTOMAGO_HOME || path.join(os.homedir(),'Library','Application Support','estomago');
-    const database = path.join(root,'data','chat.sqlite3');
     if (!fs.existsSync(database)) throw Error('CAPABILITY_DATABASE_NOT_FOUND');
-    const target = path.join(root,'sdk-state','probes','sdk-local-'+Date.now());
-    fs.mkdirSync(target,{recursive:true,mode:0o700});
-    fs.cpSync(result.captureDirectory,target,{recursive:true});
-    evidence = path.join(target,'capabilities.json');
+    const parent = path.join(root, 'sdk-state', 'probes');
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    const target = fs.mkdtempSync(path.join(parent, 'sdk-local-' + Date.now() + '-'));
     const db = new DatabaseSync(database);
-    db.exec('BEGIN IMMEDIATE');
     try {
-      const insert=db.prepare('INSERT INTO capability_probes(id,probe_key,state,sdk_version,evidence_ref,observed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(probe_key,sdk_version) DO UPDATE SET state=excluded.state,evidence_ref=excluded.evidence_ref,observed_at=excluded.observed_at');
-      for (const key of required) insert.run('local-'+Date.now()+'-'+key,key,report.probes[key],installed,evidence+'#'+key,report.observed_at);
+      fs.cpSync(result.captureDirectory, target, { recursive: true });
+      db.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+      if (!due || due(db)) {
+        evidence = path.join(target, 'capabilities.json');
+        const insert = db.prepare(`INSERT INTO capability_probes(id,probe_key,state,sdk_version,evidence_ref,observed_at)
+          VALUES (?,?,?,?,?,?) ON CONFLICT(probe_key,sdk_version) DO UPDATE SET
+          state=excluded.state,evidence_ref=excluded.evidence_ref,observed_at=excluded.observed_at`);
+        for (const key of REQUIRED_PROBES) insert.run(path.basename(target) + '-' + key, key, report.probes[key], installed, evidence + '#' + key, report.observed_at);
+      }
       db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
-    finally { db.close(); }
+      applied = evidence !== source;
+    } finally {
+      db.close(); // rolls back an uncommitted transaction
+      if (!applied) fs.rmSync(target, { recursive: true, force: true });
+    }
   }
-  console.log(JSON.stringify({sdk_version:installed,verification_scope:report.verification_scope,upstream:report.upstream,applied:process.argv.includes('--apply'),evidence}));
+  console.log(JSON.stringify({ sdk_version: installed, verification_scope: report.verification_scope, upstream: report.upstream, applied, evidence }));
   process.exit(0);
 }
 

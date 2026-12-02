@@ -2,21 +2,22 @@
 // 工具生命周期外壳（start/result 事件、memory_only 通话门、背景准入记账、registry 路由）。
 // 自 runtime/host-tools.ts 整体迁入：路由只走 Registry（48 工具唯一路径），业务 handler
 // 在 modules/<域>/；unknown 恢复与引用核对委托 memory 域窄端口。
-import { isVoiceCallActive } from '../modules/voice/call-service.ts';
+import { callRestrictsTools } from '../modules/voice/call-service.ts';
 import type { Db } from '../db/connection.ts';
 import { ContractError } from '../runtime/or-contract.ts';
 import { canDrawHeartbeat, canStartChatDraw, HEARTBEAT_DRAW_TOOL, HeartbeatCards, heartbeatBusinessDate } from '../modules/heartbeat/service.ts';
+import { windowDiaryDrawExclusions } from '../memory-surfacing/window-coverage.ts';
 import { modelFailure } from '../runtime/model-results.ts';
 import { buildDeferredTools, compactNativeTool, storedToolset, definitionId, definitionWasSeen, modelDefinitionAfterBindingRetirement, type WindowToolset } from '../runtime/tool-discovery.ts';
 import { searchToolCatalog, toolCatalogIntent } from '../runtime/tool-catalog-search.ts';
 import { DISCOVERY_NAMES, effectiveToolName } from '../runtime/tool-discovery.ts';
 import { canDiscoverTurnCompletion, readTurnCompletion, TURN_COMPLETION_TOOL } from '../runtime/turn-completion.ts';
 import { quoteBackgroundTool } from '../runtime/background-tool-cost.ts';
-import type { HostToolSpec, SeenRef, ToolExecContext, ToolExecResult } from './contracts.ts';
+import type { HostToolSpec, ToolExecContext, ToolExecResult } from './contracts.ts';
 import type { CapabilityRegistry } from './registry.ts';
 import { executeRegisteredCapability } from './executor.ts';
 import { validateArgsAgainstSchema } from './validation.ts';
-import { decodeModelArguments, escapedHanArgumentField } from './model-arguments.ts';
+import { decodeModelArguments, escapedHanArgumentField, unwrapToolInvocation } from './model-arguments.ts';
 export { DISCOVERY_META, isDiscoveryFree } from './model-bridge-meta.ts';
 import { DISCOVERY_META, isDiscoveryFree, toolPresentation } from './model-bridge-meta.ts';
 
@@ -55,11 +56,6 @@ export class ModelToolBridge {
     if (!this.memoryRecovery) throw new Error('MEMORY_RECOVERY_NOT_WIRED');
     return (this.memoryRecovery as unknown as { resolveQuoteRefs: (r: string, s: ReadonlyArray<never>, refs: never) => unknown }).resolveQuoteRefs(roomId, seenMessages as never, refs as never);
   }
-  /** JOINT-VOICE-20261022（07）：媒体语义索引（worker 未配置=能力如实 unavailable） */
-  private voiceCallActive(roomId: string): boolean {
-    return isVoiceCallActive(this.db, roomId); // E02：单一窄能力（voice/call-service），不再手写表结构 SQL
-  }
-
   /** 协议①（2026-10-24）：通话控制——拨号动作的 est 授权入口（03 §2：复用延迟发现，
    *  不铺细碎工具）。invite=当前会话创建 Siren 来电邀请（服务端过期；拒接≠未接）；
    *  status=查询当前邀请。勿扰/禁拨号在 Siren 服务端执行（本批未加开关=不设静默拦截）。 */
@@ -113,8 +109,8 @@ export class ModelToolBridge {
     let result: ToolExecResult;
     try {
       // A04：通话门禁沿用同一工具结果出口，已发 start 的拒绝也要结束其生命周期。
-      const blockedInCall = ctx.turnId && effectiveName !== TURN_COMPLETION_TOOL
-        && this.voiceCallActive(ctx.roomId) && !this.isMemoryOnlyAllowed(effectiveName);
+      const blockedInCall = effectiveName !== TURN_COMPLETION_TOOL
+        && callRestrictsTools(this.db, ctx) && !this.isMemoryOnlyAllowed(effectiveName);
       result = blockedInCall
         ? { ok: false, output: modelFailure({ error_code: 'TOOL_UNAVAILABLE_IN_CALL', detail: '通话期间非记忆业务工具已关闭（memory_only）；挂断后恢复' }) }
         : await this.executeInner(name, rawArgs, ctx);
@@ -150,7 +146,7 @@ export class ModelToolBridge {
       if (!checked.ok) return { ok: false, output: { error_code: checked.code, error: checked.detail } };
       this.admitBackgroundTool(name, ctx);
       // 新目录服从当前能力与请求的活动任务范围，已发送的冻结快照及历史仍按原样保留。
-      const inCall = Boolean(ctx.turnId) && this.voiceCallActive(ctx.roomId);
+      const inCall = callRestrictsTools(this.db, ctx);
       const listing = set.catalog.flatMap(frozen => {
         const toolName = frozen.function.name;
         if (inCall && !this.isMemoryOnlyAllowed(toolName)) return [];
@@ -203,7 +199,7 @@ export class ModelToolBridge {
     // D39（审计 B1 修复，2026-10-25）：catalog/define/invoke/直接执行四处同一通话资格判定——
     // 通话内非记忆业务工具的 define 也返回 TOOL_UNAVAILABLE_IN_CALL（旧实现只在 invoke/直接执行设门，
     // 定义本体可完整进入下一模型请求）；already_available 回执同门。
-    if (name === 'tool_define' && this.voiceCallActive(ctx.roomId) && ctx.turnId && !this.isMemoryOnlyAllowed(spec.function.name)) {
+    if (name === 'tool_define' && callRestrictsTools(this.db, ctx) && !this.isMemoryOnlyAllowed(spec.function.name)) {
       return { ok: false, output: modelFailure({ error_code: 'TOOL_UNAVAILABLE_IN_CALL', detail: '通话期间非记忆业务工具已关闭（memory_only）；挂断后恢复' }) };
     }
     if (name === 'tool_define') {
@@ -220,7 +216,8 @@ export class ModelToolBridge {
     if (typeof args.definition_id === 'string' && args.definition_id !== definitionId(spec) && args.definition_id !== definitionId(frozen)) {
       return deny('TOOL_DEFINITION_STALE');
     }
-    const input = decodeModelArguments(spec.function.name, args.arguments);
+    const invocation = unwrapToolInvocation(name, args);
+    const input = decodeModelArguments(spec.function.name, invocation.arguments);
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       return { ok: false, output: { error_code: 'TOOL_ARG_TYPE', field: 'arguments', retryable: true,
         detail: '未执行工具。请按工具定义重新提交 arguments 参数对象。' } };
@@ -271,7 +268,8 @@ export class ModelToolBridge {
    *  every number is open; the first draw fixes the deck. */
   private withDeckNumbers(result: ToolExecResult, ctx: ToolExecContext, spec: HostToolSpec): ToolExecResult {
     if (spec.function.name !== HEARTBEAT_DRAW_TOOL || !result.ok || !(canDrawHeartbeat(this.db, ctx) || canStartChatDraw(this.db, ctx))) return result;
-    const deck = (this.heartbeatCards ?? new HeartbeatCards(this.db)).deckStatus(ctx.roomId, heartbeatBusinessDate());
+    const seen = windowDiaryDrawExclusions(this.db, ctx.windowId, { requestId: ctx.requestId });
+    const deck = (this.heartbeatCards ?? new HeartbeatCards(this.db)).deckStatus(ctx.roomId, heartbeatBusinessDate(), seen);
     // Only for windows whose frozen definition predates drawing while chatting.
     // This note leaves with the last such window.
     const frozenBeforeChatDraws = !spec.function.description.includes('平时聊天');
@@ -346,7 +344,6 @@ export class ModelToolBridge {
       } };
       return executeRegisteredCapability(this.capabilityRegistry.get(name)!, rawArgs, ctx, frozenSpec, {
         db: this.db,
-        isVoiceCallActive: (roomId: string) => this.voiceCallActive(roomId),
       });
     }
     // P04 收尾：48 静态业务工具全部经 registry 执行（唯一生产路径；未接线=原 allowlist 拒绝语义）

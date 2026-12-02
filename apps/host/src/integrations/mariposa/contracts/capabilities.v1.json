@@ -1,20 +1,224 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "7e4366f8f324391c0465b43793cd14f183e12ddc",
+  "source_commit": "b0c85a2f73972af9e41012add658f460905fd795",
   "source_files": {
-    "backend/mariposa/capabilities/registry.py": "447b073a8c6f4dd3adf947ddc5ee286ed9a5722fbe5fc9c804043f2bc7cdb7f7",
-    "backend/mariposa/capabilities/input_schemas.py": "89cc9a4fe2e809a0d066cabfc9040acb2e58a7158cf7e8a7ddef10e676504320",
-    "backend/mariposa/memory/categories.py": "cbc96a59341f6c58ed2ac452457ae40bab87cffec1e05965cd5010e03215a88d",
-    "backend/mariposa/memory/service.py": "445e097e13d7698cd3e711baa2c1a4bf2a1a835269c3aa6ca0287d69bccc8d26",
+    "backend/mariposa/capabilities/registry.py": "0a4a9ca8a4763455b74bda7cba3908f2266672f884b496173ea614a7b2aa094d",
+    "backend/mariposa/capabilities/input_schemas.py": "2107c7521fd55f0c32d2188c9b5b9f787b4d9fb73b072326b640f170643559de",
+    "backend/mariposa/capabilities/transport.py": "766581cdb70b36d0f81863241936278babb6a5083a12b8838722c1218a20437e",
+    "backend/mariposa/memory/extras.py": "b7fff8d8eed06353d08d866f855c8694a2f10d00f2f238c9e6ec3659b3773bb0",
+    "backend/mariposa/memory/categories.py": "58350606625d9bbe2462c79db6d73cd05a6cd436eb17808791dfe1cb79d779af",
+    "backend/mariposa/memory/service.py": "3d629795251ef062e4a94204b3ea5c02e1a6e7f500cbc19e3554a073b3087b12",
     "backend/mariposa/memory/relations.py": "437a58ae6603f572e2519db6db6c828aa42eda7746bb6a7cfe5e39aebdfdd527",
-    "backend/mariposa/plans/service.py": "926efe757dba7a02dff6ab914b361d8f94817a8484f72678ca73942ad6836568",
+    "backend/mariposa/plans/service.py": "cfe4c4ccde671c2527773b0acbc011cc4cbe50c1c623eff4d0fad387534d846b",
     "backend/mariposa/canonical.py": "ffbc168159027603e01a9426a56573065928f6fca518840007e90267e0372926",
     "backend/mariposa/recall/models.py": "ab36f6441608413c97818626672d38f1208646bf9de7edd9a81c9b0a254003b4",
     "backend/mariposa/retrieval/query_plan.py": "aeeb426055278665f23dcf74a02f38f8ba7f3d86ec1038c9045d8e7fd8d0d8e8",
     "backend/mariposa/recall/round2.py": "01f1f89ce4d2474573facec4bbec97d83888e427d5d9399e0da05086d0a7d85b",
     "backend/mariposa/config.py": "b79e208555ed24d5a1cb7667f73b710b1baffb92cffe9308b33d0bedeac94d02",
-    "scripts/export_contracts.py": "e1fe32f896cb576129d2f5d216eecb103c7ddd6d9243eacf6ff6e4402ab4addc"
+    "backend/mariposa/memory/diary.py": "d8b5a0f6793ec5b750a844d8eda495cf7960e7677df28bed5fc91e8297320f05",
+    "backend/mariposa/memory/listing.py": "befea6f808fed60ef495a2402b993e620d3b359533538c6e7a2d4904d89e1944",
+    "scripts/export_contracts.py": "9a85cf4a5e67ce03d2d321d5442d2141b9b3bd8b5715a2f1ac173069d7cd71cb",
+    "contracts/diary-receipts.json": "b9fc07ffc8d13733d18f9f989b62f1c7771b370b114131e12fb4a1b6ace91b70",
+    "contracts/diary-receipts.mjs": "64bedeb8c7a9fd08f76822ff04b66c2b88f361c004b120566357554a06a4063d",
+    "contracts/diary-receipts.d.mts": "89d36fe135bf22e6842d77fd1de70b42791f8e2eca5a147f450603e4adb3127d",
+    "contracts/diary-operations.mjs": "3cacbe3a928a9ed1f8026e57ee3015ee987278ba3f11c5417b71353632f4df89",
+    "contracts/diary-operations.d.mts": "e9eb38356bc7a344f1cb61a357d0b0a9bdd72e80a2ee5fca46a976dc89cfe77a"
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "version",
+        "author",
+        "written_date",
+        "original_title",
+        "text"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "author": {
+          "enum": [
+            "jiaming",
+            "qiaosheng"
+          ]
+        },
+        "written_date": {
+          "type": "string",
+          "minLength": 1
+        },
+        "original_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "pin": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "pinned",
+        "pin_summary"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "pin_summary": {
+          "type": "object",
+          "required": [
+            "total",
+            "qiaosheng",
+            "limit",
+            "qiaosheng_limit"
+          ],
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "qiaosheng": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "qiaosheng_limit": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "selfDelete": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "status",
+        "deleted",
+        "author"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "const": "deleted"
+        },
+        "deleted": {
+          "const": true
+        },
+        "author": {
+          "enum": [
+            "jiaming",
+            "qiaosheng"
+          ]
+        }
+      }
+    },
+    "application": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "request_id",
+        "status",
+        "deleted",
+        "request"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "pending_approval",
+            "approved",
+            "rejected",
+            "superseded",
+            "withdrawn"
+          ]
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "request": {
+          "type": "object",
+          "required": [
+            "memory_id",
+            "request_id",
+            "status",
+            "requester_principal",
+            "approver_principal",
+            "reason"
+          ],
+          "properties": {
+            "memory_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "approved",
+                "rejected",
+                "superseded",
+                "withdrawn"
+              ]
+            },
+            "requester_principal": {
+              "enum": [
+                "jiaming",
+                "qiaosheng"
+              ]
+            },
+            "approver_principal": {
+              "enum": [
+                "jiaming",
+                "qiaosheng"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
   },
   "capabilities": [
     {
@@ -110,7 +314,8 @@
               "plans",
               "i",
               "plan_content",
-              "memory_item"
+              "memory_item",
+              "diaries"
             ]
           }
         }
@@ -1135,6 +1340,48 @@
       }
     },
     {
+      "canonical_name": "memory.bucket.read",
+      "transport_name": "mariposa_memory_bucket_read",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "已认证用户完整记忆桶直读（复用 build_sections + 五域关系含 plan_link，零模型召回、纯只读分页）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "memory",
+              "relations",
+              "source"
+            ]
+          },
+          "page_bytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 262144
+          }
+        }
+      }
+    },
+    {
       "canonical_name": "memory.calendar",
       "transport_name": "mariposa_memory_calendar",
       "allowed_principals": [
@@ -1144,7 +1391,7 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "上海日历的记忆桶数量、缺原文数和按日标题，仅读取当前有效桶",
+      "description": "上海日历的普通记忆桶数量、缺原文数和按日标题（排除日记/计划类/自动唤醒与心跳）",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
@@ -1164,6 +1411,13 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 200
+          },
+          "origin_group": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "unverified"
+            ]
           }
         }
       }
@@ -1467,6 +1721,960 @@
       }
     },
     {
+      "canonical_name": "memory.diary.calendar",
+      "transport_name": "mariposa_memory_diary_calendar",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "按上海时区写入日（written_date）读取日记月计数与日分页",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "period"
+        ],
+        "properties": {
+          "period": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$"
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "memory.diary.create",
+      "transport_name": "mariposa_memory_diary_create",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": false,
+      "description": "写今天的日记；作者和上海写入日自动确定，可附轻量自由心情与我们的话，写完对自己算已读",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "original_title",
+          "text"
+        ],
+        "properties": {
+          "original_title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mood": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "our_words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "speaker",
+                "text"
+              ],
+              "properties": {
+                "speaker": {
+                  "type": "string",
+                  "enum": [
+                    "jiaming",
+                    "qiaosheng"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.delete",
+      "transport_name": "mariposa_memory_diary_delete",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "删除日记：自己写的直接物理删除，删对方写的须填理由发起审批",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      },
+      "output_schema": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/selfDelete"
+          },
+          {
+            "$ref": "#/$defs/application"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_name": "memory.diary.delete.decide",
+      "transport_name": "mariposa_memory_diary_delete_decide",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "日记原作者审批对方的日记删除申请（approve 物理删除 / reject 填理由拒绝）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "request_id",
+          "decision"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "rejection_reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/application"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.delete.list",
+      "transport_name": "mariposa_memory_diary_delete_list",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "查看与自己相关的日记删除审批申请",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "cursor": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "created_at",
+              "request_id"
+            ],
+            "properties": {
+              "created_at": {
+                "type": "string",
+                "minLength": 1
+              },
+              "request_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "superseded"
+            ]
+          },
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "all",
+              "approver",
+              "requester"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "memory.diary.delete.withdraw",
+      "transport_name": "mariposa_memory_diary_delete_withdraw",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "撤回自己发起的待审批日记删除申请",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "request_id"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/application"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.get",
+      "transport_name": "mariposa_memory_diary_get",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "独立日记本单篇完整读取（含正文、轻量心情与我们的话，默认标记已读）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mark_read": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "memory.diary.list",
+      "transport_name": "mariposa_memory_diary_list",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "日记本按写入时间分页；references_only 只投影首次创建事实，供新动态汇集",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "references_only": {
+            "type": "boolean",
+            "description": "仅返回一次性的日记创建事实，不返回正文或更新活动"
+          },
+          "author": {
+            "type": "string",
+            "enum": [
+              "jiaming",
+              "qiaosheng",
+              "unknown"
+            ]
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "unread_only": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "cursor_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursor": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "memory_date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "created_at": {
+                "type": "string",
+                "minLength": 1
+              },
+              "memory_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.create",
+      "transport_name": "mariposa_memory_diary_owner_create",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": false,
+      "description": "est 用户页面专用日记 create 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "original_title",
+          "text"
+        ],
+        "properties": {
+          "original_title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mood": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "our_words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "speaker",
+                "text"
+              ],
+              "properties": {
+                "speaker": {
+                  "type": "string",
+                  "enum": [
+                    "jiaming",
+                    "qiaosheng"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.delete",
+      "transport_name": "mariposa_memory_diary_owner_delete",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "est 用户页面专用日记 delete 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      },
+      "output_schema": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/selfDelete"
+          },
+          {
+            "$ref": "#/$defs/application"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.delete.decide",
+      "transport_name": "mariposa_memory_diary_owner_delete_decide",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "est 用户页面专用日记 delete.decide 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "request_id",
+          "decision"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "rejection_reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/application"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.delete.list",
+      "transport_name": "mariposa_memory_diary_owner_delete_list",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "est 用户页面专用日记 delete.list 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "cursor": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "created_at",
+              "request_id"
+            ],
+            "properties": {
+              "created_at": {
+                "type": "string",
+                "minLength": 1
+              },
+              "request_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected",
+              "withdrawn",
+              "superseded"
+            ]
+          },
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "all",
+              "approver",
+              "requester"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.delete.withdraw",
+      "transport_name": "mariposa_memory_diary_owner_delete_withdraw",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "est 用户页面专用日记 delete.withdraw 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "request_id"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/application"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.get",
+      "transport_name": "mariposa_memory_diary_owner_get",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "est 用户页面专用日记 get 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mark_read": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.list",
+      "transport_name": "mariposa_memory_diary_owner_list",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "est 用户页面专用日记 list 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "references_only": {
+            "type": "boolean",
+            "description": "仅返回一次性的日记创建事实，不返回正文或更新活动"
+          },
+          "author": {
+            "type": "string",
+            "enum": [
+              "jiaming",
+              "qiaosheng",
+              "unknown"
+            ]
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "unread_only": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "cursor_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursor": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "memory_date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "created_at": {
+                "type": "string",
+                "minLength": 1
+              },
+              "memory_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.pin",
+      "transport_name": "mariposa_memory_diary_owner_pin",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "est 用户页面专用日记 pin 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id",
+          "pinned"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pinned": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/pin"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.owner.update",
+      "transport_name": "mariposa_memory_diary_owner_update",
+      "allowed_principals": [
+        "jiaming"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "est 用户页面专用日记 update 映射；仅明确授权的可信宿主绑定，MCP 不开放",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id",
+          "expected_version"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "notify_again": {
+            "type": "boolean",
+            "description": "明确选择保存后再提醒对方，默认不提醒。"
+          },
+          "original_title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mood": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "our_words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "speaker",
+                "text"
+              ],
+              "properties": {
+                "speaker": {
+                  "type": "string",
+                  "enum": [
+                    "jiaming",
+                    "qiaosheng"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "word_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.pin",
+      "transport_name": "mariposa_memory_diary_pin",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "双方均可 pin/取消 pin 任一作者日记；开窗共10篇，其中宿主用户最多5篇，取消pin不删除日记",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id",
+          "pinned"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pinned": {
+            "type": "boolean"
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/pin"
+      }
+    },
+    {
+      "canonical_name": "memory.diary.update",
+      "transport_name": "mariposa_memory_diary_update",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": true,
+      "description": "仅原作者可按 expected_version 编辑同一篇日记；保留作者及首次写入日，编辑不提醒",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id",
+          "expected_version"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "notify_again": {
+            "type": "boolean",
+            "description": "明确选择保存后再提醒对方，默认不提醒。"
+          },
+          "original_title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mood": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "our_words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "speaker",
+                "text"
+              ],
+              "properties": {
+                "speaker": {
+                  "type": "string",
+                  "enum": [
+                    "jiaming",
+                    "qiaosheng"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "word_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    {
       "canonical_name": "memory.get",
       "transport_name": "mariposa_memory_get",
       "allowed_principals": [
@@ -1584,13 +2792,11 @@
                 "plan",
                 "sex",
                 "anniversary",
-                "reloplay",
-                "diary"
+                "reloplay"
               ]
             },
-            "description": "普通分类可并列多选；diary、reloplay 各自单分类隔离。daily=日常；milestone=关系重大转折或对我们是什么有新结论；第一次归 anniversary，争吵不归此类；sad=事件本身是难过的；sweet=事件本身温柔、亲密或被爱；当时情绪另写心情；date=约会；plan=计划桶，须以 plan_ids 绑定已有计划；sex=做爱；anniversary=纪念日、值得纪念的时刻或第一次；reloplay=角色扮演的虚构剧情；diary=成篇的信或日记，一篇一桶",
+            "description": "普通分类可并列多选；reloplay 单分类隔离。daily=日常；milestone=关系重大转折或对我们是什么有新结论；第一次归 anniversary，争吵不归此类；sad=事件本身是难过的；sweet=事件本身温柔、亲密或被爱；当时情绪另写心情；date=约会；plan=计划桶，须以 plan_ids 绑定已有计划；sex=做爱；anniversary=纪念日、值得纪念的时刻或第一次；reloplay=角色扮演的虚构剧情",
             "x-exclusive": [
-              "diary",
               "reloplay"
             ]
           },
@@ -1601,6 +2807,11 @@
               "minLength": 1
             },
             "description": "关联已有计划时填写真实 plan_id。记录新计划时选 plan 分类并省略此字段，由服务端在保存记忆的同一事务创建并关联计划，需要 plan.create 权限。"
+          },
+          "plan_due_at": {
+            "type": "string",
+            "minLength": 1,
+            "description": "自动新建计划的明确 DDL（YYYY-MM-DD 或带时区 ISO 日期时间）；仅当 categories 含 plan 且未绑定已有 plan_ids 时必填"
           },
           "mood": {
             "type": "object",
@@ -4249,6 +5460,47 @@
       }
     },
     {
+      "canonical_name": "plan.calendar",
+      "transport_name": "mariposa_plan_calendar",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "按规范化 DDL（plan_versions.due_at）读取计划月计数与日分页（含已完成/已取消，排除心跳/自动唤醒）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "period"
+        ],
+        "properties": {
+          "period": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$"
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "origin_group": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "unverified"
+            ]
+          }
+        }
+      }
+    },
+    {
       "canonical_name": "plan.cancel",
       "transport_name": "mariposa_plan_cancel",
       "allowed_principals": [
@@ -4395,6 +5647,19 @@
               }
             ]
           },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "all_day": {
+            "type": "boolean"
+          },
           "weight": {
             "type": "integer"
           },
@@ -4456,6 +5721,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "missing_due_only": {
+            "type": "boolean"
           }
         }
       }
@@ -4500,6 +5768,33 @@
           "operation_id": {
             "type": "string",
             "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "plan.unlinked_buckets",
+      "transport_name": "mariposa_plan_unlinked_buckets",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "历史带 plan 分类但缺少 plan_memory_links 的桶列表与总数（PLAN_MAPPING_GAP 同源入口）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
           }
         }
       }
@@ -4595,6 +5890,9 @@
                 "type": "null"
               }
             ]
+          },
+          "all_day": {
+            "type": "boolean"
           },
           "weight": {
             "type": "integer"

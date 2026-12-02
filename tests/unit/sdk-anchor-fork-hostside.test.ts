@@ -10,10 +10,57 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { runSdkHostQuery, type SdkQueryFactory, type SdkSessionAnchor } from '../../apps/host/src/runtime/sdk-host-query.ts';
 import { scriptedSdkInput } from '../helpers/sdk-query-input.ts';
+import type { OrMessage } from '../../apps/host/src/runtime/or-payload.ts';
 import { ContractError } from '../../apps/host/src/runtime/or-contract.ts';
 
 const sys = (t: string) => ({ role: 'system', content: [{ type: 'text', text: t }] });
 const user = (t: string) => ({ role: 'user', content: [{ type: 'text', text: t }] });
+
+test('SDK replays assistant attachments with their original author and a single legal image carrier', async () => {
+  const asset = (id: string) => ({ type: 'asset_image', asset_id: id, projection_version: 'v1' });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jBz0AAAAASUVORK5CYII=', 'base64');
+  const sessions = new Map<string, SdkSessionAnchor>();
+  const reads: string[] = [];
+  let frames: any[] = [];
+  const query: SdkQueryFactory = ((input: any) => {
+    const result = (async function* () {
+      if (!(yield* scriptedSdkInput(input, 'image-session', (current, history) => { frames = [...history, current]; }))) return;
+      yield { type: 'assistant', session_id: 'image-session', message: { id: 'reply', role: 'assistant', content: [{ type: 'text', text: 'ok' }] } };
+      yield { type: 'result', subtype: 'success', is_error: false, session_id: 'image-session' };
+    })();
+    return Object.assign(result, { close() {} });
+  }) as SdkQueryFactory;
+  const run = (messages: OrMessage[]) => runSdkHostQuery(query, req({ host: {
+    purpose: 'chat', windowId: 'w', envelope: { model: 'test', tools: [], maxTokens: 64, messages },
+    readImage: (id: string) => { reads.push(id); return { bytes: png, mime: 'image/png' }; },
+    beforeModel: async () => {}, executeTool: async () => ({ ok: true, output: {} }),
+  } }), sessions, async () => null, () => { throw Error('unexpected SDK process in fixture'); });
+  const first = await run([sys('S'), user('view'),
+    { role: 'assistant', content: '', tool_calls: [{ id: 'view', function: { name: 'media_view', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'view', content: [asset('viewed')] }, user('continue')]);
+  assert.equal(first.outcome, 'completed');
+  const publication = { role: 'assistant', content: [{ type: 'text', text: 'caption' }, asset('viewed'), asset('unseen')] };
+  const next = [...first.finalMessages!, publication, user('next')];
+  for (const mode of ['resume_hit', 'anchor_missing']) {
+    if (mode === 'anchor_missing') sessions.clear();
+    reads.length = 0;
+    const result = await run(next);
+    assert.equal(result.outcome, 'completed');
+    assert.equal(result.resumeDiagnosis?.decision, mode);
+    assert.deepEqual(reads, mode === 'resume_hit' ? ['unseen'] : ['viewed', 'unseen']);
+    const [attachment, assistant, current] = frames.slice(-3);
+    assert.equal(attachment.type, 'user');
+    assert.equal(attachment.shouldQuery, false);
+    assert.match(attachment.message.content[0].text, /助手.*est:unseen/);
+    assert.equal(attachment.message.content[1].type, 'image');
+    assert.equal(assistant.type, 'assistant');
+    assert.deepEqual(assistant.message.content.map((b: any) => b.type), ['text', 'text', 'text']);
+    assert.equal(assistant.message.content[0].text, 'caption');
+    assert.match(assistant.message.content[1].text, /est:viewed/);
+    assert.equal(current.message.content[0].text, 'next');
+    assert.deepEqual(result.finalMessages!.slice(0, next.length), next);
+  }
+});
 
 type Captured = { resume?: string; forkSession?: boolean };
 /** 消费 prompt（驱动 replay/输入流与 beforeModel）+可编程事件脚本的 fake query。 */

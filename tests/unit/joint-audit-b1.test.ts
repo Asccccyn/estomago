@@ -6,7 +6,7 @@
 //  - F-J-01 形状断言见 hold-quote.test.ts（source_msg: 前缀）；真实两端正例见 probes（R01/R02）。
 // 假 OR transport + 假 Mariposa（单测层）；零网络零真实模型。
 import { test } from 'node:test';
-import { assembleTestTools, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
+import { assembleTestTools, legacyRotationLimit, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -69,7 +69,7 @@ const mariposaOk: MariposaTransport = async (capability, payload) => {
 test('F-J-02 监督器级：turn1 成功 → turn2 hold 已提交但回合 500 失败 → 容量触发换窗不再被 ROTATION_RANGE_INVALID 阻断', async () => {
   const root = tempRoot('jab1-lock-');
   writeApprovedIdentity(root);
-  const config = buildConfig({ ...readyRuntimePatch(), runtime: { ...readyRuntimePatch().runtime, provider: 'deepseek' }, deepseek: { model: 'deepseek-chat' }, windows: { soft_limit_tokens: 30_000 } });
+  const config = buildConfig({ ...readyRuntimePatch(), runtime: { ...readyRuntimePatch().runtime, provider: 'deepseek' }, deepseek: { model: 'deepseek-chat' } });
   const paths = buildPaths(root);
   const db = openDatabase(path.join(root, 'data'));
   migrate(db, sha256Hex);
@@ -81,7 +81,8 @@ test('F-J-02 监督器级：turn1 成功 → turn2 hold 已提交但回合 500 �
   const windows = new WindowManager(db, identity, config);
   const reviews = new RotationReviewService(db);
   const checkpoint = new HoldCheckpointService(db);
-  const { tools: tools } = assembleTestTools({ db: db, mariposa: new MariposaClient({ transport: mariposaOk }), reviews: reviews, checkpoint: checkpoint });
+  const { tools, registry } = assembleTestTools({ db: db, mariposa: new MariposaClient({ transport: mariposaOk }), reviews: reviews, checkpoint: checkpoint });
+  config.windows.soft_limit_tokens = legacyRotationLimit(registry, config.deepseek.estimate_chars_per_token, 760);
   const trajectory = new WindowTrajectoryService(db);
   // 脚本：turn1 文本成功；turn2 首轮 hold 工具调用、次轮（带工具结果）500 失败；turn3（新窗）文本成功
   let gen = 0;

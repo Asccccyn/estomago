@@ -162,6 +162,86 @@ test('语音必须完成可信转写才可发送，正文请求不携带客户�
     await h.client.send();assert.deepEqual(body.attachments,[{asset_id:'voice-fixture',presentation:'voice'}]);assert.equal(body.derived_text,undefined)
   }finally{h.client.stop()}
 })
+const settled=()=>new Promise<void>(r=>setImmediate(r))
+test('移除附件以服务端确认为准：确认之前标签留在输入框且不发送，确认之后才消失',async()=>{
+  let uploads=0,finish!:(r:Response)=>void
+  const h=await setup((url,init)=>{
+    if(url.startsWith('/api/v1/assets?'))return Response.json({asset_id:'asset-'+(++uploads)})
+    if(url==='/api/v1/assets/asset-1?staged=1'&&init?.method==='DELETE')return new Promise(r=>{finish=r})
+  })
+  try{
+    await h.client.queue(new Blob(['a']),'a.png');assert.equal(h.client.canSend,true)
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id)
+    assert.equal(h.client.snapshot.attachments[0]!.removal,'pending','服务器确认之前标签还在')
+    assert.equal(h.client.canSend,false,'移除中的附件不发送')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id)
+    assert.equal(h.calls.filter(c=>c.init?.method==='DELETE').length,1,'确认之前不重复发 DELETE')
+    finish(Response.json({asset_id:'asset-1',state:'discarded'}));await settled()
+    assert.equal(h.client.snapshot.attachments.length,0,'服务器确认之后才消失')
+  }finally{h.client.stop()}
+})
+test('移除请求未被服务器接收时保留可重试状态，不随消息发出；重试被接收后才消失',async()=>{
+  let uploads=0,deletes=0;const bodies:any[]=[]
+  const h=await setup((url,init)=>{
+    if(url.startsWith('/api/v1/assets?'))return Response.json({asset_id:'asset-'+(++uploads)})
+    if(url.endsWith('?staged=1')&&init?.method==='DELETE')return ++deletes===1?Promise.reject(new Error('lost')):Response.json({state:'discarded'})
+    if(url.endsWith('/messages')&&init?.method==='POST'){bodies.push(JSON.parse(String(init.body)));return Response.json({message:dto('m1','')})}
+  })
+  try{
+    await h.client.queue(new Blob(['a']),'a.png')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id);await settled()
+    assert.equal(h.client.snapshot.attachments[0]!.removal,'unconfirmed','请求没被接收：标签留着，可重试')
+    assert.match(h.client.snapshot.notice,/还没有从服务器移除/)
+    h.client.setDraft('正文');await h.client.send()
+    assert.equal(bodies[0].attachments,undefined,'移除未确认的附件不随消息发出')
+    assert.equal(h.client.snapshot.attachments.length,1,'发送之后标签仍在，等待重试移除')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id);await settled()
+    assert.equal(deletes,2);assert.equal(h.client.snapshot.attachments.length,0,'重试被接收后才消失')
+  }finally{h.client.stop()}
+})
+for(const [status,code] of [[404,null],[409,'asset_not_staged']] as const){
+test(`服务器答复附件已不在或已离开暂存（${status}）时视为已移除`,async()=>{
+  let uploads=0
+  const h=await setup((url,init)=>url.endsWith('?staged=1')&&init?.method==='DELETE'
+    ?Response.json(code?{error:{code,message:'已离开暂存'}}:{error:{code:'asset_not_found',message:'资产不存在'}},{status})
+    :url.startsWith('/api/v1/assets?')?Response.json({asset_id:'asset-'+(++uploads)}):undefined)
+  try{
+    await h.client.queue(new Blob(['a']),'a.png')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id);await settled()
+    assert.equal(h.client.snapshot.attachments.length,0)
+    assert.equal(h.client.snapshot.notice,'')
+  }finally{h.client.stop()}
+})
+}
+test('明确拒绝且没有创建资产的上传可以移除，无需再上传',async()=>{
+  const h=await setup(url=>url.startsWith('/api/v1/assets?')
+    ?Response.json({error:{code:'asset_type_unsupported',message:'无法识别图片'}},{status:422})
+    :undefined)
+  try{
+    await h.client.queue(new Blob(['broken']),'broken.png')
+    assert.equal(h.client.snapshot.attachments[0]?.status,'failed')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id)
+    assert.equal(h.client.snapshot.attachments.length,0)
+    assert.equal(h.calls.filter(c=>c.url.startsWith('/api/v1/assets?')).length,1)
+    assert.equal(h.calls.some(c=>c.init?.method==='DELETE'),false)
+  }finally{h.client.stop()}
+})
+test('上传还在进行时点移除：回执到达后立刻放弃这份上传，不开始转写',async()=>{
+  let finishUpload!:(r:Response)=>void
+  const h=await setup((url,init)=>{
+    if(url.startsWith('/api/v1/assets?'))return new Promise(r=>{finishUpload=r})
+    if(url==='/api/v1/assets/asset-late?staged=1'&&init?.method==='DELETE')return Response.json({state:'discarded'})
+  })
+  try{
+    const queued=h.client.queue(new Blob(['voice']),'语音','voice')
+    h.client.removeAttachment(h.client.snapshot.attachments[0]!.id)
+    assert.equal(h.client.snapshot.attachments[0]!.removal,'pending')
+    finishUpload(Response.json({asset_id:'asset-late'}));await queued
+    assert.ok(h.calls.some(c=>c.url==='/api/v1/assets/asset-late?staged=1'&&c.init?.method==='DELETE'),'迟到回执一到就放弃')
+    assert.equal(h.calls.some(c=>c.url.endsWith('/transcribe')),false,'迟到的上传回执不触发付费转写')
+    assert.equal(h.client.snapshot.attachments.length,0)
+  }finally{h.client.stop()}
+})
 test('SSE按sequence去重，较旧修订不覆盖新内容',async()=>{
   const h=await setup()
   try{h.client.handleEvent({kind:'message.persisted',sequence:10,message:dto('m1','旧内容')})
@@ -214,6 +294,21 @@ test('图片能力预检失败明确消息已保存、模型未发送，不自�
     assert.equal(h.client.snapshot.messages[0].text,'保留的消息')
     assert.ok(h.calls.slice(requestsBefore).every(c=>!c.init?.method||c.init.method==='GET'), '状态刷新只读，不自动重发')
   }finally{h.client.stop()}
+})
+
+test('SDK 验证过期在实时提示和重载后的消息上可见，新尝试清除旧原因',async()=>{
+  const message = { ...dto('expired','原文'),reply_status:{ state:'blocked', can_retry:true, reason:null,
+    attempt_id:'old', failure_code:'SDK_PROBE_EVIDENCE_EXPIRED' } }
+  const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[message]}):undefined)
+  try {
+    const notice=h.client.snapshot.messages[0].retryReason
+    assert.match(notice!,/本机验证已过期/)
+    assert.equal(h.client.snapshot.messages[0].canRetry,true)
+    h.client.handleEvent({kind:'turn.status',sequence:10,turn_id:'turn-fixture',attempt_id:'old',state:'blocked',reason:'SDK_PROBE_EVIDENCE_EXPIRED'})
+    assert.equal(h.client.snapshot.notice,notice)
+    h.client.handleEvent({kind:'turn.started',sequence:11,turn_id:'turn-fixture',attempt_id:'new'})
+    assert.equal(h.client.snapshot.messages[0].retryReason,undefined)
+  } finally { h.client.stop() }
 })
 
 test('重载恢复失败消息的重试入口；原文重试不追加用户气泡，不动底部草稿',async()=>{
@@ -342,14 +437,15 @@ test('后来发布的系统或助手消息立即隐藏旧失败消息的直接�
   }finally{h.client.stop()}
 })
 
-test('聊天保留心跳邀请与真实发言，牌面和工具进度不会成为聊天行',async()=>{
+test('聊天保留心跳邀请与真实发言，牌面不成聊天行；心跳轮照常承载思考与工具步骤',async()=>{
   const turnId='heartbeat-turn'
   const invite={...dto('invite','合成心跳邀请'),sequence:2,speaker:'system',turn_id:turnId,heartbeat:'invite'}
   const card={...dto('card','合成揭牌'),sequence:3,speaker:'system',turn_id:turnId,heartbeat:'progress',heartbeat_card:{run_id:'heartbeat-run'}}
   const ordinary={...dto('ordinary','普通对话回复'),sequence:4,speaker:'assistant'}
   const sent={...dto('sent','心跳真实发言'),sequence:5,speaker:'assistant',turn_id:turnId,heartbeat:'assistant'}
   const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[invite,card,ordinary],event_cursor:10,
-    active_turns:[{turn_id:turnId,state:'running',trigger:'cache_keepalive'}]}):undefined)
+    active_turns:[{turn_id:turnId,state:'running',trigger:'cache_keepalive'}]})
+    :url.includes('/turns/'+turnId+'/reasoning')?Response.json({blocks:[{id:'rbl',visibility:'summary',state:'complete',text:'合成心跳思考',created_at:'2026-10-13T12:00:01Z',updated_at:'2026-10-13T12:00:05Z'}],tools:[]}):undefined)
   try{
     assert.deepEqual(h.client.snapshot.messages.map(m=>m.id),['invite','ordinary'])
     assert.equal(h.client.snapshot.messages[0]?.system,true)
@@ -363,10 +459,64 @@ test('聊天保留心跳邀请与真实发言，牌面和工具进度不会成�
     const visible=h.client.snapshot.messages.find(m=>m.id==='sent')!
     assert.equal(visible.heartbeat,true)
     assert.equal(visible.text,sent.revision.content)
-    assert.equal(visible.steps,undefined)
+    assert.deepEqual(visible.steps?.map(s=>s.text),['heartbeat_draw · 进行中'])
     assert.equal(h.client.snapshot.messages.find(m=>m.id==='ordinary')?.steps?.length,1)
     await h.client.loadTurnDetails(turnId)
-    assert.equal(h.calls.some(call=>String(call.url).includes('/turns/'+turnId+'/reasoning')),false)
+    assert.ok(h.calls.some(call=>String(call.url).includes('/turns/'+turnId+'/reasoning')))
+    assert.deepEqual(h.client.snapshot.messages.find(m=>m.id==='sent')!.steps?.map(s=>s.text),['合成心跳思考','heartbeat_draw · 进行中'])
+  }finally{h.client.stop()}
+})
+
+test('安静结束的心跳（noop）：唤醒提示承载本轮思考，未抽卡提示不成聊天行',async()=>{
+  const turnId='silent-heartbeat-turn'
+  const invite={...dto('invite','合成心跳邀请'),sequence:2,speaker:'system',turn_id:turnId,heartbeat:'invite'}
+  const decline={...dto('decline','[心跳唤醒] 本轮未抽卡'),sequence:3,speaker:'system',turn_id:turnId,heartbeat:'progress'}
+  const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[invite,decline]}):undefined)
+  try{
+    assert.deepEqual(h.client.snapshot.messages.map(m=>m.id),['invite'])
+    h.client.handleEvent({kind:'reasoning.started',sequence:11,turn_id:turnId,attempt_id:'a1',block_id:'rbl',block_revision:1,occurred_at:'2026-10-13T12:00:01Z',payload:{visibility:'summary'}})
+    h.client.handleEvent({kind:'reasoning.delta',sequence:12,turn_id:turnId,attempt_id:'a1',block_id:'rbl',block_revision:2,occurred_at:'2026-10-13T12:00:03Z',payload:{delta:'这次先不打扰她',state:'streaming'}})
+    h.client.handleEvent({kind:'reasoning.completed',sequence:13,turn_id:turnId,attempt_id:'a1',block_id:'rbl',block_revision:2,occurred_at:'2026-10-13T12:00:03Z',payload:{state:'complete'}})
+    const wake=h.client.snapshot.messages[0]!
+    assert.equal(wake.system,true);assert.equal(wake.heartbeat,true);assert.equal(wake.turnId,turnId)
+    assert.deepEqual(wake.steps?.map(s=>s.text),['这次先不打扰她'])
+    assert.equal(wake.thinkSecs,2)
+  }finally{h.client.stop()}
+})
+
+test('普通聊天里他读完没回（noop）：她的消息后留一条承载本轮思考的占位行；已回复的轮次不留',async()=>{
+  const turnId='chat-noop-turn',answeredId='chat-answered-turn'
+  const status=(attempt_id:string,state:string)=>({state,attempt_id,can_retry:false,reason:'RETRY_NOT_FAILED'})
+  const ownerNoop={...dto('owner-noop','（她的话）'),sequence:1,turn_id:turnId,reply_status:status('a1','completed')}
+  const ownerAnswered={...dto('owner-answered','（她的另一句话）'),sequence:2,turn_id:answeredId,reply_status:status('a2','completed')}
+  const reply={...dto('reply','（他的回复）'),sequence:3,speaker:'assistant',turn_id:answeredId}
+  const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[ownerNoop,ownerAnswered,reply],event_cursor:10})
+    :url.includes('/turns/'+turnId+'/reasoning')?Response.json({blocks:[{id:'rbl',visibility:'summary',state:'complete',text:'读完了，这次不用回',created_at:'2026-10-13T12:00:01Z',updated_at:'2026-10-13T12:00:03Z'}],tools:[]}):undefined)
+  try{
+    const ids=()=>h.client.snapshot.messages.map(m=>m.id)
+    assert.deepEqual(ids(),['owner-noop','silent:'+turnId,'owner-answered','reply'])
+    const silent=h.client.snapshot.messages[1]!
+    assert.equal(silent.role,'ai');assert.equal(silent.silent,true);assert.equal(silent.turnId,turnId);assert.equal(silent.pending,undefined)
+    await h.client.loadTurnDetails(turnId)
+    assert.ok(h.calls.some(call=>String(call.url).includes('/turns/'+turnId+'/reasoning')))
+    assert.deepEqual(h.client.snapshot.messages[1]!.steps?.map(s=>s.text),['读完了，这次不用回'])
+    assert.equal(h.client.snapshot.messages[3]!.silent,undefined)
+    // 按日期查看时只装了一天，跨零点的回复和「没回」分不清，所以不补占位行
+    assert.ok(await h.client.jumpToDate('2026-10-13'))
+    assert.deepEqual(ids(),['owner-noop','owner-answered','reply'])
+  }finally{h.client.stop()}
+})
+
+test('进行中的回合结束而他没说话：等待占位换成承载本轮思考的占位行',async()=>{
+  const turnId='live-noop-turn'
+  const owner={...dto('owner-live','（她的话）'),sequence:1,turn_id:turnId,reply_status:{state:'running',attempt_id:'a1',can_retry:false,reason:'RETRY_NOT_FAILED'}}
+  const h=await setup(url=>url.includes('/messages?')?Response.json({messages:[owner],event_cursor:10,active_turns:[{turn_id:turnId,state:'running'}]}):undefined)
+  try{
+    const ids=()=>h.client.snapshot.messages.map(m=>m.id)
+    assert.deepEqual(ids(),['owner-live','pending:'+turnId])
+    h.client.handleEvent({kind:'turn.completed',sequence:11,turn_id:turnId,attempt_id:'a1'})
+    assert.deepEqual(ids(),['owner-live','silent:'+turnId])
+    assert.equal(h.client.snapshot.messages[1]!.silent,true)
   }finally{h.client.stop()}
 })
 
@@ -504,6 +654,32 @@ test('one reply keeps live reasoning, media and text when an earlier detail read
     assert.equal(reads,1)
   } finally { h.client.stop() }
 })
+
+test('历史加载使用已核对的显示正文', async () => {
+  const raw = dto('reply','实发文字。\n\n重复台词[语音消息：本条无转写，原音频已保留]');
+  const h = await setup((url,init) => {
+    if(url.includes('/messages') && init?.method !== 'POST') return Response.json({
+      messages:[{...raw,speaker:'assistant',display_content:'实发文字。'}],has_more:false});
+  });
+  try { assert.equal(h.client.snapshot.messages.find(m=>m.id==='reply')?.text,'实发文字。'); }
+  finally { h.client.stop(); }
+});
+
+test('默认声音设置只显示可用本地配方，选定后读取真实回执', async () => {
+  let selected = 'sample-1';
+  const h = await setup((url,init) => {
+    if (url.endsWith('/voice/profiles')) return Response.json({defaultProfileId:selected, profiles:[
+      {id:'legacy',provider:'volc',has_recipe:false}, {id:'sample-2',display_name:'第二版',provider:'local',has_recipe:true}]});
+    if (url.endsWith('/voice/profiles/sample-2/default') && init?.method==='POST') {
+      selected='sample-2';return Response.json({default_profile_id:selected,version:1});
+    }
+  });
+  try {
+    assert.deepEqual(await h.client.voiceProfiles(),{defaultProfileId:'sample-1',choices:[{id:'sample-2',name:'第二版'}]});
+    assert.equal((await h.client.setDefaultVoice('sample-2')).default_profile_id,'sample-2');
+    assert.equal((await h.client.voiceProfiles()).defaultProfileId,'sample-2');
+  } finally { h.client.stop(); }
+});
 
 test('text, voice and a later text revision retain publication order and original selection anchors', async () => {
   const {replyContent} = await import('../../apps/web/react/src/chat-rows.ts')

@@ -1,4 +1,4 @@
-import { coverageRanges } from '../memory-surfacing/window-coverage.ts';
+import { coverageRanges, diaryCoverage } from '../memory-surfacing/window-coverage.ts';
 import type { CoverageRange } from '../capabilities/contracts.ts';
 import { sha256Hex } from '../util/id.ts';
 import { speakerLabelsFromConfig } from '../identity/speaker-labels.ts';
@@ -8,7 +8,7 @@ import { speakerLabelsFromConfig } from '../identity/speaker-labels.ts';
 // 开窗"运行中事项"片段（宿主用户 2026-11-07 裁定：开窗定格、随开窗包冻结、预算 3 条、
 // 近期引用热度排序）：与 B 段同生命周期缓存（同 transferPending/delete），独立取数，
 // 失败冻结为空（每窗一次告警，不阻塞开窗）。
-import { bootstrapCall, completeBootstrapPages, completeMemoryDayPages, BootstrapPagingError, globalBootstrapFailure, retryableBootstrapFailure, type BootstrapGap } from '../integrations/mariposa/bootstrap-pages.ts';
+import { bootstrapCall, completeBootstrapPages, completeMemoryDayPages, completeDiaryPages, BootstrapPagingError, globalBootstrapFailure, retryableBootstrapFailure, type BootstrapGap } from '../integrations/mariposa/bootstrap-pages.ts';
 import { renderEpisodeFragment, EPISODE_FRAGMENT_BUDGET, type FragmentEpisode } from './episode-fragment.ts';
 import type { SupervisorDeps } from './supervisor.ts';
 
@@ -136,7 +136,7 @@ export class WindowBootstrapMachine {
     const startedAt = performance.now();
     const moodBudgetMs = (): number => Math.max(0, Math.floor(BOOTSTRAP_DEADLINE_MS - (performance.now() - startedAt) - 1700));
     const dedupeKey = `bootstrap:${windowId}`;
-    const UNAVAILABLE_TEXT = 'Mariposa开窗资料未取得，I、计划及记忆资料状态未知；不表示记忆不存在';
+    const UNAVAILABLE_TEXT = 'Mariposa开窗资料未取得，I、计划、日记及记忆资料状态未知；不表示记忆不存在';
     const report = (gaps: BootstrapGap[], code = 'BOOTSTRAP_UNAVAILABLE'): void => {
       const unavailable = gaps.length === 0;
       const critical = unavailable || gaps.some(gap => gap.section === 'i');
@@ -144,6 +144,8 @@ export class WindowBootstrapMachine {
         ? UNAVAILABLE_TEXT
         : gaps.some(gap => gap.section === 'i')
           ? 'I 当前的话未全载；其他已复核资料已保留，本次资料不完整'
+          : gaps.some(gap => gap.section === 'diaries')
+            ? '携带的日记未全载；其他已复核资料已保留'
           : gaps.some(gap => gap.section === 'memory_days')
             ? '近三天的记忆未全载；其他已复核资料已保留'
             : '部分开窗资料未全载；失败的心情全文未注入，其他已复核资料已保留';
@@ -230,15 +232,25 @@ export class WindowBootstrapMachine {
           signal: lifetime, deadline: Math.min(performance.now() + 2000, startedAt + BOOTSTRAP_DEADLINE_MS - 3400),
         });
         if (bucketPages.gap) gaps.push(bucketPages.gap);
+        const diaryPages = await completeDiaryPages(mc, first.diaries, snapId, {
+          signal: lifetime, deadline: Math.min(performance.now() + 1500, startedAt + BOOTSTRAP_DEADLINE_MS - 2500),
+        });
+        if (diaryPages.gap) gaps.push(diaryPages.gap);
+        const diaryItems = diaryPages.items.map(item => ({ ...item }));
         // —— 事件/我们的话（每桶独立局部缺口；全局失败上抛整包重建）——
         const dayItems = ((bucketPages.data?.items ?? []) as Array<Record<string, unknown>>).map(item => ({ ...item }));
-        const readTextSection = async (item: Record<string, unknown>, field: 'event_text' | 'our_words'): Promise<void> => {
+        const readTextSection = async (item: Record<string, unknown>, field: 'event_text' | 'our_words' | 'mood'): Promise<void> => {
           const memId = item.memory_id;
-          const curKey = `${field}_next`; const truncKey = `${field}_truncated`; const totalKey = field === 'event_text' ? 'event_text_total_chars' : 'our_words_total_items';
+          const curKey = `${field}_next`; const truncKey = `${field}_truncated`; const totalKey = field === 'our_words' ? 'our_words_total_items' : field + '_total_chars';
+          const label = { event_text: '事件正文', our_words: '我们的话', mood: '日记心情' }[field];
+          const noteGap = (reason: string) => {
+            const note = '[' + label + '分节未全载（' + reason + '）]';
+            item.__bootNote = [item.__bootNote, note].filter(Boolean).join(' ');
+          };
           let cur = item[curKey] as Record<string, unknown> | undefined | null;
           if (item[truncKey] === true && cur == null) {
             gaps.push({ section: field, ...(typeof memId === 'string' ? { memoryId: memId } : {}), code: 'BOOTSTRAP_CURSOR_MISSING', retryable: false });
-            item.__bootNote = `[${field === 'event_text' ? '事件正文' : '我们的话'}分节未全载（续取游标缺失）]`;
+            noteGap('续取游标缺失');
             delete item[truncKey];
             return;
           }
@@ -251,10 +263,10 @@ export class WindowBootstrapMachine {
               return bootstrapCall(sg => mc.bootstrapNext(snapId!, cursor, 'memory_item', sg),
                 { signal: lifetime, timeoutMs: Math.min(1500, remaining), section: field });
             };
-            if (field === 'event_text') {
-              let text = typeof item.event_text === 'string' ? item.event_text : '';
+            if (field !== 'our_words') {
+              let text = typeof item[field] === 'string' ? item[field] : '';
               let loaded = Array.from(text).length;
-              const total0 = item.event_text_total_chars;
+              const total0 = item[totalKey];
               let total = typeof total0 === 'number' && Number.isSafeInteger(total0) ? total0 : null;
               const seen = new Set<number>();
               let guard = 0;
@@ -264,7 +276,7 @@ export class WindowBootstrapMachine {
                 seen.add(cur.offset);
                 const page = await nextPage(cur);
                 if (page.snapshot_id !== snapId || page.section !== 'memory_item' || page.memory_id !== memId || page.field !== field) throw new BootstrapPagingError('BOOTSTRAP_RESOURCE_MISMATCH', field);
-                if (field === 'event_text' && (typeof page.offset !== 'number' || page.offset !== loaded)) throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
+                if (typeof page.offset !== 'number' || page.offset !== loaded) throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
                 if (page.instruction_authority !== 'none' || page.content_role !== 'bootstrap_memory_package') throw new BootstrapPagingError('BOOTSTRAP_AUTHORITY_INVALID', field);
                 if (typeof page.content !== 'string' || page.content.length === 0) throw new BootstrapPagingError('BOOTSTRAP_NO_PROGRESS', field);
                 if (typeof page.total_chars !== 'number' || !Number.isSafeInteger(page.total_chars) || (total != null && page.total_chars !== total)) throw new BootstrapPagingError('BOOTSTRAP_TOTAL_MISMATCH', field);
@@ -284,57 +296,70 @@ export class WindowBootstrapMachine {
                 cur = upcoming;
               }
               if (total != null && loaded !== total) throw new BootstrapPagingError('BOOTSTRAP_INCOMPLETE', field);
-              item.event_text = text;
+              item[field] = text;
               delete item[curKey]; delete item[truncKey];
             } else {
-              const groups = Array.isArray(item.our_words) ? (item.our_words as Array<{ speaker?: string; texts?: unknown[] }>) : [];
-              let flat: Array<{ speaker?: string; text: string }> = [];
+              type Word = { speaker?: string; text: string };
+              const flatten = (raw: unknown): Word[] => {
+                if (!Array.isArray(raw)) throw new BootstrapPagingError('BOOTSTRAP_SHAPE_INVALID', field);
+                return raw.flatMap(g => {
+                  if (!g || typeof g !== 'object' || !Array.isArray(g.texts)
+                    || g.texts.some((text: unknown) => typeof text !== 'string')) throw new BootstrapPagingError('BOOTSTRAP_SHAPE_INVALID', field);
+                  return g.texts.map((text: string) => ({ speaker: g.speaker, text }));
+                });
+              };
+              let flat = flatten(item.our_words ?? []);
               const wordRanges = coverageRanges(item.our_words_coverage);
-              for (const g of groups) {
-                if (!g || typeof g !== 'object') throw new BootstrapPagingError('BOOTSTRAP_SHAPE_INVALID', field);
-                if (g.texts !== undefined && !Array.isArray(g.texts)) throw new BootstrapPagingError('BOOTSTRAP_SHAPE_INVALID', field);
-                for (const wt of g.texts ?? []) {
-                  if (typeof wt !== 'string') throw new BootstrapPagingError('BOOTSTRAP_SHAPE_INVALID', field);
-                  flat.push({ speaker: g.speaker, text: wt });
-                }
-              }
               const total0 = item.our_words_total_items;
               let total = typeof total0 === 'number' && Number.isSafeInteger(total0) ? total0 : null;
-              const seenIdx = new Set<number>();
-              let itemOffset = flat.length;
-              const cursor0 = cur as { item_offset?: unknown; char_offset?: unknown };
-              if (cursor0.item_offset !== itemOffset || cursor0.char_offset !== 0) throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
+              // M's coordinates count individual words, not speaker groups.
+              // A nonzero char_offset points inside the last loaded word.
+              const position = (cursor: Record<string, unknown>, words: Word[]) => {
+                const i = cursor.item_offset, c = cursor.char_offset;
+                if (cursor.memory_id !== memId || cursor.field !== field
+                  || typeof i !== 'number' || !Number.isSafeInteger(i) || i < 0
+                  || typeof c !== 'number' || !Number.isSafeInteger(c) || c < 0
+                  || i !== words.length - (c > 0 ? 1 : 0)
+                  || c > 0 && c !== Array.from(words.at(-1)?.text ?? '').length) {
+                  throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
+                }
+                return { i, c, key: `${i}:${c}` };
+              };
+              const seen = new Set<string>();
               let guard = 0;
               while (cur != null && guard < 64) {
                 guard++;
-                const co = cur as { item_offset?: unknown; char_offset?: unknown };
-                if (typeof co.item_offset !== 'number' || co.item_offset !== itemOffset || typeof co.char_offset !== 'number' || seenIdx.has(co.item_offset)) throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
-                seenIdx.add(co.item_offset);
+                const from = position(cur, flat);
+                if (seen.has(from.key)) throw new BootstrapPagingError('BOOTSTRAP_CURSOR_REPEATED', field);
+                seen.add(from.key);
                 const page = await nextPage(cur);
                 if (page.snapshot_id !== snapId || page.section !== 'memory_item' || page.memory_id !== memId || page.field !== field) throw new BootstrapPagingError('BOOTSTRAP_RESOURCE_MISMATCH', field);
+                if (page.item_offset !== from.i || page.char_offset !== from.c) throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
                 if (page.instruction_authority !== 'none' || page.content_role !== 'bootstrap_memory_package') throw new BootstrapPagingError('BOOTSTRAP_AUTHORITY_INVALID', field);
-                wordRanges.push(...coverageRanges(page.coverage_ranges));
-                if (!Array.isArray(page.items) || page.items.length === 0) throw new BootstrapPagingError('BOOTSTRAP_NO_PROGRESS', field);
-                for (const g of page.items as Array<{ speaker?: string; texts?: unknown[] }>) {
-                  for (const wt of g?.texts ?? []) {
-                    if (typeof wt !== 'string') throw new BootstrapPagingError('BOOTSTRAP_SHAPE_INVALID', field);
-                    flat.push({ speaker: g.speaker, text: wt });
-                  }
+                const parts = flatten(page.items);
+                if (!parts.length || parts.some(word => !word.text.length)) throw new BootstrapPagingError('BOOTSTRAP_NO_PROGRESS', field);
+                if (typeof page.total_items !== 'number' || !Number.isSafeInteger(page.total_items)
+                  || page.total_items < 1 || total != null && page.total_items !== total) throw new BootstrapPagingError('BOOTSTRAP_TOTAL_MISMATCH', field);
+                const nextFlat = [...flat];
+                if (from.c > 0) {
+                  const previous = nextFlat.at(-1)!;
+                  if (previous.speaker !== parts[0]!.speaker) throw new BootstrapPagingError('BOOTSTRAP_RESOURCE_MISMATCH', field);
+                  nextFlat[nextFlat.length - 1] = { ...previous, text: previous.text + parts[0]!.text };
                 }
-                itemOffset += page.items.length;
-                if (typeof page.total_items === 'number' && Number.isSafeInteger(page.total_items)) {
-                  if (total != null && page.total_items !== total) throw new BootstrapPagingError('BOOTSTRAP_TOTAL_MISMATCH', field);
-                  total = page.total_items;
-                }
-                if (total != null && itemOffset > total) throw new BootstrapPagingError('BOOTSTRAP_TOTAL_MISMATCH', field);
+                nextFlat.push(...parts.slice(from.c > 0 ? 1 : 0));
+                if (nextFlat.length > page.total_items) throw new BootstrapPagingError('BOOTSTRAP_TOTAL_MISMATCH', field);
                 if (!Object.hasOwn(page, 'next_cursor')) throw new BootstrapPagingError('BOOTSTRAP_CURSOR_MISSING', field);
                 const upcoming = page.next_cursor as Record<string, unknown> | null;
                 if (upcoming != null) {
-                  const u = upcoming as { item_offset?: unknown; char_offset?: unknown };
-                  if (u.item_offset !== itemOffset || u.char_offset !== 0) throw new BootstrapPagingError('BOOTSTRAP_OFFSET_MISMATCH', field);
-                } else if (total != null && itemOffset !== total) throw new BootstrapPagingError('BOOTSTRAP_INCOMPLETE', field);
+                  const to = position(upcoming, nextFlat);
+                  if (to.i < from.i || to.i === from.i && to.c <= from.c || seen.has(to.key)) throw new BootstrapPagingError('BOOTSTRAP_CURSOR_REPEATED', field);
+                } else if (nextFlat.length !== page.total_items) throw new BootstrapPagingError('BOOTSTRAP_INCOMPLETE', field);
+                flat = nextFlat;
+                total = page.total_items;
+                wordRanges.push(...coverageRanges(page.coverage_ranges));
                 cur = upcoming;
               }
+              if (cur != null) throw new BootstrapPagingError('BOOTSTRAP_MEMORY_ITEM_PAGE_LIMIT', field);
               // 重组为分组形状（渲染层沿用分组）
               const regrouped: Array<{ speaker?: string; texts: string[] }> = [];
               for (const w of flat) {
@@ -351,14 +376,18 @@ export class WindowBootstrapMachine {
             if (globalBootstrapFailure(err)) throw err;
             gaps.push({ section: field, ...(typeof memId === 'string' ? { memoryId: memId } : {}), code: err.code, retryable: retryableBootstrapFailure(err) || err.code === 'BOOTSTRAP_MEMORY_ITEM_TIME_LIMIT' });
             // 续取失败：保留已载前缀+如实披露游标（不静默当全文）；初值本就缺段则只留披露行
-            const nextKey = field === 'event_text' ? 'event_text_next' : 'our_words_next';
-            item.__bootNote = `[${field === 'event_text' ? '事件正文' : '我们的话'}分节未全载（${nextKey} 续取未完成）]`;
+            noteGap(curKey + ' 续取未完成');
             delete item[curKey]; delete item[truncKey];
           }
         };
-        for (const item of dayItems) {
+        for (const item of [...diaryItems, ...dayItems]) {
+          const before = gaps.length;
           await readTextSection(item, 'event_text');
           await readTextSection(item, 'our_words');
+          if (diaryItems.includes(item)) await readTextSection(item, 'mood');
+          if (gaps.length > before && diaryItems.includes(item)) {
+            gaps.push({ section: 'diaries', memoryId: String(item.memory_id), code: 'BOOTSTRAP_DIARY_INCOMPLETE', retryable: gaps[before]?.retryable ?? false });
+          }
         }
         // —— 心情（可选段：剩余时间-1700ms 预算；先终验后心情也依此预算让位）——
         const moodPkt = { ...first, memory_days: bucketPages.data && { ...bucketPages.data, items: dayItems } };
@@ -397,6 +426,28 @@ export class WindowBootstrapMachine {
         // 包4 §6.2：our_words 行首署名用身份配置的双方真实姓名（旧「他/她」
         // 代词退役）；our_words speaker 域为 jiaming/qiaosheng，其余值沿用旧行为。
         const wordLabels = speakerLabelsFromConfig(d.config);
+        if (diaryItems.length > 0) {
+          seg.push('', '携带的日记', '这些是你们选中带入本窗口的日记（含标题、写入日期、心情、正文和我们的话）。写入日期是实际落笔日期。日记不参与召回，可用 diary_read 翻阅、diary_write 修改自己的日记、diary_pin 选择或取消下次开窗携带、diary_delete 管理删除。');
+          for (const item of diaryItems) {
+            const author = item.author ?? item.authored_by;
+            const label = author === 'jiaming' ? wordLabels.assistant : author === 'qiaosheng' ? wordLabels.owner : '作者未记录';
+            seg.push('', String(item.original_title ?? ''),
+              `${label} · 写入日期 ${String(item.written_date ?? '未记录')}${typeof item.mood === 'string' && item.mood.trim() ? ` · 心情：${item.mood.trim()}` : ''}`,
+              `日记 ID ${String(item.memory_id)}${typeof item.version === 'number' ? ` · 版本 ${item.version}` : ''}`);
+            if (typeof item.event_text === 'string') {
+              seg.push(item.event_text);
+              deliveredRanges.push(...diaryCoverage('pin', item.memory_id, item.version, item.event_text));
+            }
+            const groups = Array.isArray(item.our_words) ? item.our_words as Array<{ speaker?: string; texts?: unknown[] }> : [];
+            for (const group of groups) for (const text of group.texts ?? []) {
+              if (typeof text === 'string') seg.push(`${group.speaker === 'jiaming' ? wordLabels.assistant : group.speaker === 'qiaosheng' ? wordLabels.owner : '未标注说话人'}：${text}`);
+            }
+            if (typeof item.__bootNote === 'string') seg.push(item.__bootNote);
+          }
+        }
+        if (gaps.some(gap => gap.section === 'diaries')) {
+          seg.push(`[携带的日记未全载（已载 ${diaryItems.length}/${diaryPages.total} 条）；可用 diary_read 翻阅。]`);
+        }
         const memoryDays = data.memory_days as { items?: Array<Record<string, unknown>>; dates?: unknown; next_cursor?: unknown; total_in_window?: unknown } | undefined;
         const days = memoryDays?.items ?? [];
         const byDate = new Map<string, Array<Record<string, unknown>>>();

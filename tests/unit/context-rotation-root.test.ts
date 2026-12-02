@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assembleTestTools, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
+import { assembleTestTools, legacyRotationLimit, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -56,14 +56,15 @@ function dsTransport(seen: Array<Record<string, unknown>>, failOnce = false): Or
 const T0 = '2026-10-01T08:00:00+08:00';
 const T1 = '2026-10-01T09:00:00+08:00';
 
-function compose(root: string, transport: OrTransport, mariposa: MariposaTransport | null = null, configOver: Record<string, unknown> = {}) {
+function compose(root: string, transport: OrTransport, mariposa: MariposaTransport | null = null, configOver: Record<string, unknown> & { dialogueTokens?: number } = {}) {
   writeApprovedIdentity(root);
+  const { dialogueTokens, ...overrides } = configOver;
   const config = buildConfig({
     ...readyRuntimePatch(),
     runtime: { ...readyRuntimePatch().runtime, provider: 'deepseek' },
     deepseek: { model: MODEL },
     reminders: { enabled: false },
-    ...configOver,
+    ...overrides,
   });
   const paths = buildPaths(root);
   const db = openDatabase(path.join(root, 'data'));
@@ -80,7 +81,8 @@ function compose(root: string, transport: OrTransport, mariposa: MariposaTranspo
   const reviews = new RotationReviewService(db);
   const checkpoint = new HoldCheckpointService(db);
   const mc = mariposa ? new MariposaClient({ transport: mariposa }) : null;
-  const { tools: tools } = assembleTestTools({ db: db, mariposa: mc ?? new MariposaClient({ transport: async () => ({ ok: false, code: 'CAPABILITY_NOT_FOUND', httpStatus: 404 }) }), reviews: reviews, checkpoint: checkpoint });
+  const { tools, registry } = assembleTestTools({ db: db, mariposa: mc ?? new MariposaClient({ transport: async () => ({ ok: false, code: 'CAPABILITY_NOT_FOUND', httpStatus: 404 }) }), reviews: reviews, checkpoint: checkpoint });
+  if (dialogueTokens !== undefined) config.windows.soft_limit_tokens = legacyRotationLimit(registry, config.deepseek.estimate_chars_per_token, dialogueTokens);
   const runner = config.runtime.provider === 'openrouter' ? new OpenRouterRunner({ providerOnly: ['anthropic'], allowFallbacks: false, requireParameters: true, retryMax: 0 }, transport) : new DeepSeekRunner({ retryMax: 0 }, transport);
   const supervisor = new TurnSupervisor({bootstrap: new MariposaClient({ transport: mariposa }), // S18：显式 BootstrapPort（原经 tools.mariposaClient 隐式取得）
      db, config, messages, events, identity, capabilities: new CapabilityMatrix(config), runnerSelection: { status: 'ok', runner }, reasoning: new ReasoningService(db, events), usage: new UsageCollector(db), routing, windows, logger, tools, reviews, checkpoint, trajectory, selections });
@@ -152,7 +154,7 @@ test('R05/R06: capacity intent survives reconstruction and confirmation still di
     return { status: 200, headers: new Map(), body: frameStream(body) };
   };
   const root = tempRoot('root-capacity-');
-  const options = { reminders: { enabled: true }, windows: { soft_limit_tokens: 29_800 /* 2026-11-20 同步业务工具字段后，首轮可发且长输入越线。 */ /* 包4 2026-11-18：legacy 线上目录净变化（-memory_source_bind、conversation_read/episode/words 锚点合同扩展）——实测首轮≈28.4k，软线平移至首轮之上 */ /* Codex P2-1：里程碑文案 +50B≈+80 token 平移 */ /* 包2 DBG-04：锚点参数目录 +722B≈+400 token 平移 */ /* 包2批A：+memory_update 目录 +1361B≈+780 token 平移 */ /* 2026-11-15 包1：目录 +2059B≈+572 token 平移 */ /* 2026-11-09 R5 重标定：+content_album_entry_write 目录底座 +1285B≈+356 token——首轮之上、长输入之下，相对位不变 */ /* 2026-11-08 相册整改三批重标定：目录再增（archives_search 等）——首轮之上、长输入之下，相对位不变 */ /* 裁定②1024：统一口径后实测首轮工作集≈20.7k（含冻结目录）——软线置于首轮之上、第二条(+≈4.8k)之下，原相对位不变 */ } };
+  const options = { reminders: { enabled: true }, dialogueTokens: 560 };
   let ctx = compose(root, transport, null, options);
   await say(ctx, 'first synthetic', 'a', T0);
   const pending = await say(ctx, 'capacity payload '.repeat(400), 'b', T1);
@@ -173,7 +175,7 @@ test('R05/R06: capacity intent survives reconstruction and confirmation still di
 
 test('R14/R15: failed atomic switch does not consume selection or resume pending input; retry resumes exactly once', async () => {
   const seen: Array<Record<string, unknown>> = [];
-  const ctx = compose(tempRoot('root-failure-'), dsTransport(seen), null, { windows: { soft_limit_tokens: 29_800 /* 2026-11-20 同步业务工具字段后，首轮可发且长输入越线。 */ /* 包4 2026-11-18：legacy 线上目录净变化（-memory_source_bind、conversation_read/episode/words 锚点合同扩展）——实测首轮≈28.4k，软线平移至首轮之上 */ /* Codex P2-1：里程碑文案 +50B≈+80 token 平移 */ /* 包2 DBG-04：锚点参数目录 +722B≈+400 token 平移 */ /* 包2批A：+memory_update 目录 +1361B≈+780 token 平移 */ /* 2026-11-15 包1：目录 +2059B≈+572 token 平移 */ /* 2026-11-09 R5 重标定：+content_album_entry_write 目录底座 +1285B≈+356 token——首轮之上、长输入之下，相对位不变 */ /* 2026-11-08 相册整改三批重标定：目录再增（archives_search 等）——首轮之上、长输入之下，相对位不变 */ /* 裁定②1024：统一口径后实测首轮工作集≈20.7k（含冻结目录）——软线置于首轮之上、第二条(+≈4.8k)之下，原相对位不变 */ } });
+  const ctx = compose(tempRoot('root-failure-'), dsTransport(seen), null, { dialogueTokens: 560 });
   await say(ctx, 'first', 'a', T0);
   const old = ctx.windows.activeWindow('c1')!;
   const pending = await say(ctx, 'capacity payload '.repeat(400), 'b', T1);
@@ -295,7 +297,7 @@ test('R12/R17: manual bypasses failed review limit but verifies unknown hold usi
 
 test('R15: crash after switch before requeue recovers from consumed selection without another rotation', async () => {
   const seen: Array<Record<string, unknown>> = [];
-  const ctx = compose(tempRoot('root-requeue-'), dsTransport(seen), null, { windows: { soft_limit_tokens: 29_800 /* 2026-11-20 同步业务工具字段后，首轮可发且长输入越线。 */ /* 包4 2026-11-18：legacy 线上目录净变化（-memory_source_bind、conversation_read/episode/words 锚点合同扩展）——实测首轮≈28.4k，软线平移至首轮之上 */ /* Codex P2-1：里程碑文案 +50B≈+80 token 平移 */ /* 包2 DBG-04：锚点参数目录 +722B≈+400 token 平移 */ /* 包2批A：+memory_update 目录 +1361B≈+780 token 平移 */ /* 2026-11-15 包1：目录 +2059B≈+572 token 平移 */ /* 2026-11-09 R5 重标定：+content_album_entry_write 目录底座 +1285B≈+356 token——首轮之上、长输入之下，相对位不变 */ /* 2026-11-08 相册整改三批重标定：目录再增（archives_search 等）——首轮之上、长输入之下，相对位不变 */ /* 裁定②1024：统一口径后实测首轮工作集≈20.7k（含冻结目录）——软线置于首轮之上、第二条(+≈4.8k)之下，原相对位不变 */ } });
+  const ctx = compose(tempRoot('root-requeue-'), dsTransport(seen), null, { dialogueTokens: 560 });
   await say(ctx, 'first', 'a', T0);
   const pending = await say(ctx, 'capacity payload '.repeat(400), 'b', T1);
   ctx.db.exec("CREATE TRIGGER crash_requeue BEFORE UPDATE OF state ON attempts WHEN OLD.state='blocked' AND NEW.state='pending' BEGIN SELECT RAISE(ABORT, 'crash after switch'); END");

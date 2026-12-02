@@ -9,6 +9,32 @@ import { SubscriptionAccessRunner } from '../../runtime/subscription-access.ts';
 
 /** 运行时设置组：GET/PUT /api/v1/runtime-settings。 */
 export async function handleRuntimeSettingsRoutes(req: IncomingMessage, res: ServerResponse, d: RequestDeps, route: string): Promise<void> {
+// A live consent request is attached to the current execution. Reconnecting clients
+// receive its current snapshot, never an earlier approval or a replay of chat content.
+if (route === 'GET /api/v1/openrouter-consent' || route === 'POST /api/v1/openrouter-consent') {
+  const consent = d.runnerSelection.status === 'ok' && d.runnerSelection.runner instanceof SubscriptionAccessRunner
+    ? d.runnerSelection.runner.consent : null;
+  if (req.method === 'POST') {
+    const body = await readJson(req, d) as { id?: unknown; choice?: unknown } | null;
+    if (!body || typeof body.id !== 'string' || (body.choice !== 'allow' && body.choice !== 'decline')) {
+      return json(res, 400, { error: { code: 'INVALID_CONSENT', message: '请选择允许或拒绝本次请求。' } });
+    }
+    if (!consent?.decide(body.id, body.choice === 'allow')) {
+      return json(res, 409, { error: { code: 'CONSENT_EXPIRED', message: '本次请求已结束或已处理。' } });
+    }
+    return json(res, 200, { resolved: true });
+  }
+  if (!consent) { res.writeHead(204); res.end(); return; }
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
+  const send = () => {
+    if (!res.destroyed && !res.write('data: ' + JSON.stringify(consent.current) + '\n\n')) res.destroy();
+  };
+  const unsubscribe = consent.subscribe(send);
+  const heartbeat = setInterval(() => { if (!res.write(': ping\n\n')) res.destroy(); }, 15000);
+  res.once('close', () => { clearInterval(heartbeat); unsubscribe(); });
+  send();
+  return;
+}
 // —— 2026-10-08 她裁定：聊天窗换模型/推理等级 ——
 const rtGet = route === 'GET /api/v1/runtime-settings';
 if (rtGet) {

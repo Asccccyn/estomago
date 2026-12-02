@@ -19,6 +19,26 @@ import { HoldCheckpointService } from '../../apps/host/src/memory/hold-checkpoin
 
 const CTX = { roomId: 'c1', windowId: 'w1', turnId: 't1', purpose: 'chat', activeReviewId: null, seenSequence: 1, seenMessages: [], requestId: 'req-1' } as const;
 
+import { WishstarService } from '../../apps/host/src/modules/wishstar/service.ts';
+
+test('读通知使用当前工具调用的稳定身份：重投同一页，同轮第二次主动读取使用新键', async () => {
+  const keys: string[] = [];
+  const pages = new Map<string, number>();
+  const service = new WishstarService({ wishstar: { async forward(method, path, _body, key) {
+    assert.equal(method, 'POST');
+    assert.equal(path, '/api/notifications/consume');
+    assert.ok(key);
+    keys.push(key);
+    if (!pages.has(key)) pages.set(key, pages.size + 1);
+    return { status: 200, body: { items: [{ title: '第' + pages.get(key) + '页' }], unread_count: 0, consumed: 1 } };
+  } } });
+  const run = (id: string, req: string) => service.wishstarTool('wishstar_notifications', {}, { ...CTX, toolCallId:id, requestId:req });
+  const first = await run('call_a','req_1'), retry = await run('call_a','req_2'), next = await run('call_b','req_2');
+  assert.deepEqual(first.output,retry.output);
+  assert.notDeepEqual(next.output,retry.output);
+  assert.equal(keys[0],keys[1]);assert.notEqual(keys[1],keys[2]);
+});
+
 type ForwardCall = { method: string; path: string; body?: Record<string, unknown>; idempotencyKey?: string };
 
 function makeTools(calls: ForwardCall[], respond: (c: ForwardCall) => { status: number; body: Record<string, unknown> }) {
@@ -118,11 +138,11 @@ test('F08 写星新窗只认 text；已冻结旧窗仍按 content 原样写同�
   } finally { db.close(); }
 });
 
-test('wishstar_start_session：路径绑定 special_date_id', async () => {
+test('wishstar_session.start：路径绑定 special_date_id', async () => {
   const calls: ForwardCall[] = [];
   const { tools, db } = makeTools(calls, () => ({ status: 200, body: { id: 'sess_1', status: 'invited' } }));
   try {
-    const out = await tools.execute('wishstar_start_session', { special_date_id: 'sd_79' }, CTX as never);
+    const out = await tools.execute('wishstar_session', { action: 'start', special_date_id: 'sd_79' }, CTX as never);
     assert.equal(out.ok, true);
     assert.equal(calls[0]!.path, '/api/sessions');
     assert.deepEqual(calls[0]!.body, { special_date_id: 'sd_79' });
@@ -164,7 +184,7 @@ test('wishstar_read(what=shared)：转发共同瓶列表，对方写的可见星
 test('错误如实：403 拒绝原样上抛；未配置=INTEGRATION_UNCONFIGURED', async () => {
   const { tools, db } = makeTools([], () => ({ status: 403, body: { detail: '纪念日只能在当天发起' } }));
   try {
-    const out = await tools.execute('wishstar_start_session', { special_date_id: 'sd_x' }, CTX as never);
+    const out = await tools.execute('wishstar_session', { action: 'start', special_date_id: 'sd_x' }, CTX as never);
     assert.equal(out.ok, false);
     assert.equal((out.output as { error_code: string }).error_code, 'WISHSTAR_403');
   } finally { db.close(); }

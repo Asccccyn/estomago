@@ -45,7 +45,11 @@ test('登录后四季主页直接加载全屏画布，聊天与许愿星页面�
   assert.match(html, /\/home\/seasons\.js/);
   assert.match(html, /\/home\/home-navigation\.js/);
   assert.doesNotMatch(html, /<iframe\b/);
-  assert.match(html, /href="\/home\/heartbeat"/);
+  assert.match(html, /<nav id="cat-nav"/);
+  assert.doesNotMatch(html, /position-editor/);
+  assert.doesNotMatch(html, /id="home-heartbeat"/);
+  const seasons = await (await fetch(base + '/home/seasons.js',{headers:{Cookie:cookie}})).text();
+  assert.match(seasons, /name: 'operation', action: 'heartbeat'/);
   const chat = await fetch(base + '/chat', { headers: { Cookie: cookie } });
   assert.equal(chat.status, 200, '/chat');
   assert.match(await chat.text(), /chat-app\.js/);
@@ -60,6 +64,21 @@ test('登录后四季主页直接加载全屏画布，聊天与许愿星页面�
   assert.equal(wishes.status, 200, '/wishstar');
   assert.match(await wishes.text(), /许愿星/);
 });
+test('两条日历入口打开同一个四季画面，日记深链与日详情继续走真实记录页', async () => {
+  for (const route of ['/home/calendar.html', '/home/feature.html?feature=calendar&season=summer']) {
+    const html = await (await fetch(base + route, {headers: {Cookie: cookie}})).text();
+    assert.match(html, /id="field"/);
+    assert.match(html, /type="module" src="\/home\/grove\/main.js"/);
+    assert.match(html, /id="record-link"/);
+  }
+  for (const route of ['/home/calendar.html?tab=diary&entry=test','/home/feature.html?feature=calendar&tab=diary&approval=test','/home/calendar-records.html?date=2026-11-27']) {
+    const html = await (await fetch(base + route,{headers:{Cookie:cookie}})).text();
+    assert.match(html,/id="diary-items"/);
+    assert.match(html,/id="sections"/);
+    assert.match(html,/id="record-date"/);
+    assert.doesNotMatch(html,/id="grid"/);
+  }
+});
 test('所有主页白名单资源可取，未知文件及目录逃逸被拒绝', async () => {
   for (const [route, asset] of HOME_STATIC_FILES) {
     const response = await fetch(base + route, { headers: { Cookie: cookie } });
@@ -67,7 +86,7 @@ test('所有主页白名单资源可取，未知文件及目录逃逸被拒绝',
     assert.equal(response.headers.get('content-type'), asset.type);
     assert.ok((await response.arrayBuffer()).byteLength > 0, route);
   }
-  for (const route of ['/home/README.md', '/home/config/auth.token', '/home/%2e%2e%2fconfig/auth.token']) {
+  for (const route of ['/home/position-editor.js', '/home/position-editor.css', '/home/app.js', '/home/app.css', '/home/README.md', '/home/config/auth.token', '/home/%2e%2e%2fconfig/auth.token']) {
     const response = await fetch(base + route, { headers: { Cookie: cookie } });
     assert.equal(response.status, 404, route);
   }
@@ -91,6 +110,13 @@ test('所有主页入口通过真实导航脚本跳转，宿主仍可提前接�
     { action: 'album', season: 'summer', target: 'fireflies' },
     { action: 'voice', season: 'winter', target: 'snow-window' },
     { action: 'upstairs', season: 'winter' },
+    { action: 'heartbeat', season: 'spring' },
+    { action: 'reading', season: 'summer' },
+    { action: 'diary', season: 'autumn' },
+    { action: 'radio', season: 'autumn' },
+    { action: 'cinema', season: 'winter' },
+    { action: 'else', season: 'winter' },
+    { action: 'admin', season: 'winter' },
   ];
   const received: unknown[] = [];
   document.addEventListener('home:action', event => received.push((event as CustomEvent).detail));
@@ -102,12 +128,19 @@ test('所有主页入口通过真实导航脚本跳转，宿主仍可提前接�
     '/chat', '/wishstar',
     '/home/feature.html?feature=calendar',
     '/home/feature.html?feature=calendar&season=summer',
-    '/home/feature.html?feature=reading',
+    '/chat?activity=reading',
     '/home/feature.html?feature=anniversaries',
     '/home/moments',
     '/home/album',
     '/home/feature.html?feature=voice',
     '/home/feature.html?feature=upstairs',
+    '/home/heartbeat',
+    '/chat?activity=reading',
+    '/home/feature.html?feature=calendar&tab=diary&season=autumn',
+    '/home/feature.html?feature=radio',
+    '/home/feature.html?feature=cinema',
+    '/home/feature.html?feature=else',
+    '/home/feature.html?feature=admin',
   ];
   assert.deepEqual(routes, expectedRoutes);
 

@@ -6,6 +6,7 @@ import { starReplyOperationId, starWriteOperationId } from '../wishstar/operatio
 import { memoryHoldOperationId } from '../memory/hold-operation-id.ts';
 import { wakeOperationIdentity, type WakeMutation } from '../wake/operation-id.ts';
 import { readHeartbeatProjection } from '../../../../../packages/contracts/src/heartbeat.ts';
+import { sha256Hex } from '../../util/id.ts';
 
 // Invoked only after schema, cancellation, terminal and budget admission. The
 // owner of a business tool opts in and returns its authoritative outcome.
@@ -33,6 +34,13 @@ export function startHeartbeatAction(db: Db, ctx: ToolExecContext, kind: Heartbe
     }
   }
   if (kind === 'memory_hold') action.operationId = memoryHoldOperationId(ctx.turnId ?? ctx.requestId, call);
+  if (kind === 'diary_write' || kind === 'diary_pin' || kind === 'diary_delete') {
+    action.operationId = `es-diary-${sha256Hex(`${kind}:${String(args.action ?? 'pin')}:${String(args.idempotency_key)}`).slice(0, 40)}`;
+  }
+  if (kind === 'diary_delete') {
+    if (args.action === 'withdraw') action.diaryOperation = 'withdraw';
+    if (args.action === 'decide' && (args.decision === 'approve' || args.decision === 'reject')) action.diaryOperation = args.decision;
+  }
   if (kind === 'wake') {
     action.wakeOperation = args.operation as WakeMutation;
     action.operationId = wakeOperationIdentity(ctx.roomId, action.wakeOperation, String(args.operation_id ?? ''));
@@ -61,6 +69,9 @@ export function startHeartbeatAction(db: Db, ctx: ToolExecContext, kind: Heartbe
         .run(JSON.stringify({ ...fact, ...receipt }), run, call);
       return;
     }
+    if (kind === 'diary_delete' && outcome.ok && args.action === 'delete') {
+      fact.diaryOperation = typeof result.request_id === 'string' ? 'request' : 'self_delete';
+    }
     if (typeof result.operation_id === 'string') fact.operationId = result.operation_id;
     if (outcome.ok) fact.status = 'committed';
     else if (result.commit_status === 'committed' || result.saved === true) fact.status = 'partial';
@@ -78,6 +89,9 @@ export function startHeartbeatAction(db: Db, ctx: ToolExecContext, kind: Heartbe
         case 'star_reply': ref('superposition:response', result.id, result.created_at, result.star_id); break;
         case 'star_write': ref('superposition:star', result.id, result.written_at ?? result.created_at); break;
         case 'memory_hold': ref('mariposa:memory', result.memory_id, result.version); break;
+        case 'diary_write':
+        case 'diary_pin':
+        case 'diary_delete': ref('mariposa:diary', result.memory_id, result.version); break;
         case 'post': ref('content:post', result.id, result.revision); break;
         case 'comment': ref('content:comment', result.id, result.revision, result.post_id); break;
         case 'album': ref('content:album', result.id ?? result.album_entry_id, result.revision); break;

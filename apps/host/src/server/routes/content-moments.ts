@@ -50,7 +50,7 @@ type Deps = Pick<RequestDeps, 'contentClient' | 'contentOps' | 'messages' | 'db'
 };
 
 const sourceLabels: Partial<Record<HeartbeatSource['kind'], string>> = {
-  wishstar: '许愿星', memory: '记忆', archive: '存档对话', album: '相册',
+  wishstar: '许愿星', memory: '记忆', diary: '日记', archive: '存档对话', album: '相册',
   moments: '日常', reserved_note: '预留留言',
 };
 
@@ -58,6 +58,7 @@ const actionLabels: Record<HeartbeatAction['kind'], string> = {
   selection: '选号', star_reply: '回应原星', star_write: '写星', star_request: '请求对方开星',
   star_respond: '回应开星请求', star_offer: '递一颗星', star_accept: '收下递来的星',
   memory_hold: '写记忆', memory_update: '修订记忆', relation_link: '建立记忆关系', relation_correct: '订正记忆关系',
+  diary_write: '写或修改日记', diary_pin: '调整日记携带', diary_delete: '处理日记删除',
   anchor_write: '更新我们的锚点', plan_write: '写计划', i_write: '更新 I', post: '发日常',
   comment: '发表评论', album: '收藏图片', creation: '保存作品', image: '生成图片', archive: '保存对话存档',
   wake: '设置自主唤醒', chat: '发送聊天消息',
@@ -85,7 +86,9 @@ function displayActions(actions: readonly HeartbeatAction[]) {
 function actionBlock(action: HeartbeatAction, index: number): ResolvedBlock {
   const label = action.kind === 'wake' && action.wakeOperation ? {
     schedule: '设置自主预约', update: '修改自主预约', cancel: '取消自主预约',
-  }[action.wakeOperation] : actionLabels[action.kind];
+  }[action.wakeOperation] : action.kind === 'diary_delete' && action.diaryOperation ? {
+    self_delete: '删除自己的日记', request: '申请删除日记', approve: '批准删除日记', reject: '拒绝删除日记', withdraw: '撤回日记删除申请',
+  }[action.diaryOperation] : actionLabels[action.kind];
   const verb = action.kind === 'selection' && action.cardNumber ? `选择 ${action.cardNumber} 号牌` : label;
   const phrase = {
     committed: action.kind === 'selection' ? '已选中' : '已完成',
@@ -119,7 +122,7 @@ function contentStatus(result: Awaited<ReturnType<typeof contentForward>>): Reso
   if (result.status === 410) return 'deleted';
   if (result.status === 404 && !result.bodyFailed) {
     const code = String((result.body as { error?: { code?: string } })?.error?.code ?? '').toLowerCase();
-    return code === 'revision_unavailable' ? 'revision_unavailable' : 'deleted';
+    return code === 'revision_unavailable' ? 'revision_unavailable' : 'not_found';
   }
   if (result.status !== 200 || result.bodyFailed) return 'unavailable';
   return (result.body as ContentRow)?.deleted ? 'deleted' : 'available';
@@ -216,18 +219,16 @@ async function displayReference(row: ContentRow, deps: Deps, signal: AbortSignal
     const editPath = sourcePath(source);
     const reserved = source.kind === 'reserved_note';
     const current = editPath && deps.contentClient ? await readSource(deps.contentClient, editPath, signal) : undefined;
-    // A note's author manages it only on the heartbeat page. Read back that
-    // source's current revision without changing the card's observed revision.
+    // A note's author manages it only on the heartbeat page.
     const managed = reserved && current?.status === 'available' && current.row.id === source.id && canEditSource(current.row);
-    const display = managed ? current.row.revision : Number.isSafeInteger(edit?.revision) ? edit!.revision : undefined;
+    const display = current?.status === 'available' && current.row.id === source.id ? current.row.revision : undefined;
     const base: ResolvedBlock = {
       id: 'card', layer: 'main', source_label: `${projection.card.number} 号 · ${sourceLabels[source.kind] ?? '扩展来源'}`,
       status: 'unavailable', editable: false, observed_revision: observed,
       ...(display !== undefined ? { display_revision: display, editor: managed ? ACTOR : edit?.editor } : {}),
       ...(managed ? { management_href: `/home/heartbeat?note=${encodeURIComponent(source.id)}` } : {}),
     };
-    const payload = await deps.heartbeat?.sources.resolve(display === undefined ? source : { ...source, revision: display },
-      projection.conversationId, signal, ACTOR, 'history');
+    const payload = await deps.heartbeat?.sources.resolve(source, projection.conversationId, signal, ACTOR, 'history');
     const editable = !reserved && payload?.status === 'available' && current?.status === 'available' && canEditSource(current.row);
     const block: ResolvedBlock = {
       ...base, status: payload?.status ?? 'unavailable', editable,
@@ -350,6 +351,7 @@ export async function decorateMomentResponse(url: URL, payload: unknown, deps: D
 function sourceUnavailable(status: SourceStatus): ContentWriteResult {
   const states = {
     deleted: [410, 'source_deleted', '对应来源已删除。'],
+    not_found: [404, 'source_not_found', '没有找到对应来源。'],
     forbidden: [403, 'source_forbidden', '当前没有访问这处来源的权限。'],
     revision_unavailable: [404, 'source_revision_unavailable', '对应来源修订不可读。'],
     unavailable: [503, 'source_unavailable', '对应来源暂时不可用。'],
@@ -440,9 +442,10 @@ export async function handleMomentReference(
   if (method !== 'PUT') return fail(405, 'reference_method_invalid', '该操作不可用。');
   if (card.kind === 'reserved_note') return fail(403, 'reserved_note_managed_in_heartbeat', '预留留言只在心跳页面管理。', { management_href: `/home/heartbeat?note=${encodeURIComponent(card.id)}` });
   if (!deps.contentOps) return fail(503, 'content_unavailable', '内容写入暂不可用。');
-  const raw = await readJson(req) as { body?: unknown; asset_ids?: unknown; expected_source_revision?: unknown } | null;
+  const raw = await readJson(req) as { body?: unknown; asset_ids?: unknown; expected_source_revision?: unknown; notify_again?: unknown } | null;
   if (!raw || typeof raw.body !== 'string' || !Number.isSafeInteger(raw.expected_source_revision)
       || typeof raw.expected_source_revision !== 'number' || raw.expected_source_revision <= 0
+      || raw.notify_again !== undefined && typeof raw.notify_again !== 'boolean'
       || (raw.asset_ids !== undefined && (!Array.isArray(raw.asset_ids) || !raw.asset_ids.every(value => typeof value === 'string' && value.length > 0)))) {
     return fail(422, 'invalid_source_edit', '需要正文、有效的源修订号，以及合法的附件列表。');
   }
@@ -458,6 +461,7 @@ export async function handleMomentReference(
   const projectedKey = writeKey(key!, 'projection');
   const payload = {
     body: raw.body,
+    ...(raw.notify_again === true ? { notify_again: true } : {}),
     ...(raw.asset_ids === undefined ? {} : { asset_ids: raw.asset_ids }),
     _moment_ref: { post_id: id, projection_revision: projectionRevision, block_id: 'card' },
   };

@@ -2,9 +2,9 @@ import { canSend, buildOutgoingDraft } from '../../src/composer-logic.js'
 import type { SystemAlert } from './SystemAlerts'
 export type Step = { kind: 'think' | 'tool'; text: string; id?: string; sequence?: number; at?: string; label?: string; state?: 'running' | 'completed' | 'failed' }
 export type Media = { kind: 'voice' | 'image' | 'work'; src: string; text?: string; assetId?: string }
-export type ChatMessage = { id: string; role: 'user' | 'ai'; text: string; time: string; dateKey?: string; dateLabel?: string; tokens?: number; publicationBreaks?: { before_message_id: string; end_char: number }[]; thinkSecs?: number; thinking?: boolean; steps?: Step[]; pending?: boolean; streaming?: boolean; system?: boolean; heartbeat?: boolean; kind?: 'voice' | 'image' | 'work'; src?: string; media?: Media[]; turnId?: string; replyState?: string; canRetry?: boolean; retryReason?: string; canEdit?: boolean; editPending?: boolean; editUnconfirmed?: boolean; lateMedia?: boolean }
-export type Attachment = { id: string; file: Blob; name: string; kind: 'image' | 'voice'; assetId?: string; status: 'uploading' | 'transcribing' | 'ready' | 'failed' | 'uncertain'; error?: string; operationId: string; transcriptionId?: string; busy?: boolean }
-export type WorkItem = { id: string; t: string; d: string; at: string; icon?: string; href?: string }
+export type ChatMessage = { id: string; role: 'user' | 'ai'; text: string; time: string; dateKey?: string; dateLabel?: string; tokens?: number; publicationBreaks?: { before_message_id: string; end_char: number }[]; thinkSecs?: number; thinking?: boolean; steps?: Step[]; pending?: boolean; streaming?: boolean; system?: boolean; heartbeat?: boolean; silent?: boolean; kind?: 'voice' | 'image' | 'work'; src?: string; media?: Media[]; turnId?: string; replyState?: string; canRetry?: boolean; retryReason?: string; canEdit?: boolean; editPending?: boolean; editUnconfirmed?: boolean; lateMedia?: boolean }
+export type Attachment = { id: string; file: Blob; name: string; kind: 'image' | 'voice'; assetId?: string; status: 'uploading' | 'transcribing' | 'ready' | 'failed' | 'uncertain'; error?: string; operationId: string; transcriptionId?: string; busy?: boolean; uploadRejected?: boolean; removal?: 'pending' | 'unconfirmed' }
+export type WorkItem = { id: string; t: string; d: string; at: string; icon?: string; href?: string; imageAuthor?: 'qiaosheng' | 'jiaming' }
 export type ActivityItem = { id: string; at: string; t: string; d: string }
 type Json = Record<string, any>
 // A card drawn while chatting does not turn that ordinary turn into a heartbeat turn.
@@ -42,6 +42,7 @@ const historyDay = (x:string,timezone:string):string => {
   if(!formatter){formatter=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,year:'numeric',month:'2-digit',day:'2-digit'});historyFormatters.set(timezone,formatter)}
   return formatter.format(value)
 }
+const sdkProbeExpired = '本次发送时，Claude SDK 的本机验证已过期。消息已保存，验证恢复后可重试。'
 const retryReasons: Record<string,string> = {
   RETRY_NOT_LATEST:'这条之后已有新消息，仅保存修改，不重新生成后续对话。',
   RETRY_CONVERSATION_BUSY:'当前正在回复，请等本轮结束。',
@@ -144,6 +145,14 @@ export class EstomagoClient {
   private json(method: string, body: unknown, headers: Record<string,string> = {}): RequestInit {
     return {method,headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)}
   }
+  voiceProfiles = async (): Promise<{ defaultProfileId: string | null; choices: {id: string; name: string}[] }> => {
+    const data = await this.request('/voice/profiles')
+    const choices = (Array.isArray(data.profiles) ? data.profiles : [])
+      .filter(p => p?.provider === 'local' && p.has_recipe === true && typeof p.id === 'string')
+      .map(p => ({id:p.id, name:typeof p.display_name === 'string' ? p.display_name : p.id}))
+    return {defaultProfileId:typeof data.defaultProfileId === 'string' ? data.defaultProfileId : null, choices}
+  }
+  setDefaultVoice = (id: string): Promise<Json> => this.request('/voice/profiles/' + encodeURIComponent(id) + '/default', this.json('POST', {}))
   // —— SOL_RECALL_REFACTOR（2026-10-30）：自动浮现设置面（SurfacingSettings 用；凭据只显示状态）——
   surfacingSettings = (): Promise<Json> => this.request('/memory-surfacing/settings')
   surfacingPutSettings = (patch: Json): Promise<Json> =>
@@ -312,6 +321,11 @@ export class EstomagoClient {
     const rows=[...this.raw.values()]
     const latestSequence=Math.max(0,...rows.map(m=>m.sequence))
     const heartbeatTurns=new Set(rows.filter(isHeartbeatMessage).map(m=>m.turn_id))
+    // A finished turn he left unanswered still has a thinking chain to read. Date view
+    // loads one day only, so a reply past midnight cannot be told apart from silence there.
+    const answered=new Set(rows.filter(m=>m.speaker==='assistant').map(m=>m.turn_id))
+    const silentTurns=this.snapshot.historyMode==='date'?new Set<string>()
+      :new Set(rows.filter(m=>m.speaker==='owner'&&m.turn_id&&m.reply_status?.state==='completed'&&!answered.has(m.turn_id)).map(m=>m.turn_id))
     for(const m of rows.sort((a,b)=>a.sequence-b.sequence)){
       if(!['owner','assistant','system'].includes(m.speaker))continue
       if(m.speaker==='system'&&(m.heartbeat==='progress'||m.heartbeat_card?.run_id))continue
@@ -323,19 +337,25 @@ export class EstomagoClient {
         src:'/api/v1/assets/'+encodeURIComponent(a.asset_id)+(a.presentation==='work'?'/preview':'/content'),
         text:a.derived_text??'',assetId:String(a.asset_id),
       }))
-      messages.push({id:m.id,role:m.speaker==='owner'?'user':'ai',text:m.revision.content||media.find(a=>a.kind==='voice')?.text||'',
-        time:time(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateKey:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateLabel:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),tokens:m.speaker==='assistant'&&m.revision.content?Math.ceil([...m.revision.content].length/2.5):undefined,
-        publicationBreaks:m.publication_breaks,...(heartbeat?{heartbeat}:this.turnDetails(m.turn_id)),turnId:m.turn_id,system:m.speaker==='system',kind:media[0]?.kind,src:media[0]?.src,media,lateMedia:m.late_media===true,
+      const displayText = m.display_content ?? m.revision.content
+      if (m.display_content === '' && media.length === 0) continue
+      messages.push({id:m.id,role:m.speaker==='owner'?'user':'ai',text:displayText||media.find(a=>a.kind==='voice')?.text||'',
+        time:time(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateKey:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),dateLabel:historyDay(m.created_at??m.revision.occurred_at,this.snapshot.historyTimezone),tokens:m.speaker==='assistant'&&displayText?Math.ceil([...displayText].length/2.5):undefined,
+        publicationBreaks:m.publication_breaks,...this.turnDetails(m.turn_id),...(heartbeat?{heartbeat}:{}),turnId:m.turn_id,system:m.speaker==='system',kind:media[0]?.kind,src:media[0]?.src,media,lateMedia:m.late_media===true,
         replyState:m.reply_status?.state,
         canEdit:m.speaker==='owner'&&m.mutation_status?.can_edit===true,
         canRetry:m.speaker==='owner'&&Boolean(this.edits.has(m.id)?this.edits.get(m.id)!.resend:(m.id===latestOwner&&m.sequence===latestSequence&&m.reply_status?.can_retry&&!this.running.size)),
-        retryReason:retryReasons[m.reply_status?.reason]??undefined,editPending:this.editBusy.has(m.id),editUnconfirmed:this.edits.has(m.id)&&!this.editBusy.has(m.id),
+        retryReason:[m.reply_status?.failure_code==='SDK_PROBE_EVIDENCE_EXPIRED' ? sdkProbeExpired : '', retryReasons[m.reply_status?.reason]].filter(Boolean).join(' ')||undefined,editPending:this.editBusy.has(m.id),editUnconfirmed:this.edits.has(m.id)&&!this.editBusy.has(m.id),
       })
+      if(m.speaker==='owner'&&silentTurns.has(m.turn_id)){
+        const owner=messages[messages.length-1]!
+        messages.push({id:'silent:'+m.turn_id,turnId:m.turn_id,role:'ai',text:'',time:'',dateKey:owner.dateKey,dateLabel:owner.dateLabel,silent:true,...this.turnDetails(m.turn_id)})
+      }
     }
     for(const id of this.running){
       if(heartbeatTurns.has(id))continue
       if(this.snapshot.historyMode==='date'&&!messages.some(m=>m.turnId===id))continue
-      const last=messages.filter(m=>m.turnId===id&&m.role==='ai'&&!m.system).at(-1)
+      const last=messages.filter(m=>m.turnId===id&&m.role==='ai'&&!m.system&&!m.silent).at(-1)
       if(last){last.streaming=true;continue}
       messages.push({id:'pending:'+id,turnId:id,role:'ai',text:'',time:'',pending:true,...this.turnDetails(id)})
     }
@@ -373,7 +393,7 @@ export class EstomagoClient {
     }
     if(id&&data.kind==='turn.started'){this.running.add(id);this.markReplyState(id,'running',data.attempt_id);this.render()}
     if(id&&data.kind==='turn.status'){
-      this.markReplyState(id,data.state,data.attempt_id)
+      this.markReplyState(id,data.state,data.attempt_id,data.reason)
       if(data.state==='running')this.running.add(id)
       else {
         this.running.delete(id)
@@ -381,7 +401,8 @@ export class EstomagoClient {
           const reason=typeof data.reason==='string'?data.reason:''
           // DBG-01（包2 2026-11-16）：有脱敏具体原因（detail）时直接展示——不再一律"可在活动日志查看状态"
           const detail=typeof data.detail==='string'&&data.detail.trim()?data.detail.trim():''
-          this.notify(reason.split(':')[0]==='DS_PROTOCOL_HISTORY_REQUIRES_NEW_WINDOW'
+          this.notify(reason==='SDK_PROBE_EVIDENCE_EXPIRED' ? sdkProbeExpired
+            :reason.split(':')[0]==='DS_PROTOCOL_HISTORY_REQUIRES_NEW_WINDOW'
             ?'旧窗口缺少此前已发送的模型协议内容。请通过正常手动换窗选择原文后继续；已有历史保持不变，本轮没有发出模型请求。'
             :reason.split(':')[0]==='MODEL_VISION_UNAVAILABLE'
             ?'暂时无法核实模型的图片能力，本轮未发送；消息已保存，请稍后重试。'
@@ -411,10 +432,7 @@ export class EstomagoClient {
     if(data.kind==='context.warning')void this.loadContext()
     if(data.kind==='window.rotated'){void this.loadRuntime();void this.loadContext()}
   }
-  private visibleTurn(id:string) {
-    const messages=[...this.raw.values()].filter(message=>message.turn_id===id)
-    return messages.length>0&&!messages.some(isHeartbeatMessage)
-  }
+  private visibleTurn(id:string) {return [...this.raw.values()].some(message=>message.turn_id===id)}
   private updateToolStep(turnId:string,data:Json) {
     const id=[data.attempt_id??'',data.request_id??'',data.tool_call_id??data.event_id??data.sequence].join(':')
     const steps=this.toolSteps.get(turnId)??[]
@@ -433,9 +451,10 @@ export class EstomagoClient {
     if(index<0)steps.push(step);else steps[index]=step
     this.toolSteps.set(turnId,steps)
   }
-  private markReplyState(turnId:string,state:string,attemptId?:string) {
+  private markReplyState(turnId:string,state:string,attemptId?:string,failureCode?:string) {
     for(const [id,m] of this.raw){if(m.speaker==='owner'&&m.turn_id===turnId){
-      this.raw.set(id,{...m,reply_status:{...m.reply_status,state,attempt_id:attemptId??m.reply_status?.attempt_id,can_retry:false}})
+      this.raw.set(id,{...m,reply_status:{...m.reply_status,state,attempt_id:attemptId??m.reply_status?.attempt_id,
+        failure_code:state==='blocked'&&failureCode==='SDK_PROBE_EVIDENCE_EXPIRED'?failureCode:undefined,can_retry:false}})
       const refresh=this.replyRefreshes.get(id);if(refresh)refresh.dirty=true
     }}
   }
@@ -542,18 +561,20 @@ export class EstomagoClient {
   private async estimate() {
     const generation=this.estimateGeneration, revision=this.draftRevision
     if(!this.snapshot.draft.trim())return
-    const attachments=this.snapshot.attachments.filter(a=>a.status==='ready').map(a=>({asset_id:a.assetId}))
+    const attachments=this.settledAttachments().filter(a=>a.status==='ready').map(a=>({asset_id:a.assetId}))
     const signature=JSON.stringify(attachments),modelSignature=JSON.stringify(this.runtime)
     try {
       const data=await this.request('/token-estimates',this.json('POST',{conversation_id:'primary',client_draft_revision:revision,content:this.snapshot.draft,attachments,include_request_estimate:true}))
       if(generation!==this.estimateGeneration||revision!==this.draftRevision||data.client_draft_revision!==revision)return
-      if(signature!==JSON.stringify(this.snapshot.attachments.filter(a=>a.status==='ready').map(a=>({asset_id:a.assetId})))||modelSignature!==JSON.stringify(this.runtime))return
+      if(signature!==JSON.stringify(this.settledAttachments().filter(a=>a.status==='ready').map(a=>({asset_id:a.assetId})))||modelSignature!==JSON.stringify(this.runtime))return
       this.patch({draftEstimate:data.estimate??null})
     } catch {/* Estimates must not gate sending. */}
   }
   // R5（2026-10-23）：无转写语音可发——ASR failed/uncertain 的语音附件照常发送（服务端
   // 持可信状态：无转写走按需深听路径；unknown 绝不自动重放转写防双收费）。图片仍须 ready。
-  private sendableAttachments = () => this.snapshot.attachments.filter(a => a.kind !== 'voice' ? a.status === 'ready' : a.status !== 'uploading' && a.status !== 'transcribing' && Boolean(a.assetId))
+  /** A chip being removed is still on the server, but the user asked for it to go: it is neither sent nor estimated. */
+  private settledAttachments = () => this.snapshot.attachments.filter(a => !a.removal)
+  private sendableAttachments = () => this.settledAttachments().filter(a => a.kind !== 'voice' ? a.status === 'ready' : a.status !== 'uploading' && a.status !== 'transcribing' && Boolean(a.assetId))
   get canSend() {
     return this.snapshot.ready && !this.redirecting && !this.snapshot.composing && !this.snapshot.sending && !this.historyFetching()
       && (Boolean(this.pending && !this.pending.confirmedUnsent)
@@ -647,22 +668,42 @@ export class EstomagoClient {
   isAttachmentLocked = (id:string) => Boolean(this.pending && !this.pending.confirmedUnsent && this.pending.entries.some(a=>a.id===id))
   removeAttachment = (id:string) => {
     if(this.isAttachmentLocked(id))return
-    const removed=this.snapshot.attachments.find(a=>a.id===id)
-    this.patch({attachments:this.snapshot.attachments.filter(a=>a.id!==id)});this.scheduleEstimate()
-    // A staged upload exists only for this draft. The server discards it, or refuses when it was already sent.
-    if(removed?.assetId)this.discard(removed.assetId)
+    const a=this.snapshot.attachments.find(a=>a.id===id)
+    if(!a||a.removal==='pending')return
+    if(a.uploadRejected){this.forgetAttachment(a);return}
+    // The staged upload belongs to the server: the chip only goes away once it acknowledged the discard.
+    a.removal='pending';this.patch({attachments:[...this.snapshot.attachments]});this.scheduleEstimate()
+    // Without an upload receipt there is no asset to discard yet: upload() discards once the receipt
+    // arrives (an upload still in flight, or one retried here under the same asset key).
+    if(a.assetId)void this.discard(a);else if(!a.busy)void this.upload(a)
   }
   /** An unsent file must not outlive its draft; the server's own sweep covers drafts abandoned by a closed page. */
-  private discard(assetId:string){void this.request('/assets/'+encodeURIComponent(assetId)+'?staged=1',{method:'DELETE'}).catch(()=>{})}
+  private async discard(a:Attachment) {
+    try { await this.request('/assets/'+encodeURIComponent(a.assetId!)+'?staged=1',{method:'DELETE'}) }
+    catch(error) {
+      if(error instanceof LifecycleEnded)return
+      const e=error as Error & {status?:number;code?:string}
+      if(e.status!==404&&!(e.status===409&&e.code==='asset_not_staged')){
+        // Not reliably received: the chip stays so the removal can be retried, and it is never sent.
+        if(this.snapshot.attachments.includes(a)){a.removal='unconfirmed';this.patch({attachments:[...this.snapshot.attachments]});this.scheduleEstimate()}
+        this.notify(e.status===409?'服务器没有删除这份附件：它已被发出的消息引用':'附件还没有从服务器移除，请点 × 重试')
+        return
+      }
+    }
+    this.forgetAttachment(a)
+  }
+  private forgetAttachment(a:Attachment) {
+    this.patch({attachments:this.snapshot.attachments.filter(x=>x.id!==a.id)});this.scheduleEstimate()
+  }
   retryAttachment = async (id:string) => {const a=this.snapshot.attachments.find(a=>a.id===id);if(a&&!this.isAttachmentLocked(id))await this.upload(a)}
   private async upload(a:Attachment) {
     if(a.busy)return
-    a.busy=true;a.status='uploading';this.patch({attachments:[...this.snapshot.attachments]})
+    a.busy=true;a.uploadRejected=false;a.status='uploading';this.patch({attachments:[...this.snapshot.attachments]})
     try{
       // Staged: the file stays on estómago and reaches Mariposa only when the message is actually sent.
       if(!a.assetId){const asset=await this.request('/assets?purpose='+(a.kind==='voice'?'chat_voice':'chat_image')+'&staged=1',{method:'POST',headers:{'Content-Type':'application/octet-stream','Idempotency-Key':a.operationId},body:a.file});a.assetId=asset.asset_id}
       // Removing an upload invalidates the draft; a late upload receipt must not start paid ASR.
-      if(!this.snapshot.attachments.includes(a)){if(a.assetId)this.discard(a.assetId);return}
+      if(a.removal||!this.snapshot.attachments.includes(a)){if(a.assetId)await this.discard(a);return}
       if(a.kind==='voice'){
         a.status='transcribing';this.patch({attachments:[...this.snapshot.attachments]})
         a.transcriptionId??=operationId()
@@ -671,8 +712,16 @@ export class EstomagoClient {
       a.status='ready'
     }catch(error){
       if(error instanceof LifecycleEnded)return
-      const e=error as Error&{code?:string};a.error=e.message
+      const e=error as Error&{code?:string;status?:number};a.error=e.message
       a.status=['voice_transcription_unconfirmed','siren_outcome_unknown'].includes(e.code??'')?'uncertain':'failed'
+      if(!a.assetId){
+        // These upload rejections occur before an asset is created. Transport failures can lose a receipt.
+        a.uploadRejected=[400,413,415,422].includes(e.status??0)
+        if(a.removal==='pending'){
+          if(a.uploadRejected)this.forgetAttachment(a)
+          else a.removal='unconfirmed'
+        }
+      }
       if(e.code&&a.status==='failed')a.transcriptionId=undefined
     }finally{a.busy=false;this.patch({attachments:[...this.snapshot.attachments]});this.scheduleEstimate()}
   }
@@ -716,7 +765,7 @@ export class EstomagoClient {
       if(kind==='bench'){
         const data=await this.request('/content/creations?limit=100')
         if(request!==this.panelRequest)return
-        this.patch({workbench:(data.items??[]).map((x:Json)=>({id:x.id,t:x.title||'未命名作品',d:({image:'图片作品',video:'视频作品',html:'小作品'} as Json)[x.work_kind]||'',at:new Date(x.created_at).toLocaleDateString(),icon:x.icon_asset_id?'/api/v1/assets/'+encodeURIComponent(x.icon_asset_id)+'/content':undefined,href:x.work_asset_id?'/api/v1/assets/'+encodeURIComponent(x.work_asset_id)+'/'+(x.work_kind==='html'?'preview':'content'):undefined})),panelNote:data.items?.length?'':'还没有作品'})
+        this.patch({workbench:(data.items??[]).map((x:Json)=>({imageAuthor:x.work_kind==='image' ? (x.creator==='qiaosheng'?'qiaosheng':'jiaming') : undefined,id:x.id,t:x.title||'未命名作品',d:({image:'图片作品',video:'视频作品',html:'小作品'} as Json)[x.work_kind]||'',at:new Date(x.created_at).toLocaleDateString(),icon:x.icon_asset_id?'/api/v1/assets/'+encodeURIComponent(x.icon_asset_id)+'/content':undefined,href:x.work_asset_id?'/api/v1/assets/'+encodeURIComponent(x.work_asset_id)+'/'+(x.work_kind==='html'?'preview':'content'):undefined})),panelNote:data.items?.length?'':'还没有作品'})
       }else{
         const data=await this.request('/conversations/primary/context-records/events?last=1&limit=30')
         if(request!==this.panelRequest)return

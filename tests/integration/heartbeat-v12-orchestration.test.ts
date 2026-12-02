@@ -24,11 +24,9 @@ import { sha256Hex } from '../../apps/host/src/util/id.ts';
 import { readHeartbeatProjection } from '../../packages/contracts/src/heartbeat.ts';
 import { makeFixtureToolsResident, readyRuntimePatch, tempRoot, writeApprovedIdentity } from '../helpers.ts';
 
+import { CARDS, seedDeliveredCards } from '../helpers/heartbeat-history.ts';
+
 const MODEL = 'anthropic/claude-fixture-exact';
-const CARDS = Array.from({ length: 10 }, (_, index): HeartbeatSource => ({
-  kind: 'moments', namespace: 'content', id: `fixture-${index + 1}`, revision: 2,
-  identity: `content:moments:fixture-${index + 1}`, permissionScope: 'primary',
-}));
 const REVEAL = '这是一段只属于已揭牌工具结果的合成内容';
 const usage = {
   prompt_tokens: 2100, completion_tokens: 7,
@@ -143,32 +141,7 @@ async function fixture(t: TestContext, candidates: HeartbeatSource[] = CARDS, so
     }
   }
   function seedNineCards() {
-    // Represent earlier settled heartbeats by exercising the real deck and
-    // evidence ledger. This test then drives the tenth selection via the host.
-    const at = new Date(Date.now() - 3_100_000).toISOString();
-    for (let number = 2; number <= 10; number++) {
-      const runId = `history-heartbeat-${number}`;
-      const operationId = `history-card-${number}`;
-      const providerRequestId = `history-request-${number}`;
-      host.db.prepare(`
-        INSERT INTO background_runs(id,task_id,conversation_id,actor_id,kind,task_revision,occurrence_key,state,created_at,updated_at)
-        VALUES(?,'fixture-history','primary','jiaming','keepwarm',1,?,'running',?,?)
-      `).run(runId, runId, at, at);
-      const op = { runId, operationId };
-      assert.equal(cards.begin({ runId, businessDate: date, candidates: CARDS })?.mode, 'draw');
-      assert.equal(cards.claim({ ...op, cardNumber: number }).status, 'claimed');
-      assert.equal(cards.recordSource({ ...op, result: 'ready' }).status, 'prepared');
-      const payload = JSON.stringify({ messages: [{ role: 'tool', tool_call_id: operationId,
-        content: JSON.stringify({ heartbeat_card: { operation_id: operationId } }) }] });
-      host.db.prepare(`
-        INSERT INTO provider_requests(id,window_id,purpose,seen_manifest_json,payload_json,background_run_id,dispatch_started_at,created_at)
-        VALUES(?,?,'cache_keepalive','[]',?,?,?,?)
-      `).run(providerRequestId, windowId(), payload, runId, at, at);
-      assert.equal(cards.startDispatch({ ...op, providerRequestId }), true);
-      host.db.prepare('UPDATE provider_requests SET sent_at=? WHERE id=?').run(at, providerRequestId);
-      assert.equal(cards.recordDelivery({ ...op, outcome: 'delivered', providerRequestId }), true);
-      host.db.prepare("UPDATE background_runs SET state='completed' WHERE id=?").run(runId);
-    }
+    seedDeliveredCards(host.db, cards, date, windowId(), 2);
   }
   function latestRun() {
     const row = host.db.prepare(`
@@ -502,7 +475,7 @@ test('heartbeat feed preserves a memory creation and reports its edits by outcom
     return { ok: true, result: { memory_id: memoryId, version: ++version } };
   };
   db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('background_tool_prices',?,?)")
-    .run(JSON.stringify({ memory_hold: { max_cost_micro_usd: 1 }, memory_update: { max_cost_micro_usd: 1 } }), new Date().toISOString());
+    .run(JSON.stringify({ memory_update: { max_cost_micro_usd: 1 } }), new Date().toISOString());
   const edit = (id: string, expected_version: number): Reply => ({ tool: 'memory_update', id,
     args: { memory_id: memoryId, expected_version, text: privateText } });
   ctx.elapsed();
@@ -698,8 +671,6 @@ test(ACTION_CRASH_TEST, async t => {
       return { ok: true, result: { operation_id: args.operation_id, memory_id: 'fixture-crash-memory', version: 1,
         binding_ids: [], committed_at: new Date().toISOString(), commit_observed_at: new Date().toISOString() } };
     };
-    db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('background_tool_prices',?,?)")
-      .run(JSON.stringify({ memory_hold: { max_cost_micro_usd: 1 } }), new Date().toISOString());
     ctx.elapsed();
     const exec = db.exec.bind(db);
     t.mock.method(db, 'exec', (sql: string) => {
@@ -1185,8 +1156,6 @@ test('T-B02/T-D01: 抽卡之后在同一逻辑轮里继续发话、写记忆、�
     return { ok: true, result: { operation_id: args.operation_id, memory_id: memoryId, version: 1,
       binding_ids: [], committed_at: new Date().toISOString(), commit_observed_at: new Date().toISOString() } };
   };
-  db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('background_tool_prices',?,?)")
-    .run(JSON.stringify({ memory_hold: { max_cost_micro_usd: 1 } }), new Date().toISOString());
   ctx.elapsed();
   const first = '回应卡面的第一句。';
   const second = '随后另起的一句。';
@@ -1227,4 +1196,24 @@ test('T-B02/T-D01: 抽卡之后在同一逻辑轮里继续发话、写记忆、�
   assert.deepEqual(projection?.actions?.map(action => [action.kind, action.status]), [['selection', 'committed'], ['memory_hold', 'committed']]);
   assert.equal(String(db.prepare("SELECT payload_ref FROM outbox WHERE target='content_heartbeat_projection'").get()?.payload_ref).includes(privateText), false);
   void heartbeat;
+});
+
+test('已到点的心跳携带新动态一次，忽略后普通私聊不重复提示',async t => {
+  let saved=false;
+  t.mock.method(WishstarClient.prototype,'partnerActivity',async () => ({status:200,body:{viewer:'jiaming',
+    items:saved ? [{id:'bottle',kind:'bottle',revision:'synthetic-change'}] : [], next_cursor:null}}));
+  const ctx=await fixture(t,CARDS,'available',0,{wishstar:true});
+  await ctx.chat('建立活动窗口');
+  const previous=ctx.wire.length;
+  saved=true;
+  assert.equal(ctx.wire.length,previous);
+  ctx.elapsed();ctx.replies.push(noop());
+  await ctx.scheduler.tick();
+  const invite=ctx.wire[previous]!.messages.findLast(message => message.role==='user');
+  assert.match(text(invite),/乔乔的私人瓶子有了新星/);
+  assert.doesNotMatch(text(invite),/synthetic-change/);
+  assert.equal(ctx.host.db.prepare("SELECT delivered FROM partner_activity_delivery WHERE viewer='jiaming' AND item_key='star:bottle'").get()?.delivered,1);
+  await ctx.chat('自然回到聊天');
+  const notices=ctx.wire.at(-1)!.messages.filter(m=>text(m).includes('乔乔的私人瓶子有了新星'));
+  assert.equal(notices.length,1,'只有已经送达的历史记录');
 });

@@ -4,6 +4,7 @@ import { genId, sha256Hex } from '../../util/id.ts';
 import type { ToolExecContext } from '../../capabilities/contracts.ts';
 
 export const HEARTBEAT_DRAW_TOOL = 'heartbeat_draw';
+export const DIARY_READ_TARGET = 'mariposa.heartbeat_diary_read';
 export const RESERVED_NOTE_IDENTITY = 'content:reserved_note:';
 
 export function heartbeatBusinessDate(now = new Date()): string {
@@ -68,6 +69,12 @@ export type HeartbeatSourceCheck = 'ready' | 'invalid' | 'unavailable';
 export type HeartbeatDelivery = { outcome: 'delivered'; providerRequestId: string }
   | { outcome: 'not_dispatched' | 'unknown' };
 export type ReservedNoteDeliveryStatus = 'undelivered' | 'dispatching' | 'delivered' | 'unknown';
+
+function availableInWindow(source: HeartbeatSource, seenDiaries?: ReadonlySet<string>): boolean {
+  return source.kind !== 'diary' || !seenDiaries?.has(source.id);
+}
+
+type OpenRoundInput = { businessDate: string; candidates?: readonly HeartbeatSource[]; seenDiaries?: ReadonlySet<string> };
 
 const CONTENT_SOURCES = {
   album: { collection: 'album-entries', owner: 'album_entry' },
@@ -134,10 +141,10 @@ export class HeartbeatCards {
     this.sourceEnabled = sourceEnabled;
   }
 
-  getDeck(conversationId: string, businessDate: string): HeartbeatDeck | null {
+  getDeck(conversationId: string, businessDate: string, seenDiaries?: ReadonlySet<string>): HeartbeatDeck | null {
     return readSnapshot(this.db, () => {
       const id = this.deckId(conversationId, businessDate);
-      return id ? this.deck(id) : null;
+      return id ? this.deck(id, seenDiaries) : null;
     });
   }
 
@@ -208,10 +215,10 @@ export class HeartbeatCards {
   }
 
   /** Call inside the conversation serial slot after collecting a complete ordered candidate set. */
-  begin(input: { runId: string; businessDate: string; candidates?: readonly HeartbeatSource[] }): HeartbeatRun | null {
+  begin(input: OpenRoundInput & { runId: string }): HeartbeatRun | null {
     return tx(this.db, () => {
       const existing = this.run(input.runId);
-      if (existing) return this.runView(existing);
+      if (existing) return this.runView(existing, input.seenDiaries);
       const run = this.db.prepare(`
         SELECT conversation_id FROM background_runs
         WHERE id=? AND kind='keepwarm' AND state IN ('claimed','running')
@@ -223,17 +230,17 @@ export class HeartbeatCards {
 
   /** An ordinary turn is its own round, opened by its first draw. It uses the
    *  same fixed deck and consumption facts as the heartbeat. */
-  beginChat(input: { turnId: string; conversationId: string; businessDate: string; candidates?: readonly HeartbeatSource[] }): HeartbeatRun | null {
+  beginChat(input: OpenRoundInput & { turnId: string; conversationId: string }): HeartbeatRun | null {
     return tx(this.db, () => {
       const existing = this.run(input.turnId);
-      if (existing) return existing.origin === 'chat' ? this.runView(existing) : null;
+      if (existing) return existing.origin === 'chat' ? this.runView(existing, input.seenDiaries) : null;
       const live = this.db.prepare('SELECT 1 FROM turns WHERE id=? AND conversation_id=? AND state=?')
         .get(input.turnId, input.conversationId, 'running');
       return live ? this.openRound(input.turnId, input.conversationId, input, 'chat') : null;
     });
   }
 
-  private openRound(runId: string, conversationId: string, input: { businessDate: string; candidates?: readonly HeartbeatSource[] }, origin: DrawOrigin): HeartbeatRun {
+  private openRound(runId: string, conversationId: string, input: OpenRoundInput, origin: DrawOrigin): HeartbeatRun {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.businessDate)) throw new Error('HEARTBEAT_BUSINESS_DATE_INVALID');
     let deckId = this.deckId(conversationId, input.businessDate);
     const candidates = input.candidates;
@@ -262,7 +269,7 @@ export class HeartbeatCards {
       });
     }
 
-    const deck = deckId ? this.deck(deckId) : null;
+    const deck = deckId ? this.deck(deckId, input.seenDiaries) : null;
     const mode = deck === null ? 'unprepared' : deck.exhausted ? 'exhausted_keepwarm'
       : deck.availableNumbers.length ? 'draw' : 'source_unavailable';
     this.db.prepare('INSERT INTO heartbeat_runs(run_id,business_date,deck_id,mode) VALUES(?,?,?,?)')
@@ -272,15 +279,15 @@ export class HeartbeatCards {
 
   /** What the model may be told before choosing: today's remaining numbers, or
    *  all ten while today's deck is not fixed yet (the first draw fixes it). */
-  deckStatus(conversationId: string, businessDate: string): { state: 'not_built' | 'draw' | 'exhausted' | 'source_unavailable'; availableNumbers: number[] } {
-    const deck = this.getDeck(conversationId, businessDate);
+  deckStatus(conversationId: string, businessDate: string, seenDiaries?: ReadonlySet<string>): { state: 'not_built' | 'draw' | 'exhausted' | 'source_unavailable'; availableNumbers: number[] } {
+    const deck = this.getDeck(conversationId, businessDate, seenDiaries);
     if (!deck) return { state: 'not_built', availableNumbers: Array.from({ length: CARD_COUNT }, (_, index) => index + 1) };
     return { state: deck.exhausted ? 'exhausted' : deck.availableNumbers.length ? 'draw' : 'source_unavailable', availableNumbers: deck.availableNumbers };
   }
 
-  claim(input: HeartbeatOperation & { cardNumber: unknown }): HeartbeatDraw {
+  claim(input: HeartbeatOperation & { cardNumber: unknown; seenDiaries?: ReadonlySet<string> }): HeartbeatDraw {
     return tx(this.db, () => {
-      const { cardNumber } = input;
+      const { cardNumber, seenDiaries } = input;
       const selectionKey = typeof cardNumber === 'number' ? String(cardNumber)
         : 'invalid:' + sha256Hex(JSON.stringify(cardNumber) ?? 'undefined');
       const previous = this.operation(input);
@@ -297,21 +304,22 @@ export class HeartbeatCards {
       const stopped = this.db.prepare(`
         SELECT 1 FROM heartbeat_draw_operations WHERE run_id=? AND state='rejected' AND retry_allowed=0
       `).get(input.runId);
-      if (stopped) return this.reject(run, input.operationId, selectionKey, 'corrections_exhausted');
+      if (stopped) return this.reject(run, input.operationId, selectionKey, 'corrections_exhausted', false, seenDiaries);
 
       if (typeof cardNumber !== 'number' || !Number.isInteger(cardNumber) || cardNumber < 1 || cardNumber > CARD_COUNT) {
-        return this.reject(run, input.operationId, selectionKey, 'invalid_number');
+        return this.reject(run, input.operationId, selectionKey, 'invalid_number', false, seenDiaries);
       }
       const card = this.card(run.deck_id, cardNumber);
-      if (!card || card.invalid_reason) return this.reject(run, input.operationId, selectionKey, 'source_invalid');
+      if (!card || card.invalid_reason) return this.reject(run, input.operationId, selectionKey, 'source_invalid', false, seenDiaries);
       if (this.db.prepare(`
         SELECT 1 FROM heartbeat_draw_operations
         WHERE run_id=? AND card_number=? AND state='rejected' AND reason='source_unavailable'
-      `).get(input.runId, cardNumber)) return this.reject(run, input.operationId, selectionKey, 'source_unavailable');
+      `).get(input.runId, cardNumber)) return this.reject(run, input.operationId, selectionKey, 'source_unavailable', false, seenDiaries);
       if (this.db.prepare("SELECT 1 FROM heartbeat_draw_operations WHERE deck_id=? AND card_number=? AND state='delivered'")
-        .get(run.deck_id, cardNumber)) return this.reject(run, input.operationId, selectionKey, 'used_number');
-      if (!this.isSourceEligible(JSON.parse(card.source_ref_json) as HeartbeatSource)) {
-        return this.reject(run, input.operationId, selectionKey, 'source_unavailable');
+        .get(run.deck_id, cardNumber)) return this.reject(run, input.operationId, selectionKey, 'used_number', false, seenDiaries);
+      const source = JSON.parse(card.source_ref_json) as HeartbeatSource;
+      if (!availableInWindow(source, seenDiaries) || !this.isSourceEligible(source)) {
+        return this.reject(run, input.operationId, selectionKey, 'source_unavailable', false, seenDiaries);
       }
       this.db.prepare(`
         INSERT INTO heartbeat_draw_operations(run_id,operation_id,selection_key,deck_id,card_number,source_identity,state)
@@ -322,7 +330,7 @@ export class HeartbeatCards {
   }
 
   /** Source adapter verifies authorization, membership and the pinned revision without persisting its content here. */
-  recordSource(input: HeartbeatOperation & { result: HeartbeatSourceCheck }): HeartbeatDraw {
+  recordSource(input: HeartbeatOperation & { result: HeartbeatSourceCheck; seenDiaries?: ReadonlySet<string> }): HeartbeatDraw {
     return tx(this.db, () => {
       const operation = this.operation(input);
       if (!operation) return { status: 'inactive' };
@@ -341,7 +349,7 @@ export class HeartbeatCards {
             .run(operation.deck_id, operation.card_number);
         }
         this.reject(run, input.operationId, operation.selection_key,
-          input.result === 'invalid' ? 'source_invalid' : 'source_unavailable', true);
+          input.result === 'invalid' ? 'source_invalid' : 'source_unavailable', true, input.seenDiaries);
       }
       return this.drawView(this.operation(input)!);
     });
@@ -377,10 +385,7 @@ export class HeartbeatCards {
         if (operation.state !== 'dispatching' && operation.state !== 'unknown') return false;
         const sentAt = this.requestCarriedCard(input, true);
         if (typeof sentAt !== 'string') return false;
-        this.db.prepare(`
-          UPDATE heartbeat_draw_operations SET state='delivered',delivered_at=?,provider_request_id=?
-          WHERE run_id=? AND operation_id=?
-        `).run(sentAt, input.providerRequestId, input.runId, input.operationId);
+        this.commitDelivery(operation, sentAt, input.providerRequestId);
       } else {
         if (input.outcome === 'unknown' && operation.state !== 'dispatching') return false;
         // No negative provider receipt exists on this path. Once attempted
@@ -396,27 +401,40 @@ export class HeartbeatCards {
     });
   }
 
-  /** The normal terminal path and startup recovery both settle the open selection by run identity. */
-  closeRun(runId: string): void {
-    tx(this.db, () => {
+  /** Live confirmation and restart recovery both hold the draw transaction here. */
+  private commitDelivery(operation: OperationRow, sentAt: string, requestId: string): boolean {
+    this.db.prepare("UPDATE heartbeat_draw_operations SET state='delivered',delivered_at=?,provider_request_id=? WHERE run_id=? AND operation_id=?")
+      .run(sentAt, requestId, operation.run_id, operation.operation_id);
+    const card = this.card(operation.deck_id!, operation.card_number!);
+    if (card?.source_kind === 'diary') {
+      const source = JSON.parse(card.source_ref_json) as HeartbeatSource;
+      // Read state is per reader and diary. Multiple deliveries converge on one acknowledgement.
+      this.db.prepare("INSERT OR IGNORE INTO outbox(id,operation_key,target,payload_ref,state,created_at,updated_at) VALUES(?,?,?,?,'pending',?,?)")
+        .run(genId('ob'), 'jiaming:' + source.id, DIARY_READ_TARGET, source.id, sentAt, sentAt);
+      return true;
+    }
+    return false;
+  }
+
+  /** The normal terminal path and startup recovery both settle the open selection by run identity.
+   *  Returns true when fallback settlement confirmed a diary delivery and enqueued a read sync. */
+  closeRun(runId: string): boolean {
+    return tx(this.db, () => {
       const operation = this.db.prepare(`
         SELECT * FROM heartbeat_draw_operations WHERE run_id=? AND state IN ('claimed','prepared','dispatching')
       `).get(runId) as OperationRow | undefined;
-      if (!operation) return;
+      if (!operation) return false;
       if (operation.state === 'dispatching') {
         const request = this.deliveredRequest({ runId, operationId: operation.operation_id });
         if (request) {
-          this.db.prepare(`
-            UPDATE heartbeat_draw_operations SET state='delivered',delivered_at=?,provider_request_id=?
-            WHERE run_id=? AND operation_id=?
-          `).run(request.sentAt, request.requestId, runId, operation.operation_id);
-          return;
+          return this.commitDelivery(operation, request.sentAt, request.requestId);
         }
       }
       this.db.prepare(`
         UPDATE heartbeat_draw_operations SET state=?
         WHERE run_id=? AND operation_id=?
       `).run(operation.state === 'dispatching' ? 'unknown' : 'not_dispatched', runId, operation.operation_id);
+      return false;
     });
   }
 
@@ -469,7 +487,7 @@ export class HeartbeatCards {
     return row?.id ?? null;
   }
 
-  private deck(id: string): HeartbeatDeck {
+  private deck(id: string, seenDiaries?: ReadonlySet<string>): HeartbeatDeck {
     const cards = this.db.prepare('SELECT * FROM heartbeat_cards WHERE deck_id=? ORDER BY card_number')
       .all(id) as CardRow[];
     const delivered = this.db.prepare(`
@@ -479,14 +497,17 @@ export class HeartbeatCards {
     `).all(id) as Array<{ card_number: number }>;
     const deliveredNumbers = delivered.map(row => row.card_number);
     const alreadyDelivered = new Set(deliveredNumbers);
-    const availableNumbers = cards.filter(card => !card.invalid_reason && !alreadyDelivered.has(card.card_number)
-      && this.isSourceEligible(JSON.parse(card.source_ref_json) as HeartbeatSource)).map(card => card.card_number);
+    const availableNumbers = cards.filter(card => {
+      if (card.invalid_reason || alreadyDelivered.has(card.card_number)) return false;
+      const source = JSON.parse(card.source_ref_json) as HeartbeatSource;
+      return availableInWindow(source, seenDiaries) && this.isSourceEligible(source);
+    }).map(card => card.card_number);
     return { id, availableNumbers, deliveredNumbers, exhausted: cards.length === CARD_COUNT
       && deliveredNumbers.length === CARD_COUNT && deliveredNumbers.every((number, index) => number === index + 1) };
   }
 
-  private runView(run: RunRow): HeartbeatRun {
-    return { businessDate: run.business_date, mode: run.mode, deck: run.deck_id ? this.deck(run.deck_id) : null, origin: run.origin };
+  private runView(run: RunRow, seenDiaries?: ReadonlySet<string>): HeartbeatRun {
+    return { businessDate: run.business_date, mode: run.mode, deck: run.deck_id ? this.deck(run.deck_id, seenDiaries) : null, origin: run.origin };
   }
 
   private card(deckId: string, cardNumber: number): CardRow | undefined {
@@ -507,13 +528,14 @@ export class HeartbeatCards {
       cardNumber: card.card_number, providerRequestId: operation.provider_request_id };
   }
 
-  private reject(run: RunRow, operationId: string, selectionKey: string, reason: DrawRejection, claimed = false): HeartbeatDraw {
+  private reject(run: RunRow, operationId: string, selectionKey: string, reason: DrawRejection,
+    claimed: boolean, seenDiaries?: ReadonlySet<string>): HeartbeatDraw {
     const unavailable = this.db.prepare(`
       SELECT card_number FROM heartbeat_draw_operations
       WHERE run_id=? AND state='rejected' AND reason='source_unavailable' AND card_number IS NOT NULL
     `).all(run.run_id) as Array<{ card_number: number }>;
     const rejectedNumbers = new Set(unavailable.map(row => row.card_number));
-    const remainingNumbers = this.deck(run.deck_id!).availableNumbers.filter(number => !rejectedNumbers.has(number));
+    const remainingNumbers = this.deck(run.deck_id!, seenDiaries).availableNumbers.filter(number => !rejectedNumbers.has(number));
     const retryAllowed = remainingNumbers.length > 0 && run.corrections < MAX_CORRECTIONS
       && reason !== 'corrections_exhausted';
     if (retryAllowed) this.db.prepare('UPDATE heartbeat_runs SET corrections=corrections+1 WHERE run_id=?').run(run.run_id);

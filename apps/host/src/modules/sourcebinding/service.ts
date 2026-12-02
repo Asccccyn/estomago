@@ -291,6 +291,17 @@ export class SourceBindingService {
     const m = this.deps.mariposa.withSignal(
       AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
     )
+    const mem = await m.memoryGet(job.memory_id)
+    if (!mem.ok)
+      throw new BindError(
+        `读取记忆桶失败（${mem.code}，HTTP ${mem.httpStatus}）`,
+      )
+    // A pre-upgrade ordinary hold may now be a diary. Keep its detached sources
+    // even when resuming an older saved automatic decision.
+    if (!manual && Array.isArray(mem.result.categories) && mem.result.categories.includes("diary")) {
+      this.finish(job, "skipped_existing", "日记保留当前来源状态，跳过自动原文绑定。", [])
+      return
+    }
     if (!manual && job.operation_id && job.pending_segments_json) {
       await this.commit(job, m, JSON.parse(job.pending_segments_json))
       return
@@ -298,11 +309,6 @@ export class SourceBindingService {
     if (!manual && job.status === "judging")
       throw new BindError(
         "宿主在 DS 返回结果前停止，无法确认上次判断结果。请手动重算。",
-      )
-    const mem = await m.memoryGet(job.memory_id)
-    if (!mem.ok)
-      throw new BindError(
-        `读取记忆桶失败（${mem.code}，HTTP ${mem.httpStatus}）`,
       )
     const version = mem.result.version
     if (typeof version !== "number")
@@ -317,14 +323,23 @@ export class SourceBindingService {
       )
     if (!Array.isArray(state.result.bindings))
       throw new BindError("Mariposa 未返回来源清单。")
-    const active = state.result.bindings.map(
-      (b: { binding_id: string }) => b.binding_id,
+    // 二轮复审 P1-1（D11/§12）：
+    // - activeEventIds（正式事件原文，含 memory_source_spans）用于判断是否已有事件原文、能否跳过匹配；
+    // - allBindingIds（全量 memory_source_bindings，含旧引语绑定）用于提交给 M verify_binding_snapshot 的并发快照，
+    //   避免仅含旧引语绑定的桶在提交正式事件原文时触发 EVENT_SOURCE_STATE_CHANGED。
+    const allBindingIds = (state.result.bindings as Array<{ binding_id: string }>).map(
+      (b) => b.binding_id,
     )
+    const eventRows = Array.isArray(state.result.event_bindings)
+      ? (state.result.event_bindings as Array<{ binding_id: string }>)
+      : (state.result.bindings as Array<{ binding_id: string; is_event_source?: boolean }>)
+          .filter((b) => b.is_event_source !== false)
+    const activeEventIds = eventRows.map((b) => b.binding_id)
     const receipt = state.result.receipt as { binding_ids: string[] } | null
     if (
       receipt &&
       receipt.binding_ids.length &&
-      receipt.binding_ids.every((id) => active.includes(id))
+      receipt.binding_ids.every((id) => activeEventIds.includes(id))
     ) {
       this.finish(job, "bound", "已核实上次写入回执。", receipt.binding_ids)
       return
@@ -332,22 +347,22 @@ export class SourceBindingService {
     // Only a legacy partial write can have confirmed segments before a new decision.
     const prior: string[] = JSON.parse(job.binding_ids_json ?? "[]")
     if (
-      active.length &&
+      activeEventIds.length &&
       (!manual ||
         !job.pending_segments_json ||
-        active.some((id) => !prior.includes(id)))
+        activeEventIds.some((id) => !prior.includes(id)))
     ) {
       this.finish(
         job,
         "skipped_existing",
         "该桶已有有效来源，保留当前绑定。",
-        prior.filter((id) => active.includes(id)),
+        prior.filter((id) => activeEventIds.includes(id)),
       )
       return
     }
     job.memory_version = version
     job.operation_id = genId("sbo")
-    job.binding_ids_json = JSON.stringify(active)
+    job.binding_ids_json = JSON.stringify(allBindingIds)
     this.db
       .prepare(`UPDATE source_bind_jobs SET operation_id=?,memory_version=?,binding_ids_json=?,
       pending_segments_json=NULL,status='pending',detail=NULL,updated_at=? WHERE id=?`)
@@ -363,7 +378,7 @@ export class SourceBindingService {
       this.finish(job, "no_match", "在可核对的聊天范围内没有找到原文。")
       return
     }
-    const prompt = `判断记忆的可靠原文。只选择下面实际出现的消息 ID；不同会话或不连续段须分开，复述不能冒充当时的事件。无可靠匹配返回 {"match":false,"reason":"原因"}，匹配返回 {"match":true,"ranges":[{"start":"消息ID","end":"消息ID","basis":"依据"}]}。
+    const prompt = `判断记忆的可靠原文。只选择下面实际出现的消息 ID；不同会话或不连续段须分开，复述不能冒充当时的事件。结论以 json 格式返回：无可靠匹配返回 {"match":false,"reason":"原因"}，匹配返回 {"match":true,"ranges":[{"start":"消息ID","end":"消息ID","basis":"依据"}]}。
 记忆标题：${String(mem.result.original_title ?? "")}
 记忆正文：${String(mem.result.text ?? "")}
 候选消息：

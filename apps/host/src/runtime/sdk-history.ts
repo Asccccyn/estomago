@@ -44,14 +44,34 @@ export class SdkHistoryReplay {
   private readImage?: ReadImage;
   completed = false;
 
-  constructor(history: OrMessage[], signal: AbortSignal, readImage?: ReadImage) {
+  constructor(history: OrMessage[], signal: AbortSignal, readImage?: ReadImage, retained: OrMessage[] = []) {
     this.signal = signal;
     this.readImage = readImage;
     this.frames = [];
+    const imageIds = new Set<string>();
+    for (const message of retained) {
+      if (!Array.isArray(message.content)) continue;
+      for (const block of message.content) {
+        if (block.type === 'asset_image' && typeof block.asset_id === 'string') imageIds.add(block.asset_id);
+      }
+    }
     for (const message of history) {
       if (!['user', 'assistant', 'tool'].includes(message.role)) throw Error('SDK_HISTORY_ROLE_UNSUPPORTED');
       const role = message.role === 'assistant' ? 'assistant' : 'user';
-      let content: HistoryBlock[] = textBlocks(message.content);
+      const blocks = textBlocks(message.content);
+      const attachmentInput: HistoryBlock[] = [];
+      let content: HistoryBlock[] = blocks.map(block => {
+        if (block.type !== 'asset_image') return block;
+        const seen = imageIds.has(block.asset_id);
+        imageIds.add(block.asset_id);
+        if (role !== 'assistant') return block;
+        // Assistant history retains authorship. Only SDK input/tool results may carry pixels.
+        const reference: TextBlock = { type: 'text', text: `[助手历史消息的图片附件 est:${block.asset_id}]` };
+        if (!seen) attachmentInput.push(reference, block);
+        return reference;
+      });
+      // Place the attributed attachment before the assistant so tool_use stays next to tool_result.
+      if (attachmentInput.length) this.addFrame('user', attachmentInput);
       if (message.role === 'tool') {
         if (typeof message.tool_call_id !== 'string') throw Error('SDK_HISTORY_TOOL_ID_MISSING');
         content = [{ type: 'tool_result', tool_use_id: message.tool_call_id, content: content as Array<TextBlock | AssetImageRefBlock> }];
@@ -72,11 +92,16 @@ export class SdkHistoryReplay {
         previous.message.content = [...previous.message.content, ...content];
         continue;
       }
-      const uuid = randomUUID(); this.ids.add(uuid);
-      this.frames.push({ type: role, uuid, message: { role, content }, parent_tool_use_id: null,
-        ...(role === 'user' ? { shouldQuery: false as const, client_composed: true as const } : {}) });
+      this.addFrame(role, content);
     }
     signal.addEventListener('abort', this.close, { once: true });
+  }
+
+  private addFrame(role: HistoryFrame['type'], content: HistoryBlock[]): void {
+    const uuid = randomUUID();
+    this.ids.add(uuid);
+    this.frames.push({ type: role, uuid, message: { role, content }, parent_tool_use_id: null,
+      ...(role === 'user' ? { shouldQuery: false as const, client_composed: true as const } : {}) });
   }
 
   async *input(): AsyncGenerator<SDKUserMessage> {

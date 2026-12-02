@@ -8,12 +8,10 @@
   const veil = document.getElementById('season-veil');
   const canvas = document.getElementById('atmosphere');
   const ctx = canvas.getContext('2d');
-  const desktopQuery = matchMedia('(min-width: 900px)');
+  const desktopQuery = matchMedia('(min-width: 900px) and (min-height: 520px) and (min-aspect-ratio: 6/5)');
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const pageParams = new URLSearchParams(location.search);
-  if (pageParams.get('preview') === 'phone') viewport.classList.add('editor-phone');
-  const adjusting = ['1', 'signature'].includes(pageParams.get('adjust'));
-  const isDesktop = () => desktopQuery.matches && !viewport.classList.contains('editor-phone');
+  const isDesktop = () => desktopQuery.matches;
   const seasonNames = ['spring', 'summer', 'autumn', 'winter'];
   const seasonLabels = ['春天', '夏天', '秋天', '冬天'];
   const PAIR_WIDTH = .82;
@@ -34,12 +32,13 @@
     otter: [.740, .760, .765, .762, .738, .762],
     raccoon: [.735, .738, .751, .754, .738, .746],
   };
+  const rollSheet = '/home/assets/seasons/v1/rolling.webp';
   const POSE_SHEETS = {
-    prone: { image: '/home/assets/seasons/characters.png', columns: 4, column: 0 },
-    sit: { image: '/home/assets/seasons/characters.png', columns: 4, column: 1 },
-    awake: { image: '/home/assets/seasons/season-poses.png', columns: 2, column: 0 },
-    peek: { image: '/home/assets/seasons/autumn-peek.png', columns: 1, column: 0 },
-    walk: { image: '/home/assets/seasons/walk-cycle.png', columns: 6 },
+    prone: { image: '/home/assets/seasons/v1/characters.webp', columns: 4, column: 0 },
+    sit: { image: '/home/assets/seasons/v1/characters.webp', columns: 4, column: 1 },
+    awake: { image: '/home/assets/seasons/v1/season-poses.webp', columns: 2, column: 0 },
+    peek: { image: '/home/assets/seasons/v1/autumn-peek.webp', columns: 1, column: 0 },
+    walk: { image: '/home/assets/seasons/v1/walk-cycle.webp', columns: 6 },
   };
   const AUTUMN_PATH = [
     { x: .08, y: .465, offset: .30, scale: .27 },
@@ -63,15 +62,11 @@
   const actions = [
     [
       { action: 'calendar', label: '日历与记忆', x: .50, y: .24, w: .96, h: .46, target: 'blossoms' },
-      { action: 'chat', label: '樱花图标，进入聊天', x: .16, y: .50, w: .32, h: .92, target: 'signature-chat', signature: true },
-      { action: 'calendar', label: 'mariposa en el estomago，进入日历', x: .665, y: .50, w: .67, h: .92, target: 'signature-calendar', signature: true },
     ],
     [
       { action: 'wishes', label: '许愿星', x: (783 - 426.5) / 426.5, y: 23 / 922, guide: 'star', target: 'stars' },
       { action: 'album', label: '相册', x: (692 - 426.5) / 426.5, y: 782 / 922, guide: 'firefly', target: 'fireflies' },
       { action: 'anniversaries', label: '纪念日', x: .24, y: .89, w: .31, h: .10, target: 'flowers' },
-      { action: 'chat', label: '星潮印记，进入聊天', x: .18, y: .5, w: .34, h: .9, target: 'signature-chat', signature: true },
-      { action: 'calendar', label: '全世界的水都会重逢，进入日历', x: .675, y: .5, w: .65, h: .9, target: 'signature-calendar', signature: true },
     ],
     [{ action: 'moments', label: '朋友圈', x: (1231 - 853) / 426.5, y: 150 / 922, point: true, target: 'maple-leaf' }],
     [
@@ -80,43 +75,21 @@
       { action: 'upstairs', label: '二楼', x: .41, y: .17, w: .14, h: .13, target: 'red-thread' },
     ],
   ];
-  const signatures = [
-    {
-      season: 0, storageKey: 'estomago-signature-layout-v1',
-      defaults: { x: .615, y: .9384465459788169, width: .77 }, aspectRatio: 3,
-      image: '/home/assets/seasons/spring-mariposa-signature.png', imageSize: [2172, 724],
-    },
-    {
-      season: 1, storageKey: 'estomago-signature-layout-summer-v1',
-      defaults: { x: .5, y: .52, width: .88 }, aspectRatio: 3.2,
-      image: '/home/assets/seasons/summer-water-reunion.png?v=20261106-tide2', imageSize: [2172, 724],
-      poem: [
-        'All the waters of the world',
-        'will meet again.',
-        'The Arctic Ocean and the Nile',
-        'will mingle in rain-laden clouds.',
-      ],
-    },
-  ];
-  for (const signature of signatures) {
-    signature.layout = { ...signature.defaults };
-    try {
-      const stored = JSON.parse(localStorage.getItem(signature.storageKey));
-      if (stored?.version === 1 && Number.isFinite(stored.x) && stored.x >= 0 && stored.x <= 1 &&
-          Number.isFinite(stored.y) && stored.y >= 0 && stored.y <= 1 &&
-          Number.isFinite(stored.width) && stored.width >= .3 && stored.width <= 1) {
-        Object.assign(signature.layout, { x: stored.x, y: stored.y, width: stored.width });
-      }
-    } catch {}
-  }
   const requestedSeason = seasonNames.indexOf(pageParams.get('season'));
   let current = requestedSeason < 0 ? 0 : requestedSeason;
   let destination = null;
   let busy = false;
+  let preparingIcons = null;
+  const cycleSheets = new Map();
   let width = 0;
   let height = 0;
   let panelWidth = 0;
-  let cameraY = 0;
+  const sceneOrigins = [];
+  const catAnchors = [[], [], [], []];
+  // The approved recording is 390 × 844. Its cover-fitted season is 390 × 845,
+  // cropped by half a pixel at the top. The drag editor used the space left
+  // after subtracting the cat and its 4/5/4/4 px safe insets.
+  const reference = { width: 390, artHeight: 845, catWidth: 94, navWidth: 382, navHeight: 835 };
   let activeAnimations = [];
   let windowTransition = null;
   let ambientFrame = 0;
@@ -124,9 +97,93 @@
   let elapsed = 0;
   const scenes = [];
   const pairs = [];
-  const signatureLayer = document.createElement('div');
-  signatureLayer.className = 'signature-layer';
-  world.append(signatureLayer);
+  const catNav = document.getElementById('cat-nav');
+  const catEntries = [
+    [
+      { name: 'chat', action: 'chat', label: '聊天', x: 0.8512771047404137, y: 0.08173232444294061 },
+      { name: 'calendar', action: 'calendar', label: '日历', x: 0.8053944090484358, y: 0.17815543004145581 },
+      { name: 'operation', action: 'heartbeat', label: '心跳保温', x: 0.533776692970956, y: 0.10902101909275806 },
+    ],
+    [
+      { name: 'universe', action: 'moments', label: '朋友圈', x: 0.6154581020290965, y: 0.5421978811276711, scale: 0.87 },
+      { name: 'constellation', action: 'album', label: '相册', x: 0.9522777457757297, y: 0.6236833402066246 },
+      { name: 'antinomy', action: 'reading', label: '共读', x: 0.04337672281776417, y: 0.6412325281711801 },
+    ],
+    [
+      { name: 'wishing', action: 'wishes', label: '许愿星', x: 0.9238052573676491, y: 0.42651711513380713 },
+      { name: 'daily', action: 'diary', label: '日记', x: 0.31588441966564573, y: 0.5058573876219549 },
+      { name: 'oido', action: 'radio', label: '电台', x: 0.20810321901079407, y: 0.35973133479258335 },
+    ],
+    [
+      { name: 'cinema', action: 'cinema', label: '观影', x: 0.19422208335660338, y: 0.5565650651655212 },
+      { name: 'else', action: 'else', label: '其他', x: 0.9909107404925983, y: 0.9855708560284112 },
+      { name: 'engine', action: 'admin', label: '后台', x: 0.1089211651352731, y: 0.47064011342551026 },
+    ],
+  ];
+
+  function bindAction(button, season, detail) {
+    button.dataset.action = detail.action;
+    button.dataset.target = detail.target;
+    button.setAttribute('aria-label', detail.label);
+    button.addEventListener('click', () => {
+      const payload = { action: detail.action, season: seasonNames[season], target: detail.target };
+      if (detail.subject) payload.subject = detail.subject;
+      document.dispatchEvent(new CustomEvent('home:action', { detail: payload, bubbles: true, cancelable: true }));
+    });
+  }
+
+  function addPaintedDetail(button, name) {
+    const id = 'contact-' + name;
+    if (!document.getElementById(id)) return;
+    const foreground = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    foreground.setAttribute('class', 'cat-contact');
+    foreground.setAttribute('viewBox', '0 0 200 158');
+    foreground.setAttribute('aria-hidden', 'true');
+    foreground.setAttribute('focusable', 'false');
+    const detail = document.createElementNS(foreground.namespaceURI, 'use');
+    detail.setAttribute('href', '#' + id);
+    foreground.append(detail);
+    button.append(foreground);
+  }
+
+  function addCatGroup(season) {
+    const group = document.createElement('div');
+    group.className = 'cat-nav-season';
+    group.dataset.season = seasonNames[season];
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', seasonLabels[season]);
+    for (const { name, action, label, x, y, scale = 0.85 } of catEntries[season]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'cat-nav-button';
+      const w = reference.catWidth * scale;
+      const h = w * 158 / 200;
+      catAnchors[season].push({
+        button,
+        x: (4 + x * (reference.navWidth - w) + w / 2) / reference.width,
+        y: (5.5 + y * (reference.navHeight - h) + h / 2) / reference.artHeight,
+        width: w / reference.width,
+      });
+      bindAction(button, season, { action, target: name, label });
+      const picture = document.createElement('picture');
+      const still = document.createElement('source');
+      still.media = '(prefers-reduced-motion: reduce)';
+      const asset = '/home/assets/cat-nav/v1/' + name;
+      still.srcset = asset + '.webp';
+      const image = document.createElement('img');
+      image.width = 200;
+      image.height = 158;
+      image.alt = '';
+      image.loading = 'lazy';
+      image.draggable = false;
+      picture.append(still, image);
+      image.src = asset + '.svg';
+      button.append(picture);
+      addPaintedDetail(button, name);
+      group.append(button);
+    }
+    catNav.append(group);
+  }
 
   function poseStyle(kind, pose, frame = 0) {
     const sheet = POSE_SHEETS[pose];
@@ -159,70 +216,19 @@
   for (let season = 0; season < 4; season++) {
     const scene = document.createElement('section');
     scene.className = 'season-scene';
+    scene.hidden = !isDesktop() && season !== current;
     scene.dataset.season = seasonNames[season];
     scene.setAttribute('aria-label', seasonLabels[season]);
     scene.style.left = `${season * 25}%`;
-    const signatureConfig = signatures.find(config => config.season === season);
-    const signature = signatureConfig ? document.createElement('nav') : null;
-    if (signature) {
-      const signatureScene = document.createElement('div');
-      signatureScene.className = 'signature-scene';
-      signatureScene.style.left = `${season * 25}%`;
-      signatureConfig.scene = signatureScene;
-      signatureLayer.append(signatureScene);
-      signatureConfig.element = signature;
-      signature.className = `season-signature ${seasonNames[season]}-signature`;
-      signature.dataset.signatureSeason = seasonNames[season];
-      signature.style.aspectRatio = String(signatureConfig.aspectRatio);
-      signature.setAttribute('aria-label', `${seasonLabels[season]}水彩导航`);
-      const image = document.createElement('img');
-      image.src = signatureConfig.image;
-      image.alt = '';
-      [image.width, image.height] = signatureConfig.imageSize;
-      image.draggable = false;
-      signature.append(image);
-      if (signatureConfig.poem) {
-        const poem = document.createElement('p');
-        poem.className = 'signature-poem';
-        signatureConfig.poem.forEach((line, index) => {
-          const row = document.createElement('span');
-          row.textContent = line + (index < signatureConfig.poem.length - 1 ? ' ' : '');
-          poem.append(row);
-        });
-        signature.append(poem);
-      }
-      signatureScene.append(signature);
-      const toggle = document.createElement('button');
-      signatureConfig.toggle = toggle;
-      toggle.type = 'button';
-      toggle.className = 'scene-hotspot signature-toggle';
-      toggle.dataset.signatureSeason = seasonNames[season];
-      toggle.setAttribute('aria-label', `隐藏${seasonLabels[season]}水印`);
-      toggle.setAttribute('aria-expanded', 'true');
-      toggle.addEventListener('click', () => {
-        if (busy || adjusting) return;
-        signature.hidden = !signature.hidden;
-        toggle.setAttribute('aria-expanded', String(!signature.hidden));
-        toggle.setAttribute('aria-label', `${signature.hidden ? '显示' : '隐藏'}${seasonLabels[season]}水印`);
-      });
-      signatureScene.append(toggle);
-    }
+    addCatGroup(season);
     for (const detail of actions[season]) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = detail.guide ? 'scene-hotspot guide-hotspot' : detail.point ? 'scene-hotspot point-hotspot' : 'scene-hotspot';
       if (detail.guide) button.dataset.guide = detail.guide;
-      button.dataset.action = detail.action;
-      button.dataset.target = detail.target;
-      button.setAttribute('aria-label', detail.label);
+      bindAction(button, season, detail);
       Object.assign(button.style, { left: `${detail.x * 100}%`, top: `${detail.y * 100}%`, width: (detail.guide || detail.point) ? '44px' : `${detail.w * 100}%`, height: (detail.guide || detail.point) ? '44px' : `${detail.h * 100}%` });
-      button.addEventListener('click', () => {
-        if (busy || adjusting) return;
-        const payload = { action: detail.action, season: seasonNames[season], target: detail.target };
-        if (detail.subject) payload.subject = detail.subject;
-        document.dispatchEvent(new CustomEvent('home:action', { detail: payload, bubbles: true, cancelable: true }));
-      });
-      (detail.signature ? signature : scene).append(button);
+      scene.append(button);
     }
     const pair = document.createElement('button');
     pair.type = 'button';
@@ -230,6 +236,8 @@
     pair.setAttribute('aria-label', `${seasonLabels[season]}的水獭和小浣熊，前往${seasonLabels[(season + 1) % 4]}`);
     pair.style.left = `${resting[season].x * 100}%`;
     pair.append(animal('otter', resting[season].pose, '', resting[season].bodySizes[0]), animal('raccoon', resting[season].pose, '', resting[season].bodySizes[1]));
+    pair.addEventListener('pointerenter', () => prepareCycle(season));
+    pair.addEventListener('focus', () => prepareCycle(season));
     pair.addEventListener('click', () => advance(season));
     scene.append(pair);
     sceneLayer.append(scene);
@@ -237,15 +245,119 @@
     pairs.push(pair);
   }
 
-  function cameraX(season) {
-    return isDesktop() ? (viewport.clientWidth - width) / 2 : (viewport.clientWidth - panelWidth) / 2 - panelWidth * season;
-  }
   function cameraTransform(season) {
-    return `translate3d(${cameraX(season)}px, ${cameraY}px, 0)`;
+    const { x, y } = sceneOrigins[season];
+    return `translate3d(${x}px, ${y}px, 0)`;
   }
+
+  function clamp(value, low, high) {
+    return Math.max(low, Math.min(high, value));
+  }
+
+  // Shift as little as possible to keep a group of hit targets inside one axis.
+  function fitOffset(preferred, centers, halfSizes, start, end) {
+    const low = start - Math.min(...centers.map((v, i) => v - halfSizes[i]));
+    const high = end - Math.max(...centers.map((v, i) => v + halfSizes[i]));
+    return low <= high ? clamp(preferred, low, high) : preferred;
+  }
+
+  // When browser bars crop the painting, keep the composed group near the
+  // same part of the screen, with the camera still covering the whole viewport.
+  function frameAxis(view, painting, centers, halfSizes, start, end, focus = .5) {
+    const offset = fitOffset((view - painting) * focus, centers, halfSizes, start, end);
+    return clamp(offset, Math.min(0, view - painting), 0);
+  }
+
+  function layoutCats() {
+    const vw = viewport.clientWidth, vh = viewport.clientHeight;
+    const pad = getComputedStyle(catNav);
+    const left = parseFloat(pad.paddingLeft), right = vw - parseFloat(pad.paddingRight);
+    const top = parseFloat(pad.paddingTop), bottom = vh - parseFloat(pad.paddingBottom);
+    const desktop = isDesktop();
+    catAnchors.forEach((cats, i) => {
+      const widths = cats.map(cat => cat.width * panelWidth);
+      const halfW = widths.map(w => Math.max(44, w) / 2);
+      const halfH = widths.map(w => Math.max(44, w * 158 / 200) / 2);
+      const xs = cats.map(cat => cat.x * panelWidth);
+      const ys = cats.map(cat => cat.y * height);
+      const x = desktop ? (vw - width) / 2
+        : frameAxis(vw, panelWidth, xs, halfW, left, right) - i * panelWidth;
+      const y = desktop ? (vh - height) / 2 : frameAxis(vh, height, ys, halfH, top, bottom, i === 0 ? 0 : .5);
+      sceneOrigins[i] = { x, y };
+      const cx = xs.map(v => x + i * panelWidth + v);
+      const cy = ys.map(v => y + v);
+      // In a heavily cropped panorama, preserve the spacing of a cluster
+      // if pinning its individual cats to an edge would stack the buttons.
+      const boundedX = cx.map((v, j) => clamp(v, left + halfW[j], right - halfW[j]));
+      const boundedY = cy.map((v, j) => clamp(v, top + halfH[j], bottom - halfH[j]));
+      const crowded = cats.map((_, j) => j).filter(j => cats.some((_, n) => {
+        return n !== j && Math.abs(boundedX[j] - boundedX[n]) < Math.max(halfW[j], halfW[n])
+          && Math.abs(boundedY[j] - boundedY[n]) < Math.max(halfH[j], halfH[n]);
+      }));
+      if (crowded.length) {
+        const dx = fitOffset(0, crowded.map(j => cx[j]), crowded.map(j => halfW[j]), left, right);
+        const dy = fitOffset(0, crowded.map(j => cy[j]), crowded.map(j => halfH[j]), top, bottom);
+        crowded.forEach(j => {
+          boundedX[j] = clamp(cx[j] + dx, left + halfW[j], right - halfW[j]);
+          boundedY[j] = clamp(cy[j] + dy, top + halfH[j], bottom - halfH[j]);
+        });
+      }
+      cats.forEach(({ button }, j) => {
+        button.style.left = boundedX[j] + 'px';
+        button.style.top = boundedY[j] + 'px';
+        button.style.setProperty('--placed-size', widths[j] + 'px');
+      });
+    });
+  }
+  async function decodeSheet(url, priority) {
+    const image = new Image();
+    image.fetchPriority = priority;
+    image.src = url;
+    await image.decode();
+    return image;
+  }
+
+  function prepareCycle(from) {
+    if (from === 3 || reducedMotion.matches) return null;
+    const url = from === 0 ? rollSheet : POSE_SHEETS.walk.image;
+    if (!cycleSheets.has(url)) {
+      cycleSheets.set(url, decodeSheet(url, 'high').catch(() => {
+        cycleSheets.delete(url);
+        return null;
+      }));
+    }
+    return cycleSheets.get(url);
+  }
+
+  function prepareArrival(to) {
+    const loads = [decodeSheet(POSE_SHEETS[resting[to].pose].image, 'low')];
+    const groups = isDesktop() ? catNav.children : [catNav.children[to]];
+    for (const group of groups) {
+      for (const image of group.querySelectorAll('img')) {
+        image.fetchPriority = 'low';
+        image.loading = 'eager';
+        loads.push(image.decode());
+      }
+    }
+    const ready = Promise.allSettled(loads);
+    preparingIcons = ready;
+    ready.then(() => {
+      if (preparingIcons !== ready) return;
+      preparingIcons = null;
+      updateAccessibleScenes();
+    });
+  }
+
   function updateAccessibleScenes() {
-    for (let i = 0; i < 4; i++) scenes[i].inert = busy || (!isDesktop() && i !== current);
-    for (const signature of signatures) signature.scene.inert = busy || (!isDesktop() && signature.season !== current);
+    for (let i = 0; i < scenes.length; i++) {
+      const hidden = !isDesktop() && i !== current;
+      scenes[i].inert = busy || hidden;
+      scenes[i].hidden = hidden && i !== destination;
+      catNav.children[i].hidden = hidden;
+    }
+    const travelling = busy && current !== destination;
+    catNav.toggleAttribute('data-away', travelling || preparingIcons !== null);
+    catNav.inert = busy || preparingIcons !== null;
     viewport.dataset.season = seasonNames[current];
     viewport.dataset.busy = String(busy);
   }
@@ -256,23 +368,12 @@
     height = Math.max(viewport.clientHeight, viewport.clientWidth / visibleRatio);
     width = height * ratio;
     panelWidth = width / 4;
-    cameraY = (viewport.clientHeight - height) / 2;
-    for (const signature of signatures) {
-      Object.assign(signature.element.style, {
-        left: `${signature.layout.x * 100}%`, top: `${signature.layout.y * 100}%`, width: `${signature.layout.width * 100}%`,
-      });
-      // Keep each toggle inside its season's visible corner after the cover crop.
-      const sceneLeft = isDesktop() ? cameraX(0) + signature.season * panelWidth : (viewport.clientWidth - panelWidth) / 2;
-      Object.assign(signature.toggle.style, {
-        left: `calc(max(8px, env(safe-area-inset-left)) + ${Math.max(0, -sceneLeft)}px)`,
-        bottom: `calc(max(12px, env(safe-area-inset-bottom)) + ${Math.max(0, -cameraY)}px)`,
-      });
-    }
-    const visibleBottom = (viewport.clientHeight - cameraY - 44) / height;
+    layoutCats();
+    const visibleBottom = i => (viewport.clientHeight - sceneOrigins[i].y - 44) / height;
     for (let i = 0; i < resting.length; i++) {
       const spriteSize = panelWidth * SPRITE_WIDTH;
       const centerY = resting[i].groundY - (FOOT_ANCHOR - .5) * spriteSize / height;
-      resting[i].y = Math.min(centerY, visibleBottom - spriteSize / 2 / height);
+      resting[i].y = Math.min(centerY, visibleBottom(i) - spriteSize / 2 / height);
       pairs[i].style.top = `${resting[i].y * 100}%`;
       pairs[i].style.left = `${resting[i].x * 100}%`;
       for (let animalIndex = 0; animalIndex < 2; animalIndex++) {
@@ -287,7 +388,7 @@
       }
     }
     const flowers = actions[1].find(({ target }) => target === 'flowers');
-    scenes[1].querySelector('[data-target="flowers"]').style.top = `${Math.min(flowers.y, visibleBottom - flowers.h / 2) * 100}%`;
+    scenes[1].querySelector('[data-target="flowers"]').style.top = `${Math.min(flowers.y, visibleBottom(1) - flowers.h / 2) * 100}%`;
     world.style.width = `${width}px`;
     world.style.height = `${height}px`;
     world.style.transform = cameraTransform(current);
@@ -308,7 +409,6 @@
     drawAtmosphere(elapsed);
   }
   new ResizeObserver(layout).observe(viewport);
-  panorama.addEventListener('load', layout);
 
   function animate(node, frames, options) {
     const animation = node.animate(frames, { fill: 'both', ...options });
@@ -343,39 +443,50 @@
     }
   }
 
-  function playCycle(node, kind, mode, start, end, duration, delay) {
+  function playCycle(node, kind, mode, start, end, duration, delay, sheetReady) {
     const size = node.querySelector('.animal-size');
     const sprite = size.querySelector('.animal-sprite');
     const layer = document.createElement('span');
     layer.className = `animal-cycle ${mode === 'roll' ? 'rolling-sprite' : 'walking-sprite'}`;
+    const walking = mode === 'walk';
+    layer.style.backgroundImage = `url('${walking ? POSE_SHEETS.walk.image : rollSheet}')`;
+    layer.style.backgroundSize = '600% 200%';
+    layer.style.transformOrigin = walking ? '50% 88%' : '50% 75%';
     size.append(layer);
+    // Keep the painted resting pose visible if the cycle sheet is still decoding.
+    node.classList.add('awaiting-cycle');
+    sheetReady.then(decoded => { if (decoded) node.classList.remove('awaiting-cycle'); });
     const visibility = [[0, 0], [start, 1], [end, 0], [1, 0]];
     const finished = Promise.all([
       animate(layer, visibility.map(([offset, opacity]) => ({ offset, opacity, easing: 'steps(1, end)' })), { duration, delay }),
       animate(sprite, visibility.map(([offset, opacity]) => ({ offset, opacity: 1 - opacity, easing: 'steps(1, end)' })), { duration, delay }),
     ]);
     const frames = [0, 1, 2, 3, 4, 5, 0].map((frame, index) => {
-      if (mode === 'walk') return { offset: index / 6, ...poseStyle(kind, 'walk', frame), easing: 'steps(1, end)' };
-      const shift = FOOT_ANCHOR - (.75 + (ROLLING_FEET[kind][frame] - .75) * .93);
-      return {
+      const keyframe = {
         offset: index / 6,
-        backgroundImage: "url('/home/assets/seasons/rolling.png')",
-        backgroundSize: '600% 200%',
         backgroundPosition: `${frame * 20}% ${kind === 'raccoon' ? '100%' : '0%'}`,
-        transform: `translateY(${shift * 100}%) scale(.93)`,
-        transformOrigin: '50% 75%', easing: 'steps(1, end)',
+        easing: 'steps(1, end)',
       };
+      if (walking) {
+        keyframe.translate = `0 ${(FOOT_ANCHOR - WALK_FEET[kind][frame]) * 100}%`;
+      } else {
+        const shift = FOOT_ANCHOR - (.75 + (ROLLING_FEET[kind][frame] - .75) * .93);
+        keyframe.transform = `translateY(${shift * 100}%) scale(.93)`;
+      }
+      return keyframe;
     });
     animate(layer, frames, { duration: mode === 'roll' ? 720 : 700, iterations: Infinity, delay: delay + duration * start });
     return { layer, finished };
   }
 
   async function advance(from) {
-    if (busy || adjusting) return;
+    if (busy) return;
     const to = (from + 1) % 4;
     current = from;
     destination = to;
     busy = true;
+    const sheetReady = prepareCycle(from);
+    prepareArrival(to);
     updateAccessibleScenes();
     if (reducedMotion.matches) {
       pairs[from].hidden = true;
@@ -414,9 +525,7 @@
         pair.hidden = index === 0 ? false : index === 3 ? true : pairs[index].hidden;
         pair.tabIndex = -1;
       });
-      const springSignatures = signatureLayer.cloneNode(true);
-      springSignatures.querySelectorAll('.scene-hotspot').forEach(node => node.remove());
-      outside.append(painting, springScenes, springSignatures);
+      outside.append(painting, springScenes);
       for (const id of ['field-foreground', 'bedding-foreground']) {
         const foreground = document.getElementById(id).cloneNode(true);
         foreground.removeAttribute('id');
@@ -440,7 +549,7 @@
       const focus = { x: width * 1380 / 1706, y: height * 267 / 922 };
       const through = Math.max(viewport.clientWidth / (width * 48 / 1706), viewport.clientHeight / (height * 58 / 922)) * 1.18;
       const cameras = [
-        { offset: 0, scale: 1, x: cameraX(from), y: cameraY, easing: 'ease-in-out' },
+        { offset: 0, scale: 1, x: sceneOrigins[from].x, y: sceneOrigins[from].y, easing: 'ease-in-out' },
         ...Array.from({ length: 11 }, (_, index) => {
           const progress = index / 10;
           const scale = 2.15 * (through / 2.15) ** progress;
@@ -505,7 +614,7 @@
             return { offset, transform: groundPoint(from, startX + distance * progress, startGround + (finishGround - startGround) * progress + lane) };
           });
           poses = [[0, start.pose], [.92, finish.pose], [1, finish.pose]];
-          cycle = playCycle(traveler, kind, 'roll', .06, .92, duration, delay);
+          cycle = playCycle(traveler, kind, 'roll', .06, .92, duration, delay, sheetReady);
         } else if (from === 1) {
           frames = [
             { offset: 0, transform: point(from, start.x + startOffset, startY) },
@@ -516,7 +625,7 @@
             { offset: 1, transform: point(to, finish.x + finishOffset, finishY) },
           ];
           poses = [[0, start.pose], [.94, finish.pose], [1, finish.pose]];
-          cycle = playCycle(traveler, kind, 'walk', .10, .94, duration, delay);
+          cycle = playCycle(traveler, kind, 'walk', .10, .94, duration, delay, sheetReady);
         } else {
           frames = [
             { offset: 0, transform: point(from, start.x + startOffset, startY), opacity: 1 },
@@ -527,7 +636,7 @@
             { offset: 1, transform: groundPoint(from, .59, .355, .10), opacity: 0 },
           ];
           poses = [[0, start.pose], [1, start.pose]];
-          cycle = playCycle(traveler, kind, 'walk', .04, .98, duration, delay);
+          cycle = playCycle(traveler, kind, 'walk', .04, .98, duration, delay, sheetReady);
           journeys.push(animate(cycle.layer, [
             { offset: 0, scale: '-1 1', easing: 'steps(1, end)' },
             { offset: .30, scale: '1 1', easing: 'steps(1, end)' },
@@ -581,64 +690,26 @@
     activeAnimations = [];
     travelLayer.replaceChildren();
     delete travelLayer.dataset.journey;
+    // The camera is parked. Start one group fade on the same beat as the landing.
+    const settleDuration = from === 3 ? 350 : from === 2 ? 650 : 260;
+    catNav.style.setProperty('--cat-arrival-duration', settleDuration + 'ms');
+    updateAccessibleScenes();
     if (windowTransition) {
-      await animate(windowTransition, [{ opacity: 1 }, { opacity: 0 }], { duration: 350, easing: 'ease-out' });
+      await animate(windowTransition, [{ opacity: 1 }, { opacity: 0 }], { duration: settleDuration, easing: 'ease-out' });
       windowTransition?.remove();
       windowTransition = null;
     } else if (revealVeil) {
-      await animate(veil, [{ opacity: 1 }, { opacity: 0 }], { duration: 650, easing: 'ease-out' });
+      await animate(veil, [{ opacity: 1 }, { opacity: 0 }], { duration: settleDuration, easing: 'ease-out' });
     } else if (from === 2) {
-      await animate(pairs[to], [{ opacity: 0 }, { opacity: 1 }], { duration: 650, easing: 'ease-out' });
+      await animate(pairs[to], [{ opacity: 0 }, { opacity: 1 }], { duration: settleDuration, easing: 'ease-out' });
     } else if (from !== 3) {
-      await animate(pairs[to], [{ transform: 'translate(-50%, -50%) scale(1, .985)' }, { transform: 'translate(-50%, -50%) scale(1, 1)' }], { duration: 260, easing: 'ease-out' });
+      await animate(pairs[to], [{ transform: 'translate(-50%, -50%) scale(1, .985)' }, { transform: 'translate(-50%, -50%) scale(1, 1)' }], { duration: settleDuration, easing: 'ease-out' });
     }
     activeAnimations.forEach(animation => animation.cancel());
     activeAnimations = [];
     busy = false;
     destination = null;
     updateAccessibleScenes();
-  }
-
-  if (adjusting) {
-    viewport.dataset.adjusting = 'true';
-    const signature = signatures.find(config => config.season === requestedSeason) ?? signatures[0];
-    // Editing methods are exposed only here; saved signature layouts also apply to normal visits.
-    window.estomagoPositionEditor = {
-      read: () => resting.map(({ x, groundY, groundOffsets, xOffsets, bodySizes, rotations, frontAnimal }) => ({
-        x, groundY, groundOffsets: [...groundOffsets], xOffsets: [...xOffsets], bodySizes: [...bodySizes],
-        rotations: [...rotations], frontAnimal,
-      })),
-      update(configs) {
-        configs.forEach((config, index) => Object.assign(resting[index], config));
-        layout();
-      },
-      select(season) {
-        current = season;
-        pairs.forEach(pair => { pair.hidden = false; });
-        world.style.transform = cameraTransform(current);
-        updateAccessibleScenes();
-      },
-      preview(mode) {
-        viewport.classList.toggle('editor-phone', mode === 'phone');
-        layout();
-      },
-      signature: {
-        selector: `.${seasonNames[signature.season]}-signature`,
-        season: signature.season,
-        seasonName: seasonNames[signature.season],
-        aspectRatio: signature.aspectRatio,
-        defaults: { ...signature.defaults },
-        read: () => ({ ...signature.layout }),
-        update(config) {
-          Object.assign(signature.layout, config);
-          layout();
-        },
-        save() {
-          localStorage.setItem(signature.storageKey, JSON.stringify({ version: 1, ...signature.layout }));
-        },
-      },
-      dimensions: () => ({ panelWidth, height }),
-    };
   }
 
   const petals = Array.from({ length: 23 }, (_, i) => ({ x: (i * .381966) % 1, y: (i * .618034) % 1, speed: .012 + (i % 5) * .002, phase: i * 1.7 }));

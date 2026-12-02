@@ -135,6 +135,10 @@ test('同窗电话轮：NDJSON delta…done；正文进主聊天留存；同窗�
     });
     await done.catch(() => {});
     assert.equal(res.status, 200, 'NDJSON 200');
+    const firstFrame = JSON.parse(lines[0]!) as { type: string; est_turn_id?: string; replayed?: boolean };
+    assert.equal(firstFrame.type, 'admitted', '首行返回 admitted 确认');
+    assert.ok(typeof firstFrame.est_turn_id === 'string' && firstFrame.est_turn_id.length > 0);
+    assert.equal(firstFrame.replayed, false);
     const deltas = lines.map(l => JSON.parse(l) as { type: string; text?: string }).filter(l => l.type === 'delta');
     assert.equal(deltas.map(l => l.text).join(''), '[123] 电话回复正文。', '新窗通话保留合法编号');
     assert.equal(assistantContent(ctx.db), '[123] 电话回复正文。', '新窗正式发布保留同一正文');
@@ -174,10 +178,10 @@ test('同窗电话轮：NDJSON delta…done；正文进主聊天留存；同窗�
     assert.ok(second.lines.some((line) => JSON.parse(line).type === 'delta'));
     assert.ok(second.lines.some((line) => JSON.parse(line).type === 'done'));
 
-    assert.equal(endCallConfirmed(ctx.db, 'call-1').factRegistered, true);
+    assert.equal(endCallConfirmed(ctx.db, 'call-1').ended, true);
     const typedAfterCall = await sendTyped('挂断后键入的文字', 'typed-after-call');
-    assert.ok(typedAfterCall.includes('语音通话已结束。本轮回到文字聊天。'));
-    assert.ok(!typedAfterCall.includes(phoneFact));
+    assert.ok(!typedAfterCall.includes(phoneFact), '挂断后文字轮不再声明电话模式');
+    assert.ok(!typedAfterCall.includes('语音通话已结束。本轮回到文字聊天。'), 'v3 结束事实由通话事件独立调度，不再借旧待消费事实塞入下一次文字轮');
     assert.deepEqual(dispatched.at(-1)![dispatched[0]!.length - 1], firstInput, '已派发的真实电话轮原样留在同窗历史');
   } finally {
     delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;

@@ -22,7 +22,7 @@ const deliveryDescriptions: Record<DeliveryState, string> = {
   pending: '待用', dispatching: '投递中', delivered: '已使用', unknown: '结果待确认',
 }
 const unreadable: Record<Exclude<SourceBlock['status'], 'available'>, string> = {
-  deleted: '来源已删除', forbidden: '当前没有读取权限', revision_unavailable: '当时的修订已不可读', unavailable: '来源暂时不可用',
+  deleted: '来源已删除', not_found: '没有找到来源', forbidden: '当前没有读取权限', revision_unavailable: '当时的修订已不可读', unavailable: '来源暂时不可用',
 }
 
 type Mode = 'moments' | 'heartbeat'
@@ -32,7 +32,7 @@ type LivingRoomPost = {
   scope: 'self' | 'attendees' | 'everyone'; source_kind: 'archive_item' | 'manual_post';
   created_at: string; text: string
 }
-type Draft = { title: string; body: string; assetIds: string[] }
+type Draft = { title: string; body: string; assetIds: string[]; notifyAgain?: boolean }
 type EditorTarget = { id: string; revision: number; block?: SourceBlock; sourceRevision?: number; referenceTitle?: boolean }
 type Editor = { draft: Draft; target?: EditorTarget }
 type PendingUpload = { file: File; key: string; assetId?: string }
@@ -236,7 +236,17 @@ function HeartbeatStatus({ refreshVersion }: { refreshVersion: number }) {
 
 export default function ContentManagementPage({ mode }: { mode: Mode }) {
   const notes = mode === 'heartbeat'
-  const targetNote = notes ? new URLSearchParams(location.search).get('note') : null
+  const targetNote = new URLSearchParams(location.search).get(notes ? 'note' : 'post')
+  const targetComment = notes ? null : new URLSearchParams(location.search).get('comment')
+  const [linkedComment, setLinkedComment] = useState<string | null>(null)
+  useEffect(() => {
+    if (!targetNote || !targetComment) return
+    const controller = new AbortController()
+    void readContent<{body?:string}>('/api/v1/content/partner-comment/' + encodeURIComponent(targetNote) + '/' + encodeURIComponent(targetComment),
+      {signal:controller.signal}).then(comment => { if (!controller.signal.aborted) setLinkedComment(comment.body || '评论已撤回') })
+      .catch(() => { if (!controller.signal.aborted) setLinkedComment('这条评论目前无法打开') })
+    return () => controller.abort()
+  },[targetNote,targetComment])
   const noun = notes ? '留言' : '帖子'
   const path = notes ? '/api/v1/content/future-notes' : '/api/v1/content/posts'
   const [layer, setLayer] = useState<Layer>('daily')
@@ -389,6 +399,7 @@ export default function ContentManagementPage({ mode }: { mode: Mode }) {
     const body = JSON.stringify(target?.referenceTitle ? { title: draft.title } : {
       body: draft.body,
       asset_ids: draft.assetIds,
+      ...(!notes && target && draft.notifyAgain ? { notify_again: true } : {}),
       ...(block ? { expected_source_revision: target.sourceRevision } : notes || !target ? { title: draft.title } : {}),
     })
     const fingerprint = JSON.stringify([url, target?.revision, body])
@@ -403,7 +414,8 @@ export default function ContentManagementPage({ mode }: { mode: Mode }) {
       setStatusRefresh(version => version + 1)
       await load()
     } catch (saveError) {
-      if (saveError instanceof ContentRequestError && saveError.status >= 400 && saveError.status < 500) pendingWrite.current = null
+      if (saveError instanceof ContentRequestError && saveError.status >= 400 && saveError.status < 500
+        && saveError.code !== 'content_source_dispatch_pending') pendingWrite.current = null
       if (saveError instanceof ContentRequestError && [409, 412].includes(saveError.status)) {
         setError(`${errorMessage(saveError)} 草稿已保留。可刷新列表核对当前修订。`)
       } else {
@@ -488,6 +500,11 @@ export default function ContentManagementPage({ mode }: { mode: Mode }) {
                 if (file) void upload({ file, key: operationKey('content-asset') })
               }} />
           </label></>}
+          {!notes && editor.target && !editor.target.referenceTitle && <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={editor.draft.notifyAgain ?? false}
+              disabled={busy || Boolean(pendingWrite.current)} onChange={event => setDraft({ notifyAgain: event.currentTarget.checked })}/>
+            保存后再提醒对方
+          </label>}
           {pendingUpload && <div className="flex gap-2">
             <button type="button" className={actionClass} disabled={busy} onClick={() => void upload(pendingUpload)}>{pendingUpload.assetId ? '继续加入' : '重试上传'}</button>
             <button type="button" className={actionClass} disabled={busy} onClick={() => { if (pendingUpload.assetId) void discardStagedUpload(pendingUpload.assetId); setPendingUpload(null); setError(null) }}>取消添加</button>
@@ -500,7 +517,8 @@ export default function ContentManagementPage({ mode }: { mode: Mode }) {
         {loading && <p role="status" className={mutedClass}>读取中…</p>}
         {!loading && !listError && !items.length && <p className={mutedClass}>{notes ? noteView === 'used' ? '还没有已使用的留言。' : '还没有待用的留言。' : '这里还没有日常。'}</p>}
         {items.map(entry => <article key={entry.id} className={`${cardClass} space-y-3 ${targetNote === entry.id ? 'ring-2 ring-[#85462f]' : ''}`}>
-          {targetNote === entry.id && <p className={mutedClass}>从朋友圈定位的原留言</p>}
+          {targetNote === entry.id && linkedComment && <blockquote className="whitespace-pre-wrap border-l-2 pl-3">{linkedComment}</blockquote>}
+          {targetNote === entry.id && <p className={mutedClass}>{notes ? '从朋友圈定位的原留言' : '从新动态打开的原帖'}</p>}
           <header className="flex flex-wrap items-center justify-between gap-2">
             <span className={mutedClass}>{entry.kind === 'reference' ? entry.origin === 'chat' ? '聊天里抽的牌' : '心跳' : authorLabel(entry.author)} · {dateLabel(entry.published_at ?? entry.created_at)}</span>
             {entry.kind !== 'reference' && entry.revision > 1 && <span className={mutedClass}>已编辑</span>}

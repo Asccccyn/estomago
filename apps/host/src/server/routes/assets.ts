@@ -81,11 +81,15 @@ if (voiceTranscribe) {
   if (!opKey || opKey.length > 256) return json(res, 400, { error: { code: 'missing_idempotency', message: '需要有效 Idempotency-Key' } });
   const body = (await readJson(req, d)) as { conversation_id?: unknown } | null;
   if (!body || typeof body.conversation_id !== 'string' || !body.conversation_id) return json(res, 400, { error: { code: 'bad_conversation', message: 'conversation_id 必填' } });
-  try { return json(res, 200, await d.voice.transcribe(decodeURIComponent(voiceTranscribe[1]!), body.conversation_id, opKey)); }
+  // 客户端断开即取消在途 ASR（与 voice-stream 的断线判定同款）：已无人的请求不继续占着转写。
+  const gone = new AbortController();
+  const onclose = () => { if (!res.writableEnded) gone.abort(); };
+  res.on('close', onclose);
+  try { return json(res, 200, await d.voice.transcribe(decodeURIComponent(voiceTranscribe[1]!), body.conversation_id, opKey, gone.signal)); }
   catch (err) {
     if (err instanceof MediaError) return json(res, err.httpStatus, { error: { code: err.code.toLowerCase(), message: err.message } });
     throw err;
-  }
+  } finally { res.off('close', onclose); }
 }
 
 // —— EXEC_V1 §03.5（WP3）：媒体资产 API（Idempotency-Key 必带；二进制上传流式限量）——

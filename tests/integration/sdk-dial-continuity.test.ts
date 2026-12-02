@@ -30,7 +30,7 @@ test('SDK dial in an old deferred window can accept after voice tools are explic
   const siren = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/v1/calls') {
       let raw = ''; for await (const chunk of req) raw += chunk;
-      assert.deepEqual(JSON.parse(raw), { conversation_id: 'primary' });
+      assert.deepEqual(JSON.parse(raw), { conversation_id: 'primary', hotwords: ['宿主用户', 'char'] });
       assert.equal(req.headers.authorization, 'Bearer synthetic-siren-credential');
       creates++;
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -73,6 +73,7 @@ test('SDK dial in an old deferred window can accept after voice tools are explic
             assert.equal(definition.name, 'call_control');
             const result = yield* tool('tool_invoke', { name: 'call_control', definition_id: definition.definition_id, arguments: { action: 'accept_call' } });
             assert.equal(result.state, 'accepted');
+            assert.match(result.note, /文字聊天.*接通后的开场回合/);
           }
         } finally { await client.close(); }
       }

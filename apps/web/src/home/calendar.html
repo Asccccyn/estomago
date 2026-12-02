@@ -1,24 +1,66 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f6f3e9"><title>日历与记忆 · estómago</title>
-  <style>
-    *{box-sizing:border-box} body{margin:0;background:#f6f3e9;color:#384c40;font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
-    main{max-width:44rem;margin:auto;padding:clamp(20px,5vw,54px) 18px 4rem} a{color:#536a57} h1{margin:1.5rem 0 1rem;font:500 2rem/1.2 Georgia,serif}
-    nav,.head,.bucket{display:flex;align-items:center;justify-content:space-between;gap:12px} button{font:inherit;color:inherit;cursor:pointer;background:#fffdf6;border:1px solid #c2cbbd;border-radius:8px;padding:6px 10px} button:disabled{opacity:.55;cursor:wait}
-    #grid,.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}.week{margin:1rem 0 .3rem;color:#647368;font-size:.8rem}
-    #grid button{min-height:57px;padding:4px 0;border-color:transparent;background:transparent;font-variant-numeric:tabular-nums} #grid button[aria-pressed=true]{outline:2px solid #657d63;background:#e2e9dc}
-    #grid small{display:block;font-size:.71rem} .warn{color:#913f24} .bucket{border-top:1px solid #ced5c7;padding:14px 0}.bucket div{min-width:0;overflow-wrap:anywhere}.bucket button{flex-shrink:0}
-    .bucket p{margin:3px 0;font-size:.9rem} h2{font-size:1.2rem;margin:1.5rem 0 .4rem} #feedback:empty,#month-error:empty{display:none}
-    :focus-visible{outline:2px solid #386c58;outline-offset:2px}
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#bcdbd1">
+  <title>calendar · 关于我们的四月</title>
+  <link rel="stylesheet" href="/home/grove/spring.css?layout=6">
+  <script defer src="/home/home-navigation.js?v=calendar-return-2"></script>
+  <script type="module" src="/home/grove/main.js?layout=6"></script>
 </head>
-<body><main>
-  <a id="back" href="/home/index.html?season=spring">返回四季</a><h1>日历与记忆</h1>
-  <nav aria-label="选择月份"><button id="prev" aria-label="上个月">‹</button><strong id="month"></strong><button id="next" aria-label="下个月">›</button></nav>
-  <div class="week" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
-  <div id="grid" aria-label="选择日期"></div><p class="warn" id="month-error" role="status"></p>
-  <div class="head"><h2 id="day"></h2><button id="refresh">刷新</button></div>
-  <p id="feedback" role="status"></p><div id="items"></div><button id="more" hidden>更多记忆</button>
-</main><script type="module" src="/home/calendar.js"></script></body></html>
+<body>
+<svg id="ink-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false"><defs></defs></svg>
+<main id="journal">
+<picture id="valley-scene" aria-hidden="true">
+  <source media="(min-aspect-ratio: 1/1)" data-spring="/home/grove/v1/watercolor-wide.svg" data-summer="/home/grove/v1/fairground-wide.svg" data-autumn="/home/grove/v1/halloween-wide.svg" data-winter="/home/grove/v1/first-snow-wide.svg">
+  <img data-spring="/home/grove/v1/watercolor-portrait.svg" data-summer="/home/grove/v1/fairground-portrait.svg" data-autumn="/home/grove/v1/halloween-portrait.svg" data-winter="/home/grove/v1/first-snow-portrait.svg" alt="" decoding="async" draggable="false">
+</picture>
+<section id="month-view" aria-label="记忆日历">
+  <header class="mast">
+    <h1 class="mast-line" data-piece="title"><a href="/home/index.html" id="back" class="calendar-return" aria-label="calendar，返回" title="返回">calendar</a></h1>
+    <button id="arrange" class="arrange-toggle" aria-expanded="false" aria-controls="layout-panel">排版</button>
+    <p id="subtitle" data-piece="subtitle">关于我们的四月</p>
+  </header>
+  <div class="rule" data-piece="divider" aria-hidden="true"><i></i></div>
+  <div id="sheet" class="sheet">
+    <div id="field"><div id="grid-art" data-piece="grid">
+      <svg id="ground" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+      <canvas id="grove" aria-hidden="true"></canvas>
+      <svg id="board" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="周日开始的月历"></svg></div>
+    </div>
+    <div class="controls">
+      <div class="month-title"><span id="year" data-piece="year">2026</span><button id="pick" data-piece="month" aria-haspopup="dialog" aria-expanded="false" aria-controls="picker"><span id="month-name">April</span><svg viewBox="0 0 15 10" aria-hidden="true"><path d="m2 2.5 5.5 5 5.5-5"/></svg></button></div>
+      <div class="month-tools"><nav id="recent" class="loose" aria-label="最近三个月"></nav></div>
+    </div>
+    <section id="picker" class="picker" role="dialog" aria-label="选择月份" hidden>
+      <div class="picker-head"><button class="icon" id="prev-year" aria-label="上一年">‹</button><b id="picker-year"></b><button class="icon" id="next-year" aria-label="下一年">›</button></div>
+      <div id="month-options" class="month-options" aria-label="十二个月，可滚动"></div>
+    </section>
+  </div>
+  <aside id="editor" class="editor" aria-label="选中日期的素材">
+    <div class="editing-head"><span id="edit-date" class="edit-date"></span>
+      <div class="day-actions" role="group" aria-label="更换素材"><button id="edit-category" class="swap-action" aria-controls="swatches"></button><button id="companions" class="swap-action" aria-controls="swatches" hidden>更换花朵</button></div></div>
+    <div id="swatches" class="swatches" role="group" aria-label="可替换素材"></div>
+    <p id="empty" hidden></p>
+  </aside>
+  <aside id="layout-panel" class="layout-panel" aria-label="调整排版" hidden>
+    <div class="layout-period">
+      <nav aria-label="切换排版月份"><button id="layout-prev" aria-label="编辑上个月">‹ 上月</button>
+        <input id="layout-period" type="month" min="0001-01" max="9999-12" aria-label="正在编辑的年月">
+        <button id="layout-next" aria-label="编辑下个月">下月 ›</button></nav>
+      <output id="layout-storage" aria-live="polite"></output>
+    </div>
+    <div class="layout-top"><label>编辑 <select id="layout-target" aria-label="选择排版元素"></select></label>
+      <button id="layout-dock" title="把排版工具移到另一侧">工具置顶</button><button id="layout-restore">还原此项</button><button id="layout-done">完成</button></div>
+    <div class="layout-bottom"><label for="layout-size">大小</label><input id="layout-size" type="range" min="50" max="200" step="1" value="100"><output id="layout-percent" for="layout-size">100%</output>
+      <div class="nudge" aria-label="微调位置"><button data-nudge="-1,0" aria-label="向左微调">←</button><button data-nudge="0,-1" aria-label="向上微调">↑</button><button data-nudge="0,1" aria-label="向下微调">↓</button><button data-nudge="1,0" aria-label="向右微调">→</button></div>
+    </div>
+    <div id="layout-rotation" class="layout-bottom" hidden><label for="layout-angle">旋转</label><input id="layout-angle" type="range" min="-180" max="180" step="1" value="0"><output id="layout-degrees" for="layout-angle">0°</output><button id="layout-level">回正</button></div>
+    <p>拖动虚线框移动，或选中后用箭头微调。</p>
+  </aside>
+  <div id="gesture" class="gesture" data-piece="footer"><span id="record-links"><a id="record-link" href="/home/calendar-records.html">日历记录</a><a id="diary-link" href="/home/calendar-records.html?tab=diary">日记本</a></span></div>
+  <p id="source-notice" role="status" hidden><span></span><button id="reload-month">重试</button></p>
+</section>
+</main>
+</body></html>

@@ -2,7 +2,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { openDatabase } from '../../apps/host/src/db/connection.ts';
@@ -29,10 +28,13 @@ test('AUD-16：无效备份（文本）→ non-zero；非空目标拒绝；生�
   assert.notEqual(r2.status, 0);
   assert.match(r2.stderr, /DEST_NOT_EMPTY/);
 
-  const prodLike = path.join(os.homedir(), 'Library', 'Application Support', 'estomago');
-  const r3 = run([path.join(REPO, 'scripts/restore.mjs'), fake, '--into', prodLike]);
+  const freshHome = tempRoot('aud16-home-');
+  const prodLike = path.join(freshHome, 'Library', 'Application Support', 'estomago');
+  const r3 = run([path.join(REPO, 'scripts/restore.mjs'), fake, '--into', prodLike],
+    { env: { ...process.env, HOME: freshHome } });
   assert.notEqual(r3.status, 0);
-  assert.match(r3.stderr, /DEST_IS_PRODUCTION|DEST_NOT_EMPTY/);
+  assert.match(r3.stderr, /DEST_IS_PRODUCTION/);
+  assert.equal(fs.existsSync(prodLike), false);
 
   // 合法备份：构造一个迁移过的库
   const goodRoot = tempRoot('aud16-g-');
@@ -40,8 +42,7 @@ test('AUD-16：无效备份（文本）→ non-zero；非空目标拒绝；生�
   migrate(db, sha256Hex);
   db.close();
   const good = path.join(goodRoot, 'data/chat.sqlite3');
-  const okDest = tempRoot('aud16-ok-');
-  fs.rmSync(okDest, { recursive: true, force: true });
+  const okDest = path.join(tempRoot('aud16-ok-'), 'new', 'restored');
   const r4 = run([path.join(REPO, 'scripts/restore.mjs'), good, '--into', okDest]);
   assert.equal(r4.status, 0, `合法恢复应成功：${r4.stderr}`);
   assert.ok(fs.existsSync(path.join(okDest, 'data/chat.sqlite3')));

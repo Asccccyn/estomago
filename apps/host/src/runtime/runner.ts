@@ -31,6 +31,7 @@ export type SdkRunRequest = {
     isolatedSession?: boolean;
     envelope: OrRequestEnvelope;
     executeTool: (name: string, args: Record<string, unknown>, toolCallId: string, round: number, messages?: OrMessage[], argumentSource?: string, completionBatch?: () => import('./turn-completion-checkpoint.ts').CompletionBatch) => Promise<ToolExecResult>;
+    diaryDrawReceipt?: (id: string, messages: OrMessage[], batch: {start: number; complete: boolean}) => Promise<ToolExecResult | null>;
     captureCompletionBatch?: boolean;
     /** Preserve observed heartbeat tool packets before any business admission. */
     captureHeartbeatBatch?: boolean;
@@ -78,6 +79,7 @@ export type OrRunRequest = {
   // dispatch_started_at 与逐尝试账（旧 onDispatch 在响应后，漏掉全部"发出但无响应"的尝试）。
   // 抛错=本次尝试被拒（不 transport）。payloadWireJson=最终发包体证据（wire_v1）。
   onBeforeDispatch?: (info: { attemptIndex: number; payloadWireJson: string }) => Promise<void>;
+  onTransportHandoff?: () => void;
   prompt?: string;
   resumeSessionId?: string | null;
   options?: AssembledSdkOptions;

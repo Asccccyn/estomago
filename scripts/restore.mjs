@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { defaultStateRoot } from '../apps/host/src/config/paths.ts';
 
 const args = process.argv.slice(2);
 const fileIdx = args.findIndex((a) => !a.startsWith('--'));
@@ -27,22 +28,18 @@ if (!fs.existsSync(src)) fail('SOURCE_MISSING', `备份不存在：${src}`);
 function canonicalize(p) {
   let cur = path.resolve(p);
   const suffix = [];
-  while (!fs.existsSync(cur)) {
-    suffix.unshift(path.basename(cur));
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
   try {
-    cur = fs.realpathSync(cur);
-  } catch { /* 保持 resolve */ }
-  return suffix.length > 0 ? path.join(cur, ...suffix) : cur;
+    while (!fs.lstatSync(cur, { throwIfNoEntry: false })) {
+      suffix.unshift(path.basename(cur));
+      cur = path.dirname(cur);
+    }
+    return path.join(fs.realpathSync(cur), ...suffix);
+  } catch {
+    fail('PATH_UNRESOLVABLE', '无法确认目录的真实位置');
+  }
 }
-const prodRoot = path.resolve(`${process.env.HOME ?? ''}/Library/Application Support/estomago`);
-const prodReal = canonicalize(prodRoot);
-// §21：父目录链 realpath 检查——不能通过 symlink 父目录绕过隔离规则
-const destParentReal = fs.realpathSync(path.dirname(destDirInput));
-// 最终分量存在（含其本身是 symlink 的情形）也要解析进同一命名空间
+const prodReal = canonicalize(defaultStateRoot());
+// Resolve both sides through their nearest existing ancestor, even on a fresh machine.
 const destReal = canonicalize(destDirInput);
 if (destReal === prodReal || destReal.startsWith(prodReal + path.sep)) fail('DEST_IS_PRODUCTION', '--into 不得指向（或经 symlink 指向）生产状态根');
 // manifest hash 校验（§21）：backup.manifest.json / *.manifest.json 若提供 sha256 则必须匹配
@@ -60,14 +57,14 @@ if (fs.existsSync(manifestCandidate)) {
     fail('BACKUP_MANIFEST_INVALID', `manifest 读取失败：${String(e.message).slice(0, 60)}`);
   }
 }
-if (fs.existsSync(destDirInput)) {
-  const entries = fs.readdirSync(destDirInput);
+if (fs.existsSync(destReal)) {
+  const entries = fs.readdirSync(destReal);
   if (entries.some((e) => e !== '.DS_Store')) fail('DEST_NOT_EMPTY', '目标目录必须不存在或为空（隔离恢复目录）');
 } else {
-  fs.mkdirSync(destDirInput, { recursive: true });
+  fs.mkdirSync(destReal, { recursive: true });
 }
 // 活动实例检查：目标若含 instance.lock 且持有者存活 → 拒绝
-const existingLock = path.join(destDirInput, 'run/instance.lock');
+const existingLock = path.join(destReal, 'run/instance.lock');
 if (fs.existsSync(existingLock)) fail('DEST_IN_USE', '目标目录存在实例锁（可能有活动实例）');
 
 // 备份有效性 + D24（审计 3655d60）：校验读的是"主库+WAL"视图，拷贝若只拿主文件会静默丢 WAL 提交——
@@ -126,7 +123,7 @@ try {
 const { createHash } = await import('node:crypto');
 const hashOf = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 const srcHash = hashOf(restoreSource);
-const dest = path.join(destDirInput, 'data');
+const dest = path.join(destReal, 'data');
 fs.mkdirSync(dest, { recursive: true });
 const destFile = path.join(dest, 'chat.sqlite3');
 fs.copyFileSync(restoreSource, destFile);
@@ -143,7 +140,7 @@ fs.writeFileSync(destFile.replace(/\.sqlite3$/, '') + '.restore-manifest.json', 
 // plist/launchd env 仍需人工（restore-manifest 如实声明）
 const metaDir = src.replace(/\.sqlite3$/, '') + '.meta';
 if (fs.existsSync(metaDir)) {
-  const cfgDest = path.join(destDirInput, 'config');
+  const cfgDest = path.join(destReal, 'config');
   fs.mkdirSync(cfgDest, { recursive: true });
   // RRA-019（2026-10-09 复审）：归档名→应用恢复名映射——备份里的
   // config.yaml 映射为 config/estomago.yaml（loadConfig 只认此名，

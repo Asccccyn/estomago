@@ -60,7 +60,7 @@ if mode == 'seed':
     expected['i'] = 'I_REV0_FULL 合成自我认知完整保留'
     expected['i_ref'] = identity_i.item_create('jiaming', expected['i'])
     expected['plan'] = {'title': 'PLAN_REV0_TITLE', 'content': 'PLAN_REV0_FULL 合成计划正文完整保留'}
-    expected['plan_ref'] = plans.create('jiaming', **expected['plan'], state='active')
+    expected['plan_ref'] = plans.create('jiaming', **expected['plan'], state='active', due_at='2099-12-31')
     expected_file.write_text(json.dumps(expected, ensure_ascii=False))
     print(json.dumps({'seeded_memories': len(expected['moods']), 'seeded_i': 1, 'seeded_plans': 1, 'seeded_words': 4, 'independent_anniversaries_retired': True}))
 elif mode == 'mutate':

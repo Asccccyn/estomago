@@ -10,6 +10,7 @@ import { sha256Hex, genId } from '../apps/host/src/util/id.ts';
 import { buildPaths } from '../apps/host/src/config/paths.ts';
 import { CapabilityRegistry } from '../apps/host/src/capabilities/registry.ts';
 import { ModelToolBridge } from '../apps/host/src/capabilities/model-bridge.ts';
+import { registerActivity } from '../apps/host/src/modules/partner-activity/module.ts';
 import { registerOidoCapabilities } from '../apps/host/src/modules/oido/module.ts';
 import { OidoSourceRepository } from '../apps/host/src/modules/oido/source-repository.ts';
 import { registerMemoryCapabilities } from '../apps/host/src/modules/memory/module.ts';
@@ -27,7 +28,7 @@ import { registerImageGenCapabilities as registerImageGenCapabilitiesInstance } 
 import { registerIdentityCapabilities as registerIdentityCapabilitiesInstance } from '../apps/host/src/modules/identity/module.ts';
 import { registerContextReviewCapabilities as registerContextReviewCapabilitiesInstance } from '../apps/host/src/modules/context-review/module.ts';
 import { validateArgsAgainstSchema } from '../apps/host/src/capabilities/validation.ts';
-import { freezeWindowTools } from '../apps/host/src/runtime/tool-discovery.ts';
+import { freezeWindowTools, modelToolsAfterBindingRetirement } from '../apps/host/src/runtime/tool-discovery.ts';
 import type { HostToolSpec } from '../apps/host/src/capabilities/contracts.ts';
 import { defaultObservedSdkVersion, REQUIRED_PROBES } from '../apps/host/src/identity/service.ts';
 import { SolDecisionJudge, SOL_DECISION_SCHEMA_VERSION, type SolJudgeConfig, type SolTransport } from '../apps/host/src/memory-surfacing/sol-provider.ts';
@@ -229,6 +230,7 @@ export function assembleTestTools(deps: TestToolDeps): {
     archiveSync: (deps.archiveSync ?? null) as never,
     speakerLabels: deps.speakerLabels,
   });
+  registerActivity(registry, null);
   registerWishstarCapabilitiesInstance(registry, { wishstar: (deps.wishstar ?? null) as never });
   registerContentCapabilitiesInstance(registry, { contentClient: (deps.contentClient ?? null) as never, media: (deps.media ?? null) as never, contentOps: (deps.contentOps ?? null) as never });
   registerWakeCapabilitiesInstance(registry, { taskService: (deps.taskService ?? null) as never });
@@ -254,6 +256,13 @@ export function assembleTestTools(deps: TestToolDeps): {
   (tools as { setCapabilityRegistry(r: CapabilityRegistry): void }).setCapabilityRegistry(registry);
   (tools as { setMemoryRecovery(s: unknown): void }).setMemoryRecovery(memoryService);
   return { tools, registry, memoryService };
+}
+
+/** Leave a known amount of room for the conversation after publishing the fixture's legacy wire tools. */
+export function legacyRotationLimit(registry: CapabilityRegistry, charsPerToken: number, dialogueTokens: number): number {
+  const tools = modelToolsAfterBindingRetirement(registry.currentCatalog());
+  const catalogTokens = Math.ceil(JSON.stringify({ messages: [], tools }).length / charsPerToken);
+  return catalogTokens + dialogueTokens;
 }
 
 /** S17b 批次3：测试装配的唯一目录来源（全部生产模块注册后的 currentCatalog）。

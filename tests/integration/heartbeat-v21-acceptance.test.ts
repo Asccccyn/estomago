@@ -685,7 +685,10 @@ test('验收 D（含 R2/R3）：长通话 07:59→08:12→09:02 让位；旧消�
     await fx.sendHttpMessage('2026-11-24T22:00:00+08:00', '晚安，我睡了', 'd-gn', '晚安');
     const voiceHeaders = { Authorization: 'Bearer v21-voice-token', 'Content-Type': 'application/json' };
     fx.setClock('2026-11-25T07:59:59+08:00');
-    const callRes = await httpDispatch(fx.host, 'POST', '/v1/calls', voiceHeaders, JSON.stringify({ call_id: 'd-call-1', conversation_id: 'primary' }));
+    const callRes = await httpDispatch(fx.host, 'POST', '/v1/call-events', voiceHeaders, JSON.stringify({
+      event_id: 'cevt-d-1-conn', type: 'connected', call_id: 'd-call-1', conversation_id: 'primary',
+      at: '2026-11-25T07:59:59+08:00', state_version: 1, initiator: 'user',
+    }));
     assert.equal(callRes.status, 200);
     for (let min = 0; min <= 11; min++) {
       fx.setClock(`2026-11-25T08:${String(min).padStart(2, '0')}:00+08:00`);
@@ -700,12 +703,18 @@ test('验收 D（含 R2/R3）：长通话 07:59→08:12→09:02 让位；旧消�
     }));
     assert.equal(streamRes.status, 200);
     await fx.host.supervisor.waitIdle();
-    const endRes = await httpDispatch(fx.host, 'DELETE', '/v1/calls/d-call-1', voiceHeaders);
+    const endRes = await httpDispatch(fx.host, 'POST', '/v1/call-events', voiceHeaders, JSON.stringify({
+      event_id: 'cevt-d-1-end', type: 'ended', call_id: 'd-call-1', conversation_id: 'primary',
+      at: '2026-11-25T08:13:00+08:00', state_version: 2, initiator: 'assistant', reason: 'model_hangup', had_session: true,
+    }));
     assert.equal(endRes.status, 200);
 
     // 若 09:02 仍在另一通通话中，继续让位不消耗次数
     fx.setClock('2026-11-25T09:01:59+08:00');
-    await httpDispatch(fx.host, 'POST', '/v1/calls', voiceHeaders, JSON.stringify({ call_id: 'd-call-2', conversation_id: 'primary' }));
+    await httpDispatch(fx.host, 'POST', '/v1/call-events', voiceHeaders, JSON.stringify({
+      event_id: 'cevt-d-2-conn', type: 'connected', call_id: 'd-call-2', conversation_id: 'primary',
+      at: '2026-11-25T09:01:59+08:00', state_version: 1, initiator: 'user',
+    }));
     fx.setClock('2026-11-25T09:02:00+08:00');
     await fx.host.scheduler!.tick();
     assert.equal(fx.heartbeatRequests().length, 0, '09:02 仍在通话继续让位');
@@ -713,7 +722,10 @@ test('验收 D（含 R2/R3）：长通话 07:59→08:12→09:02 让位；旧消�
 
     // 挂断后立即执行
     fx.setClock('2026-11-25T09:03:00+08:00');
-    await httpDispatch(fx.host, 'DELETE', '/v1/calls/d-call-2', voiceHeaders);
+    await httpDispatch(fx.host, 'POST', '/v1/call-events', voiceHeaders, JSON.stringify({
+      event_id: 'cevt-d-2-end', type: 'ended', call_id: 'd-call-2', conversation_id: 'primary',
+      at: '2026-11-25T09:03:00+08:00', state_version: 2, initiator: 'assistant', reason: 'model_hangup', had_session: true,
+    }));
     fx.steps.push({ calls: [{ id: 'd-0903', name: 'background_complete', args: { outcome: 'noop' } }] });
     await fx.host.scheduler!.tick();
     assert.equal(fx.heartbeatRequests().length, 1, 'R2：长通话挂断后正常首发');
@@ -1718,6 +1730,46 @@ test('裁定 2026-11-27 采纳侧：旧口径 Sol 返回 rest+nap_or_wait 也不
   fx.setClock('2026-11-27T14:55:00+08:00');
   await fx.host.scheduler!.tick();
   assert.equal(fx.heartbeatRequests().length, 1, '心跳在末句+50 分钟照常派发');
+  await fx.stop();
+});
+
+// ==================== 2026-11-27 晚间复盘：对char说的晚安/催他去睡不是她本人要睡 ====================
+// 复盘 2026-11-27 19:06 吵架收尾「我说的是不谈恋爱，不是谈话。算了和你讲不明白，早点睡吧，
+// 晚安」被（旧口径）Sol 判为 rest+sleep 采纳，心跳停到次日 08:00；她其后一直在聊，夜间 <4h
+// 补话无法解除。裁定：Sol 提示词补方向判据（祈使/叮嘱默认对他说），本地规则屏蔽"对他说"的
+// 睡眠句与随之而来的孤立晚安，采纳侧对本地否决信号按 uncertain 兜底——三层统一。
+
+test('晚间复盘正例：吵架收尾"早点睡吧，晚安"即使 Sol 误判 rest 也不关心跳', { timeout: 30000 }, async (t) => {
+  const solTexts: string[] = [];
+  const solTransport: SolTransport = async (_url, _headers, body) => {
+    const parsed = JSON.parse(((body as any).input[1].content as string)) as { current_user_message: string };
+    solTexts.push(parsed.current_user_message);
+    // 故意让 Sol 返回错误方向（复现今晚真实误判），验证采纳侧本地否决兜底
+    return solResponse('rest', 'sleep');
+  };
+  const fx = await createV21Fixture(t, '2026-11-27T19:00:00+08:00', { solTransport });
+  await fx.sendHttpMessage('2026-11-27T19:06:40+08:00', '我说的是不谈恋爱，不是谈话。算了和你讲不明白，早点睡吧，晚安', 'farewell-arg', '我听错了，原来你说的是……');
+  assert.ok(solTexts.some(x => x.includes('早点睡吧')), '告别消息经 Sol 语义判断');
+  assert.equal(fx.activity().resting('primary'), false, '方向性误判被本地否决：催他去睡+对他道晚安不进休息');
+  // 她继续在聊（21:18）也不改变：本来就没进休息
+  await fx.sendHttpMessage('2026-11-27T21:18:00+08:00', '你睡不睡不都是静默', 'farewell-chat', '我在。');
+  assert.equal(fx.activity().resting('primary'), false, '持续聊天中保持未休息');
+  fx.steps.push({ calls: [{ id: 'farewell-hb1', name: 'background_complete', args: { outcome: 'noop' } }] });
+  fx.setClock('2026-11-27T22:08:00+08:00');
+  await fx.host.scheduler!.tick();
+  assert.equal(fx.heartbeatRequests().length, 1, '心跳按末句+50 分钟照常派发（未被关到次日 08:00）');
+  await fx.stop();
+});
+
+test('晚间复盘反例：她本人宣告睡觉（即使同时叮嘱他早点睡）仍正常进休息', { timeout: 30000 }, async (t) => {
+  const solTransport: SolTransport = async () => solResponse('rest', 'sleep');
+  const fx = await createV21Fixture(t, '2026-11-27T19:00:00+08:00', { solTransport });
+  await fx.sendHttpMessage('2026-11-27T22:30:00+08:00', '我睡了，你早点睡吧，晚安', 'farewell-real', '晚安。');
+  assert.equal(fx.activity().resting('primary'), true, '第一人称睡眠宣告不被方向否决误伤');
+  fx.steps.push({ calls: [{ id: 'farewell-hb0', name: 'background_complete', args: { outcome: 'noop' } }] });
+  fx.setClock('2026-11-27T23:20:00+08:00');
+  await fx.host.scheduler!.tick();
+  assert.equal(fx.heartbeatRequests().length, 0, '真正夜休期间零心跳');
   await fx.stop();
 });
 

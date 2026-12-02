@@ -31,7 +31,6 @@ import type { SystemAlertService } from '../observability/system-alerts.ts';
 import type { MediaService, IngestPurpose } from '../media/assets.ts';
 import { MediaError } from '../media/assets.ts';
 import { POLICY_CONSTANTS } from '../config/policy-constants.ts';
-import { buildCalendarMonth, buildCalendarDayItems, shanghaiDayRange, type CalendarSource } from './calendar-routes.ts';
 import { fetchOrModelMeta, effortsForModel } from '../runtime/runtime-settings.ts';
 import { orModelIdIssue } from '../config/schema.ts';
 import type { AuthService } from '../auth/tokens.ts';
@@ -48,8 +47,10 @@ import { storedToolset } from '../runtime/tool-discovery.ts';
 import { ZASHIDELE_MOMENTS_PATH, type ZashideleMoments } from '../integrations/zashidele/moments.ts';
 
 export type RequestDeps = {
+  partnerActivity?: import('../modules/partner-activity/service.ts').PartnerActivity;
   sourceBinding?: import('../modules/sourcebinding/service.ts').SourceBindingService;
   calendarMariposa?: import('../integrations/mariposa/client.ts').MariposaClient;
+  calendarWishstar?: import('../integrations/wishstar/client.ts').WishstarClient | null;
   config: Config;
   paths: EstomagoPaths;
   db: Db;
@@ -77,6 +78,7 @@ export type RequestDeps = {
   oido?: import('../integrations/oido/adapter.ts').OidoAdapter; // R6′：删除传播重试循环
   voiceObservations?: import('../modules/oido/observations.ts').VoiceObservationService; // GLMVoice：观察 sidecar 登记/查询
   callReplyLinks?: import('../modules/voice/call-links.ts').CallReplyLinkService; // A04：通话回复媒体关联 worker（完成/挂断 wake）
+  callEnvironment?: import('../modules/voice/call-environment.ts').CallEnvironmentStore; // P6：活动通话环境观察 TTL 快照
   sirenCall?: import('../integrations/siren/adapter.ts').SirenAdapter; // 协议①②（2026-10-24）：邀请/接听/拒接/通话原声
   tools?: import('../capabilities/model-bridge.ts').ModelToolBridge; // R5：深听 UI 端点（会话绑定同门）
   bgExecutorReady?: { autonomous: boolean; keepwarm: boolean }; // WP4：模型执行器就绪状态（自主/保温接线批落地前 false）
@@ -179,11 +181,12 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (req.method === 'GET' && (STATIC_FILES.has(url.pathname) || url.pathname.startsWith('/login/'))) {
       if (url.pathname === '/home/feature.html') {
         const feature = url.searchParams.get('feature');
-        if (feature === 'calendar') return serveStatic(res, '/home/calendar.html');
+        if (feature === 'calendar') return serveStatic(res, url.searchParams.get('tab') === 'diary' ? '/home/calendar-records.html' : '/home/calendar.html');
         if (feature === 'album') return serveStatic(res, '/home/album');
         if (feature === 'moments') return serveStatic(res, '/home/moments');
         if (feature === 'heartbeat') return serveStatic(res, '/home/heartbeat');
       }
+      if (url.pathname === '/home/calendar.html' && url.searchParams.get('tab') === 'diary') return serveStatic(res, '/home/calendar-records.html');
       return serveStatic(res, url.pathname);
     }
 
@@ -193,16 +196,25 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (route === 'POST /v1/chat/stream') {
       return await handleVoiceChatStream(req, res, d);
     }
-    if (route === 'POST /v1/calls' || /^DELETE \/v1\/calls\/([^/]+)$/.test(route)) {
-      return await handleVoiceCallLifecycle(req, res, d, route);
+    if (route === 'POST /v1/chat/stream/cancel') {
+      return await handleVoiceChatStreamCancel(req, res, d);
+    }
+    // 语音升级（2026-11-27，协议 v3）：通话真实状态由 Siren 以事件主动送达（至少一次），
+    // 取代旧的"登记 / 结束通话"服务间回调（Siren 自 v3 起不再调用）。
+    if (route === 'POST /v1/call-events' || /^POST \/v1\/call-events\/opportunities\/[^/]+\/cancel$/.test(route)) {
+      return await handleCallEventRoutes(req, res, d, route);
     }
 
     if (!d.auth.isAuthorized(req)) {
       return json(res, 401, { error: { code: 'unauthorized', message: '需要认证' } });
     }
-    const mutating = req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE';
+    const mutating = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE';
     if (mutating && !d.auth.originAllowed(req, String(req.headers.host ?? ''))) {
       return json(res, 403, { error: { code: 'bad_origin', message: 'Origin 校验失败' } });
+    }
+    if (route === 'GET /api/v1/partner-activity' || route === 'POST /api/v1/partner-activity/received'
+      || route === 'POST /api/v1/partner-activity/open' || route === 'POST /api/v1/partner-activity/opened') {
+      return await handlePartnerActivity(req, res, d, url);
     }
     if (route === 'GET /api/v1/auth/session') {
       return json(res, 200, { authenticated: true });
@@ -266,7 +278,8 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     }
 
     // —— 运行时设置组——P07.2 迁 server/routes/runtime-settings.ts（逐字）。
-    if (route === 'GET /api/v1/runtime-settings' || route === 'PUT /api/v1/runtime-settings') {
+    if (route === 'GET /api/v1/runtime-settings' || route === 'PUT /api/v1/runtime-settings'
+      || route === 'GET /api/v1/openrouter-consent' || route === 'POST /api/v1/openrouter-consent') {
       return await handleRuntimeSettingsRoutes(req, res, d, route);
     }
 
@@ -288,8 +301,8 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     }
 
 
-    // —— 日历读聚合组——P07.2 迁 server/routes/calendar.ts（逐字）。
-    if (route === 'POST /api/v1/calendar/memory/recalculate' || route === 'GET /api/v1/calendar/month' || route === 'GET /api/v1/calendar/day' || route === 'GET /api/v1/calendar/day/items') {
+    // —— 日历统一映射组（§3.1）：全部 /api/v1/calendar/* 路由交由 server/routes/calendar.ts。
+    if (url.pathname.startsWith('/api/v1/calendar/')) {
       return await handleCalendarRoutes(req, res, d, route, url);
     }
 
@@ -362,6 +375,9 @@ export async function handleRequest(req: IncomingMessage, res: ServerResponse, d
     if (route === 'POST /api/v1/calls/dial' || route === 'GET /api/v1/calls/dial/current'
       || route === 'POST /api/v1/calls' || route === 'GET /api/v1/calls/invites'
       || route === 'GET /api/v1/calls/records'
+      || route === 'GET /api/v1/voice/profiles'
+      || route === 'POST /api/v1/voice/profiles/design'
+      || /^POST \/api\/v1\/voice\/profiles\/([^/]+)\/(rebuild|preview|default)$/.test(route)
       || /^GET \/api\/v1\/calls\/([^/]+)\/turns\/([^/]+)\/audio\/(user|reply)$/.test(route)
       || /^DELETE \/api\/v1\/calls\/dial\/([^/]+)$/.test(route)
       || /^DELETE \/api\/v1\/calls\/([^/]+)$/.test(route)
@@ -420,9 +436,7 @@ function serveStatic(res: ServerResponse, pathname: string): void {
  *  ready 就返回（≤N 字符）；未就绪/无证据= null（不拖电话、不回写历史、不猜情绪）。 */
 
 
-// P07.1 第一批：voice/call 路由组迁 server/routes/voice-call.ts（响应/认证/路径逐字保持；
-// 本处转发 shim 保持既有 import 位置兼容调用点，P09 复核收口）。
-import { handleVoiceCallLifecycle } from './routes/voice-call.ts';
+import { handleCallEventRoutes } from './routes/call-events.ts';
 import { handleContentProxy } from './routes/content.ts';
 import { handleArchivesRoutes } from './routes/archives.ts';
 import { handleBackgroundRoutes } from './routes/background.ts';
@@ -430,15 +444,14 @@ import { handleConversationRoutes } from './routes/conversations.ts';
 import { handleOidoUiRoutes } from './routes/oido-ui.ts';
 import { handleRuntimeSettingsRoutes } from './routes/runtime-settings.ts';
 import { handleContextSelectionRoutes } from './routes/context-selection.ts';
+import { handlePartnerActivity } from './routes/partner-activity.ts';
 import { handleCalendarRoutes } from './routes/calendar.ts';
 import { handleAssetsRoutes } from './routes/assets.ts';
 import { handleDialRoutes } from './routes/dial.ts';
 import { handleSystemRoutes } from './routes/system.ts';
 import { handleTurnRoutes, handleSse, toSseDto } from './routes/events.ts';
-import { handleVoiceChatStream } from './routes/voice-stream.ts';
+import { handleVoiceChatStream, handleVoiceChatStreamCancel } from './routes/voice-stream.ts';
 export { handleVoiceChatStream }; // P07.2：正本迁 routes/voice-stream.ts——re-export 供既有 ingress/b8/reaudit 测试直调
 export { handleSse, toSseDto }; // P07.2：SSE 正本迁 routes/events.ts——re-export 供组件级背压回归（AUD-29）
 import { json, readJson, ClientBodyError, estimateContextFor } from './http-leaf.ts';
-export { handleVoiceCallLifecycle };
-void handleVoiceCallLifecycle;
 

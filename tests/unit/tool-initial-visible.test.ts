@@ -80,12 +80,13 @@ test('旧窗旧名/动作沿同一 handler 执行一次；新窗目录无重复�
  const old=JSON.parse(fs.readFileSync(new URL('../fixtures/window-tools-before-autonomy.json',import.meta.url),'utf8')).catalog;
  f.db.prepare('INSERT INTO window_toolsets(window_id,protocol,wire_tools_json,catalog_json,created_at) VALUES(?,?,?,?,?)').run('w1','deferred',JSON.stringify(buildDeferredTools()),JSON.stringify(old),'now');
  const aliases=[['episode_list',{},'episode.list'],['episode_get',{episode_id:'ep'},'episode.get'],['memory_correct',{action:'trace',memory_id:'m'},'memory.relations.trace'],
-  ['wishstar_hidden_stars',{},'/api/stars/hidden/mine'],['wishstar_special_dates',{},'/api/special-dates'],['wishstar_list_offers',{},'/api/offers'],['wishstar_notifications',{},'/api/notifications']] as const;
+  ['wishstar_hidden_stars',{},'/api/stars/hidden/mine'],['wishstar_special_dates',{},'/api/special-dates'],['wishstar_list_offers',{},'/api/offers'],['wishstar_notifications',{},'/api/notifications/consume']] as const;
  for(const [name,args,target] of aliases){
   const def=await f.tools.execute('tool_define',{name},f.ctx);
   f.persist([{role:'assistant',tool_calls:[{id:'d',function:{name:'tool_define',arguments:JSON.stringify({name})}}]},{role:'tool',tool_call_id:'d',content:JSON.stringify(def.output)}]);
   const before=f.calls.length;assert.equal((await f.invoke(name,args)).ok,true,name);
   assert.equal(f.calls.length,before+1);assert.equal(f.calls.at(-1).cap??f.calls.at(-1).path,target);
+  if(name==='wishstar_notifications') assert.equal(f.calls.at(-1).method,'POST');
  }
  for(const name of ['episode_list','episode_get','wishstar_hidden_stars','wishstar_special_dates','wishstar_list_offers','wishstar_notifications'])assert.ok(!f.registry.currentCatalog().some(s=>s.function.name===name));
  f.db.prepare("INSERT INTO runtime_settings(key,value,updated_at) VALUES('background_tool_prices',?,'now')").run(JSON.stringify({episode_list:{max_cost_micro_usd:1},episode_get:{max_cost_micro_usd:2},wishstar_special_dates:{max_cost_micro_usd:3}}));

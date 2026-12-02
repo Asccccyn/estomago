@@ -224,7 +224,9 @@ test('C3 HTTP：普通帖子、预留留言与映射源编辑共用暂存落正�
     }
     assert.deepEqual([...masterObjects], [postImage.hash, noteImage.hash, replacement.hash]);
     assert.equal(masterWrites, 4, '三次成功落正及一次暂时失败');
-    assert.deepEqual(await edit(), saved, '原键连同原 If-Match 重放原回执');
+    const replayed = await edit();
+    assert.equal(replayed.status, saved.status);
+    assert.deepEqual(replayed.body, { ...saved.body, operation_status: 'committed', receipt_resource_type: 'post' });
     assert.equal(masterWrites, 4);
   } finally { storeSlot.mStore = previousStore; }
 });
@@ -454,6 +456,8 @@ test('F03 提交丢响应（直连协调器收口面）：pin 在 HTTP 前持久
   assert.equal(row.state, 'unknown_outcome');
   // “重启恢复”：真实客户端的协调器按原身份回查 → 回执存在 → 确认映射收口
   const realCoord = new ContentOperationCoordinator({ db: host.db, client: { baseUrl: realBase, token: contentServer.token }, media, logger: host.logger });
+  host.db.prepare("UPDATE outbox SET updated_at=? WHERE target='content.operation' AND operation_key=?")
+    .run(new Date(Date.now() - 61_000).toISOString(), `content:qiaosheng:${key}`);
   await realCoord.recoverOnce(10);
   const row2 = host.db.prepare("SELECT state, payload_ref FROM outbox WHERE target = 'content.operation' AND operation_key = ?").get(`content:qiaosheng:${key}`) as { state: string; payload_ref: string };
   assert.equal(row2.state, 'acked', '恢复收口为已确认');

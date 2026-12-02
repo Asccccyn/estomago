@@ -2,12 +2,14 @@
 // 以 jiaming 身份调用许愿星。写星使用显式业务键，仪式等动作按原请求身份派生。
 import type { HeartbeatReceipt, ToolExecContext, ToolExecResult } from '../../capabilities/contracts.ts';
 import { starReplyOperationId, starWriteOperationId } from './operation-ids.ts';
+import { sha256Hex } from '../../util/id.ts';
 import type { HeartbeatSource } from '../../../../../packages/contracts/src/heartbeat.ts';
+import { originTriggerFromContext, type OriginTrigger } from '../../runtime/origin-trigger.ts';
 
 export const WISHSTAR_READ_ACTIONS = {
   hidden:'wishstar_hidden_stars', dates:'wishstar_special_dates',
   offers:'wishstar_list_offers', notifications:'wishstar_notifications', requests:'wishstar_requests',
-  shared:'wishstar_shared_stars',
+  shared:'wishstar_shared_stars', bottle:'wishstar_bottle',
 } as const;
 
 const STAR_UNKNOWN_DETAIL = '写星可能已经提交。用相同参数和原 idempotency_key 重试以取得原星 ID。';
@@ -51,11 +53,11 @@ function starWriteReceipt(name: string, args: Record<string, unknown>, body: Rec
 }
 
 export class WishstarService {
-  private readonly wishstar: { forward(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>, idempotencyKey?: string, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> } | null;
+  private readonly wishstar: { forward(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>, idempotencyKey?: string, signal?: AbortSignal, originTrigger?: OriginTrigger): Promise<{ status: number; body: Record<string, unknown> }> } | null;
 
   private readonly replyTarget?: (ref: string, ctx: ToolExecContext) => Promise<HeartbeatSource | null>;
 
-  constructor(deps: { wishstar: { forward(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>, idempotencyKey?: string, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> } | null;
+  constructor(deps: { wishstar: { forward(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>, idempotencyKey?: string, signal?: AbortSignal, originTrigger?: OriginTrigger): Promise<{ status: number; body: Record<string, unknown> }> } | null;
     replyTarget?: (ref: string, ctx: ToolExecContext) => Promise<HeartbeatSource | null> }) {
     this.wishstar = deps.wishstar;
     this.replyTarget = deps.replyTarget;
@@ -74,9 +76,10 @@ export class WishstarService {
       detail: '回应可能已保存。使用相同目标、文字和 idempotency_key 核对原回执。' } });
     if ((r.status === 0 || r.status >= 500 || r.status === 429) && r.body.error_code !== 'WISHSTAR_NOT_CONFIGURED') return unknown();
     if (r.status < 200 || r.status >= 300) return { ok: false, output: { error_code: `WISHSTAR_${r.status}` } };
+    const replayed = r.body.operation_status === 'committed';
     if (typeof r.body.id !== 'string' || !r.body.id || r.body.star_id !== source.id || r.body.type !== 'text' || r.body.responder_id !== 'jiaming'
-      || typeof r.body.created_at !== 'string' || typeof r.body.text !== 'string') return unknown();
-    if (r.body.text !== normalizedStarText(args.text)) return { ok: false, output: { error_code: 'WISHSTAR_IDEMPOTENCY_CONFLICT' } };
+      || typeof r.body.created_at !== 'string' || !replayed && typeof r.body.text !== 'string') return unknown();
+    if (!replayed && r.body.text !== normalizedStarText(args.text)) return { ok: false, output: { error_code: 'WISHSTAR_IDEMPOTENCY_CONFLICT' } };
     return { ok: true, output: { ...r.body, operation_id: operationId, source_revision: source.revision } };
   }
 
@@ -95,18 +98,23 @@ export class WishstarService {
       wishstar_offer_star: { method: 'POST', path: '/api/offers', body: { star_id: args.star_id, ...(args.message ? { message: args.message } : {}) }, write: true },
       wishstar_list_offers: { method: 'GET', path: '/api/offers', write: false },
       wishstar_accept_offer: { method: 'POST', path: `/api/offers/${encodeURIComponent(String(args.offer_id))}/accept`, write: true },
-      wishstar_notifications: { method: 'GET', path: '/api/notifications', write: false },
+      wishstar_notifications: { method: 'POST', path: '/api/notifications/consume', write: true },
       wishstar_requests: { method: 'GET', path: '/api/requests', write: false },
+      wishstar_bottle: {method:'GET',path:'/api/bottles/counts',write:false},
+      wishstar_shared_detail: { method: 'GET', path: '/api/stars/shared/' + encodeURIComponent(String(args.star_id)), write: false },
       wishstar_shared_stars: { method: 'GET', path: '/api/stars/shared', write: false },
     };
     const call = calls[name];
     if (!call) return { ok: false, output: { error_code: 'TOOL_NOT_IN_ALLOWLIST' } };
     // 写星的同键重试可能跨模型请求；HTTP 只发送有界 ASCII 摘要。
     const isStarCreate = name === 'wishstar_write_star';
-    const opKey = isStarCreate
-      ? starWriteOperationId(args.idempotency_key)
-      : `ws:${ctx.turnId ?? 'noturn'}:${ctx.requestId}:ro`;
-    const r = await this.wishstar.forward(call.method, call.path, call.body, call.write ? opKey : undefined, ctx.signal);
+    let opKey = `ws:${ctx.turnId ?? 'noturn'}:${ctx.requestId}:ro`;
+    if (isStarCreate) opKey = starWriteOperationId(args.idempotency_key);
+    if (name === 'wishstar_notifications') {
+      opKey = 'ws:notifications:' + sha256Hex(JSON.stringify([ctx.roomId, ctx.turnId, ctx.toolCallId ?? ctx.requestId]));
+    }
+    const trigger = call.write ? originTriggerFromContext(ctx) : undefined;
+    const r = await this.wishstar.forward(call.method, call.path, call.body, call.write ? opKey : undefined, ctx.signal, trigger);
     if (call.write && r.body.error_code === 'WISHSTAR_CANCELLED') return { ok: false, output: { error_code: 'CANCELLED' } };
     if (call.write && (r.status === 0 || r.status >= 500) && r.body.error_code !== 'WISHSTAR_NOT_CONFIGURED' && r.body.error_code !== 'WISHSTAR_CANCELLED') {
       const detail = isStarCreate
@@ -115,15 +123,19 @@ export class WishstarService {
       return { ok: false, output: { error_code: 'WISHSTAR_OUTCOME_UNKNOWN', detail } };
     }
     if (isStarCreate && r.status >= 200 && r.status < 300) {
-      if (typeof r.body.id !== 'string' || !r.body.id || typeof r.body.content !== 'string' || typeof r.body.visibility !== 'string') {
+      const replayed = r.body.operation_status === 'committed';
+      if (typeof r.body.id !== 'string' || !r.body.id || !replayed && typeof r.body.content !== 'string' || typeof r.body.visibility !== 'string') {
         return { ok: false, output: { error_code: 'WISHSTAR_OUTCOME_UNKNOWN', detail: STAR_UNKNOWN_DETAIL } };
       }
-      // The remote transaction caches the original create result. It can replay
-      // that receipt even when the caller subsequently changes the parameters.
+      // Current receipts attest to the original request fingerprint. Older
+      // releases still echo the initial body and require field comparison.
       if (r.body.visibility !== args.visibility
-        || ['content', 'mood_type', 'mood_text', 'note'].some(field => (r.body[field] ?? null) !== normalizedStarText(field === 'content' ? args.text ?? args.content : args[field]))) {
+        || !replayed && ['content', 'mood_type', 'mood_text', 'note'].some(field => (r.body[field] ?? null) !== normalizedStarText(field === 'content' ? args.text ?? args.content : args[field]))) {
         return { ok: false, output: { error_code: 'WISHSTAR_IDEMPOTENCY_CONFLICT', detail: '这个业务键已用于不同参数。要写一颗新星，请换新键。' } };
       }
+    }
+    if (isStarCreate && r.status === 409 && r.body.code === 'idempotency_conflict') {
+      return { ok: false, output: { error_code: 'WISHSTAR_IDEMPOTENCY_CONFLICT' } };
     }
     if (['wishstar_take_star','wishstar_accept_offer'].includes(name) && r.status >= 200 && r.status < 300 && typeof r.body.content !== 'string') {
       return {ok:false,output:{error_code:'WISHSTAR_OUTCOME_UNKNOWN',detail:'操作可能已提交，但回包缺打开的星正文；先核对状态，不要再次执行打开操作。'}};

@@ -26,7 +26,7 @@ export type CapabilityDescriptor<I = Record<string, unknown>, O = unknown> = {
   /** 定义工厂（唯一来源；04 §J definition() 口径）：每次目录装配调用，动态词表随正本；
    *  静态能力返回现有定义常量。旧窗仍读冻结 spec，本工厂仅供新窗目录装配。 */
   readonly definition: () => HostToolSpec;
-  /** D39：已批准的通话 memory_only 资格，按现行清单逐项声明；注册表不自动扩权。 */
+  /** D39：通话期间后台及维护回合的 memory_only 资格，按现行清单逐项声明；注册表不自动扩权。 */
   readonly memoryOnlyAllowed: boolean;
   /** turn.tool 事件身份（原 TOOL_LABELS 值）。 */
   readonly label: string;

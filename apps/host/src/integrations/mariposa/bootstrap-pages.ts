@@ -2,7 +2,7 @@ import type { MariposaCallResult, MariposaClient } from './client.ts';
 
 type PageClient = Pick<MariposaClient, 'bootstrapNext'>;
 type RecordValue = Record<string, unknown>;
-export type BootstrapSectionName = 'mood_text' | 'bootstrap' | 'i' | 'event_text' | 'our_words' | 'plans' | 'memory_days';
+export type BootstrapSectionName = 'mood' | 'mood_text' | 'bootstrap' | 'i' | 'event_text' | 'our_words' | 'plans' | 'memory_days' | 'diaries';
 export type BootstrapGap = { section: BootstrapSectionName; memoryId?: string; code: string; retryable: boolean };
 export type BootstrapCompletion = { data: RecordValue; gaps: BootstrapGap[] };
 
@@ -153,6 +153,57 @@ export async function completeMemoryDayPages(
 }
 
 export type BootstrapPagingOptions = { signal?: AbortSignal; maxPages?: number; maxBytes?: number; pageTimeoutMs?: number; maxDurationMs?: number };
+
+/** Diary selection is shared and bounded by M; every page belongs to the same opening snapshot. */
+export async function completeDiaryPages(
+  client: PageClient, section: unknown, snapshotId: string | null,
+  options: { signal: AbortSignal; deadline: number },
+): Promise<{ items: RecordValue[]; total: number; gap?: BootstrapGap }> {
+  if (section == null) return { items: [], total: 0 };
+  const items: RecordValue[] = [];
+  let total = 0;
+  try {
+    if (!object(section) || !Array.isArray(section.items) || !section.items.every(object)
+      || !integer(section.total) || section.total > 10 || section.count !== section.items.length
+      || section.items.length > section.total) fail('BOOTSTRAP_SHAPE_INVALID', 'diaries');
+    total = section.total;
+    const ids = new Set(section.items.map(item => item.memory_id));
+    if (ids.size !== section.items.length || section.items.some(item => typeof item.memory_id !== 'string' || !item.memory_id || item.pinned !== true)) {
+      fail('BOOTSTRAP_SHAPE_INVALID', 'diaries');
+    }
+    items.push(...section.items);
+    let cursor = section.next_cursor;
+    let pages = 0;
+    while (items.length < total) {
+      if (!snapshotId) fail('BOOTSTRAP_SNAPSHOT_MISSING', 'diaries');
+      if (!object(cursor) || cursor.diaries_offset !== items.length) fail('BOOTSTRAP_CURSOR_INVALID', 'diaries');
+      if (++pages > 10) fail('BOOTSTRAP_PAGE_LIMIT', 'diaries');
+      const remaining = Math.floor(options.deadline - performance.now());
+      if (remaining <= 0) fail('BOOTSTRAP_DIARY_TIME_LIMIT', 'diaries');
+      const page = await bootstrapCall(signal => client.bootstrapNext(snapshotId, cursor as RecordValue, 'diaries', signal),
+        { signal: options.signal, timeoutMs: Math.min(1500, remaining), section: 'diaries' });
+      if (page.snapshot_id !== snapshotId) fail('BOOTSTRAP_SNAPSHOT_MISMATCH', 'diaries');
+      if (page.section !== 'diaries') fail('BOOTSTRAP_RESOURCE_MISMATCH', 'diaries');
+      authority(page, 'diaries', true);
+      if (!Array.isArray(page.items) || !page.items.every(object) || page.count !== page.items.length || page.total !== total
+        || items.length + page.items.length > total) fail('BOOTSTRAP_TOTAL_MISMATCH', 'diaries');
+      if (!page.items.length) fail('BOOTSTRAP_NO_PROGRESS', 'diaries');
+      for (const item of page.items) {
+        if (typeof item.memory_id !== 'string' || !item.memory_id || ids.has(item.memory_id) || item.pinned !== true) {
+          fail('BOOTSTRAP_SHAPE_INVALID', 'diaries');
+        }
+        ids.add(item.memory_id);
+      }
+      items.push(...page.items);
+      cursor = page.next_cursor;
+    }
+    return { items, total };
+  } catch (error) {
+    if (!(error instanceof BootstrapPagingError) || globalBootstrapFailure(error)) throw error;
+    return { items, total, gap: { section: 'diaries', code: error.code,
+      retryable: retryableBootstrapFailure(error) || error.code === 'BOOTSTRAP_DIARY_TIME_LIMIT' } };
+  }
+}
 
 /**
  * Resolve mood fields independently. A failed field loses its entire text, including

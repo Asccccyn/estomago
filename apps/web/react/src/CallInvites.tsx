@@ -56,7 +56,7 @@ export function CallInvites({ onAccept }: { onAccept: (conn: { ws_url: string; t
             </span>
             <div className="flex-1">
               <div className="text-[14px] font-medium">char来电</div>
-              <div className="text-[11.5px] text-[#8a8780]">接听后进入语音通话 · 通话期间仅保留记忆能力</div>
+              <div className="text-[11.5px] text-[#8a8780]">接听后进入语音通话</div>
             </div>
             <button disabled={busy} onClick={() => void act(active.invite_id, 'accept')} className="flex h-10 w-10 items-center justify-center rounded-full bg-[#77b583] text-white active:scale-95 disabled:opacity-50" aria-label="接听">
               <Phone size={16} />

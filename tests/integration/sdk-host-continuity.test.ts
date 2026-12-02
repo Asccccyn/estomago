@@ -104,6 +104,20 @@ test('authenticated SDK chat survives host restart, preserves roles/corrections/
     assert.equal(captures[4].options.resume,undefined);assert.ok(selected.includes('OWNER_CORRECTION'));
     assert.ok(!selected.includes('OWNER_ORIGINAL'));assert.ok(!selected.includes('ASSISTANT_ORIGINAL'));
     assert.equal(host!.db.prepare("SELECT COUNT(*) n FROM background_tasks WHERE origin='self_schedule'").get()?.n,1);
+
+    // The last good message and the next blocked one use the same active SDK window.
+    host!.db.prepare("UPDATE capability_probes SET observed_at='2020-01-01T00:00:00.000Z'").run();
+    const url = base + '/api/v1/conversations/primary/messages';
+    const blocked = await fetch(url, { method: 'POST', headers: { 'content-type':'application/json', origin:base, cookie },
+      body: JSON.stringify({ content:'AFTER_PROBE_EXPIRY', client_message_id: randomUUID() }) });
+    assert.equal(blocked.status, 201);
+    const { message, turn_id } = await blocked.json();
+    await host!.supervisor.waitIdle();
+    const stored = await (await fetch(url + '/' + message.id, { headers:{cookie} })).json();
+    assert.equal(stored.message.reply_status.failure_code, 'SDK_PROBE_EVIDENCE_EXPIRED');
+    assert.equal(stored.message.reply_status.can_retry, true);
+    assert.equal(host!.db.prepare('SELECT count(*) n FROM provider_requests WHERE turn_id=?').get(turn_id)?.n, 0);
+    assert.equal(captures.length, 5);
   } finally { await host?.stop(); if(previousHome===undefined)delete process.env.ESTOMAGO_HOME;else process.env.ESTOMAGO_HOME=previousHome;fs.rmSync(root,{recursive:true,force:true}); }
 });
 

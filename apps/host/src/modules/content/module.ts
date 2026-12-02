@@ -48,10 +48,12 @@ export const CONTENTPOSTSLIST_DEFINITION: HostToolSpec = {
     type: 'function',
     function: {
       name: 'content_posts_list',
-      description: '列出私密朋友圈帖子（分页）。',
+      description: '分页列出朋友圈，也可用 post_id 打开原帖，另带 comment_id 读取该条评论。',
       parameters: {
         type: 'object',
         properties: {
+          post_id: { type:'string', minLength:1, maxLength:128 },
+          comment_id: { type:'string', minLength:1, maxLength:128 },
           cursor: { type: 'string' },
           limit: { type: 'number' },
           presentation: { type: 'string', enum: ['post', 'letter'] },
@@ -122,6 +124,7 @@ export const CONTENTCREATIONSREAD_DEFINITION: HostToolSpec = {
       parameters: {
         type: 'object',
         properties: {
+          creation_id: {type:'string',minLength:1,maxLength:128,description:'打开指定作品'},
           cursor: { type: 'string', minLength: 1, description: '上一页返回的 next_cursor' },
           limit: { type: 'integer', minimum: 1, maximum: 100, description: '每页数量，默认 20' },
         },
@@ -141,6 +144,8 @@ export function registerContentCapabilities(registry: { register(d: CapabilityDe
   registry.register(toolCapability({
     owner: 'content',
     id: 'content_post_create', baselineOrder: 16, definition: () => CONTENTPOSTCREATE_DEFINITION, memoryOnlyAllowed: false, label: '发作品',
+    // 附件必须已经存在，此工具只写作品并绑定资产引用。
+    free: true,
     heartbeatAction: 'post',
     // The registered parser has already checked the window's frozen schema.
     // Old windows still supply body; new ones supply text. Content owns body.

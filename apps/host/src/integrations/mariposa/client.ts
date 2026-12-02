@@ -7,6 +7,7 @@ import { sha256Hex } from '../../util/id.ts';
 import { validateAbsoluteIso } from '../../util/time.ts';
 import { coveredRangesForMariposa } from '../../memory-surfacing/window-coverage.ts';
 import type { CoverageRange } from '../../capabilities/contracts.ts';
+import { ORIGIN_TRIGGER_HEADER, type OriginTrigger } from '../../runtime/origin-trigger.ts';
 
 export type MariposaCallResult =
   | { ok: true; result: Record<string, unknown> }
@@ -14,13 +15,19 @@ export type MariposaCallResult =
   // 随码透传——上层薄转译要用，不再只读 code 丢详情
   | { ok: false; code: string; httpStatus: number; detail?: Record<string, unknown> };
 
+export type MariposaTransportMeta = { originTrigger?: OriginTrigger; diaryReceipt?: boolean; diaryDispatch?: boolean; partnerMemoryCreations?: boolean };
+export type DiaryWriteAction = 'create' | 'update' | 'pin' | 'delete' | 'delete.decide' | 'delete.withdraw';
+
 // G2-F07（裁定 2026-11-03）：可选信封扩展——与 arguments 平级的顶层
 // 字段（如 idempotency_key），由 M 端 HTTP 入口读取驱动通用传输幂等
 // （claim/终态重放/崩溃恢复；见 mariposa app.py 的 idempotency_key）。
-export type MariposaTransport = (capability: string, payload: Record<string, unknown>, signal?: AbortSignal, envelope?: Record<string, unknown>) => Promise<MariposaCallResult>;
+export type MariposaTransport = (capability: string, payload: Record<string, unknown>, signal?: AbortSignal, envelope?: Record<string, unknown>, meta?: MariposaTransportMeta) => Promise<MariposaCallResult>;
 
-export type BootstrapSection = 'memory_days' | 'plans' | 'plan_content' | 'i' | 'memory_item';
+export type BootstrapSection = 'memory_days' | 'diaries' | 'plans' | 'plan_content' | 'i' | 'memory_item';
 /** Text offsets are Unicode code points, not JavaScript UTF-16 indices. */
+export type DiaryCursor = { memory_id: string; memory_date?: string | null; created_at?: string };
+export type DiaryRequestQuery = { request_id?: string; memory_id?: string; status?: string;
+  role?: 'all' | 'approver' | 'requester'; limit?: number; cursor?: { created_at: string; request_id: string } };
 export type MoodTextCursor = { memory_id: string; field: 'mood_text'; offset: number };
 export type BootstrapPageMetadata = {
   snapshot_id: string;
@@ -126,15 +133,20 @@ function defaultTransport(baseUrl: string, credentialEnv: string | null): Maripo
   //  /api/capability/X（无 v1 前缀）、请求 {arguments:{...}} 信封、成功响应
   //  {ok,data} 取 data、错误读 error.code。离线 fake transport 不经过此处；
   //  端到端仍待真实凭据与联调授权。
-  return async (capability, payload, signal, envelope) => {
+  return async (capability, payload, signal, envelope, meta) => {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (credentialEnv) {
       const v = process.env[credentialEnv];
       if (typeof v === 'string' && v.length > 0) headers.authorization = `Bearer ${v}`;
     }
+    if (meta?.originTrigger) {
+      headers[ORIGIN_TRIGGER_HEADER] = meta.originTrigger;
+    }
     // R10（复审 2026-10-07）：取消信号传递到 socket——准备阶段可取消，
     // bootstrap 有受控截止时间
-    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/capability/${capability}`, {
+    const query = meta?.diaryReceipt ? '?diary_receipt=1' : meta?.diaryDispatch ? '?diary_dispatch=1'
+      : meta?.partnerMemoryCreations ? '?partner_created=1' : '';
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/api/capability/${capability}${query}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ arguments: payload, ...(envelope ?? {}) }),
@@ -192,6 +204,20 @@ function parseHoldReceiptShape(r0: Partial<HoldReceipt>): HoldReceipt | null {
   };
 }
 
+/** JSON encoding used for both Mariposa's byte budgets and its atomic_write receipt hashes. */
+export function serverCanonicalJson(v: unknown): string {
+  if (v === null) return 'null';
+  if (typeof v === 'number' || typeof v === 'boolean') return JSON.stringify(v);
+  if (typeof v === 'string') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(serverCanonicalJson).join(', ') + ']';
+  if (typeof v === 'object') {
+    const rec = v as Record<string, unknown>;
+    const keys = Object.keys(rec).sort();
+    return '{' + keys.map((k) => JSON.stringify(k) + ': ' + serverCanonicalJson(rec[k])).join(', ') + '}';
+  }
+  return JSON.stringify(String(v)); // default=str 兜底（estómago 字段均为 JSON 类型）
+}
+
 /** F-J-12（联合审计 2026-10-06）：按 mariposa 服务端规范化口径计字节——
  * 服务端对规范化 payload 做 json.dumps(ensure_ascii=False, sort_keys=True,
  * default=str)（Python 默认分隔符 ', '/': '）后 UTF-8 计数并与 1MiB 门比较。
@@ -201,19 +227,7 @@ function parseHoldReceiptShape(r0: Partial<HoldReceipt>): HoldReceipt | null {
  * tests/unit/joint-audit-b4-contract.test.ts 的跨语言黄金夹具互证。
  */
 export function serverNormalizedBytes(payload: unknown): number {
-  const pyJson = (v: unknown): string => {
-    if (v === null) return 'null';
-    if (typeof v === 'number' || typeof v === 'boolean') return JSON.stringify(v);
-    if (typeof v === 'string') return JSON.stringify(v);
-    if (Array.isArray(v)) return '[' + v.map(pyJson).join(', ') + ']';
-    if (typeof v === 'object') {
-      const rec = v as Record<string, unknown>;
-      const keys = Object.keys(rec).sort();
-      return '{' + keys.map((k) => JSON.stringify(k) + ': ' + pyJson(rec[k])).join(', ') + '}';
-    }
-    return JSON.stringify(String(v)); // default=str 兜底（estómago 字段均为 JSON 类型）
-  };
-  return Buffer.byteLength(pyJson(payload), 'utf8');
+  return Buffer.byteLength(serverCanonicalJson(payload), 'utf8');
 }
 
 export class MariposaClient {
@@ -234,10 +248,19 @@ export class MariposaClient {
   withSignal(signal?: AbortSignal): MariposaClient {
     if (!signal) return this;
     const base = this.transport;
-    const bound: MariposaTransport = async (cap, payload, _ignored, envelope) => {
+    const bound: MariposaTransport = async (cap, payload, _ignored, envelope, meta) => {
       signal.throwIfAborted();
-      return base(cap, payload, signal, envelope);
+      return base(cap, payload, signal, envelope, meta);
     };
+    return new MariposaClient({ transport: bound });
+  }
+
+  /** 2026-11-27 日历裁定 §11.4：将宿主可信触发来源通过内部请求头透传给 M（不进模型参数）。 */
+  withOriginTrigger(originTrigger?: OriginTrigger): MariposaClient {
+    if (!originTrigger) return this;
+    const base = this.transport;
+    const bound: MariposaTransport = async (cap, payload, signal, envelope, meta) =>
+      base(cap, payload, signal, envelope, { ...meta, originTrigger: meta?.originTrigger ?? originTrigger });
     return new MariposaClient({ transport: bound });
   }
 
@@ -477,13 +500,14 @@ export class MariposaClient {
     // 通用传输幂等承担 claim/终态重放/崩溃恢复；不是只收字段不执行
     return this.transport('plan.create', payload, undefined, { idempotency_key: args.operationId });
   }
-  async planUpdate(args: { planId: string; expectedVersion: number; title?: string; content?: string; state?: string; startsAt?: string; dueAt?: string; operationId: string }): Promise<MariposaCallResult> {
+  async planUpdate(args: { planId: string; expectedVersion: number; title?: string; content?: string; state?: string; startsAt?: string; dueAt?: string; dateEnd?: string; operationId: string }): Promise<MariposaCallResult> {
     const payload: Record<string, unknown> = { plan_id: args.planId, expected_version: args.expectedVersion, operation_id: args.operationId };
     if (typeof args.title === 'string') payload.title = args.title;
     if (typeof args.content === 'string') payload.content = args.content;
     if (typeof args.state === 'string') payload.state = args.state;
     if (typeof args.startsAt === 'string') payload.starts_at = args.startsAt;
     if (typeof args.dueAt === 'string') payload.due_at = args.dueAt;
+    if (typeof args.dateEnd === 'string') payload.date_end = args.dateEnd;
     return this.transport('plan.update', payload, undefined, { idempotency_key: args.operationId });
   }
   async planSetState(cap: 'plan.complete' | 'plan.cancel', planId: string, expectedVersion: number): Promise<MariposaCallResult> {
@@ -556,8 +580,102 @@ export class MariposaClient {
       expected_binding_ids:existing, event_source_ranges:ranges, operation_id:operationId});
   }
 
-  async memoryCalendar(period: string, after?: string, limit?: number) {
-    return this.transport('memory.calendar', {period, ...(after ? {after} : {}), ...(limit ? {limit} : {})});
+  async memoryCalendar(period: string, after?: string, limit?: number, originGroup?: 'normal' | 'unverified') {
+    return this.transport('memory.calendar', {
+      period,
+      ...(after ? { after } : {}),
+      ...(limit ? { limit } : {}),
+      ...(originGroup ? { origin_group: originGroup } : {}),
+    });
+  }
+
+  async memoryBucketRead(args: { memoryId: string; cursor?: string; section?: 'memory' | 'relations' | 'source'; pageBytes?: number }): Promise<MariposaCallResult> {
+    return this.transport('memory.bucket.read', {
+      memory_id: args.memoryId,
+      ...(args.cursor ? { cursor: args.cursor } : {}),
+      ...(args.section ? { section: args.section } : {}),
+      ...(args.pageBytes ? { page_bytes: args.pageBytes } : {}),
+    });
+  }
+
+  async planCalendar(period: string, after?: string, limit?: number, originGroup?: 'normal' | 'unverified'): Promise<MariposaCallResult> {
+    return this.transport('plan.calendar', {
+      period,
+      ...(after ? { after } : {}),
+      ...(limit ? { limit } : {}),
+      ...(originGroup ? { origin_group: originGroup } : {}),
+    });
+  }
+
+  async planUnlinkedBuckets(limit?: number, after?: string): Promise<MariposaCallResult> {
+    return this.transport('plan.unlinked_buckets', {
+      ...(limit ? { limit } : {}),
+      ...(after ? { after } : {}),
+    });
+  }
+
+  async diaryList(
+    args: { author?: 'jiaming' | 'qiaosheng' | 'unknown'; pinned?: boolean; unread_only?: boolean; references_only?: boolean; limit?: number; cursor_date?: string | null; cursor?: DiaryCursor } = {},
+    opts: { owner?: boolean; signal?: AbortSignal } = {},
+  ): Promise<MariposaCallResult> {
+    return this.transport(opts.owner ? 'memory.diary.owner.list' : 'memory.diary.list', {
+      ...(args.author ? { author: args.author } : {}),
+      ...(typeof args.pinned === 'boolean' ? { pinned: args.pinned } : {}),
+      ...(typeof args.unread_only === 'boolean' ? { unread_only: args.unread_only } : {}),
+      ...(args.references_only ? {references_only: true} : {}),
+      ...(args.cursor_date !== undefined ? { cursor_date: args.cursor_date } : {}),
+      ...(args.limit ? { limit: args.limit } : {}),
+      ...(args.cursor ? { cursor: args.cursor } : {}),
+    }, opts.signal);
+  }
+
+  async diaryGet(
+    memoryId: string,
+    opts: { markRead?: boolean; owner?: boolean; signal?: AbortSignal } = {},
+  ): Promise<MariposaCallResult> {
+    return this.transport(opts.owner ? 'memory.diary.owner.get' : 'memory.diary.get', {
+      memory_id: memoryId,
+      ...(typeof opts.markRead === 'boolean' ? { mark_read: opts.markRead } : {}),
+    }, opts.signal);
+  }
+
+  async diaryCalendar(period: string, after?: string, limit?: number): Promise<MariposaCallResult> {
+    return this.transport('memory.diary.calendar', {
+      period,
+      ...(after ? { after } : {}),
+      ...(limit ? { limit } : {}),
+    });
+  }
+
+  async diaryDeleteList(args: DiaryRequestQuery = {}, owner = false): Promise<MariposaCallResult> {
+    return this.transport(owner ? 'memory.diary.owner.delete.list' : 'memory.diary.delete.list', { ...args });
+  }
+
+  /** Canonical diaries live in M. The owner branch is called only by authenticated
+   * owner HTTP routes; neither model schemas nor browser payloads select identity. */
+  async diaryWrite(
+    action: DiaryWriteAction,
+    payload: Record<string, unknown>,
+    idempotencyKey: string,
+    owner = false,
+  ): Promise<MariposaCallResult> {
+    return this.transport(`memory.diary.${owner ? 'owner.' : ''}${action}`, payload, undefined,
+      { idempotency_key: idempotencyKey });
+  }
+
+  async diaryDispatch(action: 'acquire' | 'release', operationId: string, memoryId: string, version: number | undefined,
+    signal: AbortSignal, kind: 'diary' | 'memory' = 'diary'): Promise<MariposaCallResult> {
+    return this.transport(kind === 'diary' ? 'memory.diary.get' : 'memory.get', { action, operation_id: operationId, memory_id: memoryId, version },
+      signal, undefined, { diaryDispatch: true });
+  }
+
+  async partnerMemoryCreations(args: { memory_id?: string; cursor?: DiaryCursor }, signal: AbortSignal): Promise<MariposaCallResult> {
+    return this.transport('memory.list', args, signal, undefined, { partnerMemoryCreations: true });
+  }
+
+  async diaryOperationReceipt(action: DiaryWriteAction, key: string, owner = true, signal?: AbortSignal): Promise<MariposaCallResult> {
+    return this.transport(`memory.diary.${owner ? 'owner.' : ''}${action}`, {}, signal,
+      { idempotency_key: key }, { diaryReceipt: true });
   }
 
   // 包4（2026-11-18）：sourceBindingBind / sourceBindingCorrect 随模型面手工绑定退役移除——
