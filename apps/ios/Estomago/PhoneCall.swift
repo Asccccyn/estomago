@@ -13,6 +13,7 @@ final class PhoneCall {
     private var socket: URLSessionWebSocketTask?
     private var reader: Task<Void, Never>?
     private var writeQueue = [URLSessionWebSocketTask.Message]()
+    private var queuedAudioBytes = 0
     private var writing = false
     private var timer: Timer?
     private var observations = [NSObjectProtocol]()
@@ -260,9 +261,22 @@ final class PhoneCall {
 
     private func enqueue(_ message: URLSessionWebSocketTask.Message) {
         guard !terminated, socket != nil else { return }
-        // Bound retained live microphone data when a network stops draining.
-        guard writeQueue.count < 192 else { finish("电话网络积压过久，连接已结束。"); return }
-        writeQueue.append(message)
+        // An audio callback can be only a few milliseconds. Batch adjacent unsent PCM,
+        // keeping sample order on either side of mute, onset and capture boundaries.
+        if case .data(let chunk) = message {
+            queuedAudioBytes += chunk.count
+            if case .data(let tail)? = writeQueue.last, tail.count + chunk.count <= 3200 {
+                writeQueue[writeQueue.count - 1] = .data(tail + chunk)
+            } else {
+                writeQueue.append(message)
+            }
+        } else {
+            writeQueue.append(message)
+        }
+        guard queuedAudioBytes <= 480_000, writeQueue.count <= 2048 else {
+            finish("电话网络积压过久，连接已结束。")
+            return
+        }
         guard !writing else { return }
         writing = true
         Task { [weak self] in
@@ -270,6 +284,7 @@ final class PhoneCall {
             do {
                 while !self.terminated, !self.writeQueue.isEmpty {
                     let next = self.writeQueue.removeFirst()
+                    if case .data(let bytes) = next { self.queuedAudioBytes -= bytes.count }
                     try await ws.send(next)
                 }
             } catch { if !self.terminated { self.finish("语音网络已断开。") } }
@@ -297,6 +312,6 @@ final class PhoneCall {
         observations.removeAll()
         io.stop(deactivate: true); reader?.cancel(); reader = nil
         if closeSocket { socket?.cancel(with: .normalClosure, reason: nil); session?.invalidateAndCancel(); session = nil }
-        socket = nil; writeQueue.removeAll(); changed()
+        socket = nil; writeQueue.removeAll(); queuedAudioBytes = 0; changed()
     }
 }
