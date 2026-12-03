@@ -160,6 +160,9 @@ export class MemoryToolsService {
     const section = args.section ?? (!frozen || properties?.section ? 'memory' : undefined);
     const r = await executeMemoryReadFull(repo, client, { memory_ref: args.memory_ref, cursor: args.cursor, section, view: 'model' }, ctx, this.mariposa?.withSignal(ctx.signal));
     if (!r.ok) return { ok: false, output: { error_code: r.code, error: r.message } };
+    if (Object.values(r.data).some(value => Array.isArray(value) && value.some(row => row?.partial_item === true))) {
+      return { ok: false, output: { error_code: 'MODEL_LIST_SOURCE_UPGRADE_REQUIRED', error: '旧正文分片已停用，请重新打开完整条目列表。' } };
+    }
     const coverageProjection = memoryCoverageProjection(r.data, 'detail',
       windowCoverage(this.db, ctx.windowId, ctx.requestId), args.reread === true);
     return { ok: true, ...coverageProjection([]), coverageProjection };
@@ -640,6 +643,9 @@ export class MemoryToolsService {
   }
 
   private recallCoverageResult(packet: Record<string, unknown>, covered: readonly CoverageRange[], reread: boolean): ToolExecResult {
+    if (Array.isArray(packet.candidates) && packet.candidates.some(card => card?.fragment)) {
+      return { ok: false, output: { error_code: 'MODEL_LIST_SOURCE_UPGRADE_REQUIRED', error: '旧候选分片已停用，请重新打开完整条目列表。' } };
+    }
     const coverageProjection = memoryCoverageProjection(packet, 'recall', covered, reread);
     return { ok: true, ...coverageProjection([]), coverageProjection };
   }

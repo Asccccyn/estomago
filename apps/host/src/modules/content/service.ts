@@ -8,6 +8,7 @@ import { CONTENT_POST_PREVIEW_CHARS } from '../../../../../packages/contracts/sr
 import { contentForward, resolveContentOperation } from '../../integrations/content/client.ts';
 import { sniffMime, type StoredAsset } from '../../media/assets.ts';
 import { sliceByByteBudget } from '../../media/model-input.ts';
+import { MODEL_LIST_PAGE_BYTES } from '../../capabilities/model-list-page.ts';
 
 const POST_PAGE_BYTES = 32_768;
 const POST_BODY_CURSOR_PREFIX = 'post-body:';
@@ -90,6 +91,7 @@ export class ContentToolsService {
           ? { ok: true, output } : postsBudgetLimited(args.cursor);
       }
 
+      const listBudget = Math.min(ctx.remainingResultBytes?.() ?? MODEL_LIST_PAGE_BYTES, MODEL_LIST_PAGE_BYTES);
       const params = new URLSearchParams({ body_preview: '1' });
       if (args.cursor) params.set('cursor', args.cursor);
       if (args.presentation) params.set('presentation', args.presentation);
@@ -109,8 +111,7 @@ export class ContentToolsService {
         const items = page.items.map(projectPostPreview);
         const output = { items, next_cursor: page.next_cursor ?? null, has_more: page.has_more,
           ...(items.some(item => item.body_truncated) ? { body_read_hint: POST_BODY_READ_HINT } : {}) };
-        if (postResultBytes(output) <= budget) return { ok: true, output };
-        if (items.length <= 1) return postsBudgetLimited(args.cursor);
+        if (items.length <= 1 || postResultBytes(output) <= listBudget) return { ok: true, output };
         // Fetch the shorter page at the same boundary so the issuing service
         // supplies the cursor immediately after the last delivered post.
         limit = Math.floor(items.length / 2);

@@ -17,7 +17,7 @@ const select = (v: any, keys: string[]): Obj => {
 export function projectConversationRead(value: unknown, labels?: SpeakerLabels): Obj {
   const v = objOf(value);
   const out: Obj = { entries: list(v.entries).map((entry: Obj) => {
-    const projected = select(entry, ['seq', 'rev', 'speaker', 'at', 'text', 'voice_transcript', 'fragment', 'unread_parts', 'already_in_window', 'included_in_this_request']);
+    const projected = select(entry, ['seq', 'rev', 'speaker', 'at', 'text', 'voice_transcript', 'unread_parts', 'already_in_window', 'included_in_this_request']);
     if (labels && typeof projected.speaker === 'string') projected.speaker = speakerLabelFor(projected.speaker, labels);
     return projected;
   }) };

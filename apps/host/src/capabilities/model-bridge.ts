@@ -20,6 +20,7 @@ import { validateArgsAgainstSchema } from './validation.ts';
 import { decodeModelArguments, escapedHanArgumentField, unwrapToolInvocation } from './model-arguments.ts';
 export { DISCOVERY_META, isDiscoveryFree } from './model-bridge-meta.ts';
 import { DISCOVERY_META, isDiscoveryFree, toolPresentation } from './model-bridge-meta.ts';
+import { listPageInput, modelListPageDefinition, paginateModelList } from './model-list-page.ts';
 
 export class ModelToolBridge {
   private db: Db;
@@ -111,9 +112,12 @@ export class ModelToolBridge {
       // A04：通话门禁沿用同一工具结果出口，已发 start 的拒绝也要结束其生命周期。
       const blockedInCall = effectiveName !== TURN_COMPLETION_TOOL
         && callRestrictsTools(this.db, ctx) && !this.isMemoryOnlyAllowed(effectiveName);
+      const catalogPage=name==='tool_catalog'?listPageInput(name,rawArgs,ctx):null;
       result = blockedInCall
         ? { ok: false, output: modelFailure({ error_code: 'TOOL_UNAVAILABLE_IN_CALL', detail: '通话期间非记忆业务工具已关闭（memory_only）；挂断后恢复' }) }
+        : name==='tool_catalog'&&!catalogPage ? {ok:false,output:{error_code:'MODEL_LIST_CURSOR_INVALID'}}
         : await this.executeInner(name, rawArgs, ctx);
+      if(catalogPage&&result.ok){const page=paginateModelList(name,result.output,catalogPage,ctx.remainingResultBytes?.());result={...result,...page};}
     } catch (err) {
       if (visible) {
         this.events?.publish('turn.tool', {
@@ -142,7 +146,7 @@ export class ModelToolBridge {
     if (!wire) return deny('TOOL_PROTOCOL_NOT_ACTIVE');
     if (name === 'tool_catalog') {
       const searchSpec = set.summaries ? buildDeferredTools()[0]! : wire;
-      const checked = validateArgsAgainstSchema(args, searchSpec.function.parameters);
+      const checked = validateArgsAgainstSchema(args, modelListPageDefinition(searchSpec).function.parameters);
       if (!checked.ok) return { ok: false, output: { error_code: checked.code, error: checked.detail } };
       this.admitBackgroundTool(name, ctx);
       // 新目录服从当前能力与请求的活动任务范围，已发送的冻结快照及历史仍按原样保留。

@@ -3,7 +3,7 @@
 // 验证跨仓真实 HTTP 链：来源元数据透传、月/日聚合、退出来源 400、完整桶直读、Plan DDL/终态、
 // 匿名隐藏星占位与只读防误计数、特殊日期按月查询与深链、独立日记按作者读取。
 import { test, before, after } from 'node:test';
-import { verifyNativeDiaryBatch } from '../helpers/diary-native-provider.ts';
+import { verifyNativeDiaryBatch, verifyNativeModelList } from '../helpers/diary-native-provider.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -1288,4 +1288,99 @@ test('公开星启用后的精确动作时间与五分钟门槛', {skip:!CAN_RUN
   const eligible=(await store.read('qiaosheng')).rows.find(r=>r.key===key);
   assert.ok(eligible?.hintPending);
   assert.equal(db.prepare('SELECT notice_policy FROM partner_activity_delivery WHERE viewer=? AND item_key=?').get('qiaosheng',key)?.notice_policy,'normal');
+});
+
+test('实际模型请求：共享星目录仅按整条显式翻页，原工具和 tool_invoke 共用合同', {skip:!CAN_RUN_CROSS_REPO},async t=>{
+  const auth={Authorization:'Bearer '+S_QS_TOKEN,'Content-Type':'application/json'};
+  const make=async(i:number)=>{
+    const res=await fetch(sBase+'/api/stars',{method:'POST',headers:{...auth,'Idempotency-Key':'model-list-star-'+i},
+      body:JSON.stringify({content:'分页实测 '+i+' '+'星'.repeat(1850),visibility:'visible'})});
+    assert.equal(res.status,200,await res.clone().text());return await res.json() as {id:string;content:string};
+  };
+  const created=await Promise.all(Array.from({length:7},(_,i)=>make(i)));
+  const all=await fetch(sBase+'/api/stars/shared',{headers:{Authorization:'Bearer '+S_JM_TOKEN}});
+  const expected=(await all.json()).items as {id:string;content:string}[];
+  const root=tempRoot('model-list-real-wire-');writeApprovedIdentity(root);
+  type Wire = {role:string;tool_call_id?:string;content:unknown};
+  const pages:Record<string,any>[]=[];const accepted=new Set<string>();
+  let sawSchema=false;let sends=0;
+  const runner=new OpenRouterRunner({providerOnly:['anthropic'],allowFallbacks:false,requireParameters:true,retryMax:0},async payload=>{
+    sends++;
+    const wire=payload.messages as Wire[];
+    const catalog=payload.tools as Array<{function:{name:string;parameters:{properties?:Record<string,unknown>}}}>;
+    sawSchema ||= catalog.some(spec=>spec.function.name==='wishstar_read'&&!!spec.function.parameters.properties?.page_cursor);
+    for(const row of wire) if(row.tool_call_id?.startsWith('page-wire-')&&!accepted.has(row.tool_call_id)){
+      accepted.add(row.tool_call_id);pages.push(JSON.parse(String(row.content)));
+    }
+    let call:{name:string;args:object}|null;
+    if(!pages.length)call={name:'wishstar_read',args:{what:'shared'}};
+    else if(pages.at(-1)!.next_list_page){
+      const next=pages.at(-1)!.next_list_page;
+      // Pure delivered direct windows may activate a native name; concurrent
+      // fixed-direct work exposes tool_invoke. Both use the same continuation.
+      call=catalog.some(spec=>spec.function.name==='tool_invoke')
+        ? {name:'tool_invoke',args:next}:{name:next.name,args:next.arguments};
+    }else call=null;
+    assert.ok(sends<=9,'explicit page iteration converged');
+    const delta=call?{tool_calls:[{index:0,id:'page-wire-'+sends,type:'function',
+      function:{name:call.name,arguments:JSON.stringify(call.args)}}]}:{content:'分页验证完毕'};
+    return {status:200,headers:new Headers(),body:Readable.from([
+      'data: '+JSON.stringify({id:'page-fixture-'+sends,choices:[{delta}]})+'\n\n',
+      'data: '+JSON.stringify({choices:[{delta:{},finish_reason:call?'tool_calls':'stop'}],usage:{prompt_tokens:100,completion_tokens:5,total_tokens:105}})+'\n\n',
+      'data: [DONE]\n\n',
+    ])};
+  });
+  const ready=readyRuntimePatch();
+  const local=await Host.create({stateRoot:root,logDir:null,bind:'127.0.0.1',port:0,runnerOverride:runner,
+    config:buildConfig({...ready,runtime:{...ready.runtime,provider:'mock',tool_schema_mode:'direct'},openrouter:{model:'anthropic/claude-fixture'},
+      wishstar:{enabled:true,base_url:sBase,web_url:sBase,readonly_token_env:'CROSS_S_RO_TOKEN',jiaming_token_env:'CROSS_S_JM_TOKEN',qiaosheng_token_env:'CROSS_S_QS_TOKEN',upcoming_days:3}})});
+  t.after(async()=>{await local.stop();fs.rmSync(root,{recursive:true,force:true});});
+  makeFixtureToolsResident(local.db,['wishstar_read']);
+  const turn=local.messages.submitUserMessageWithTurn({conversationId:'primary',content:'分页读取合成共享星',clientMessageId:'model-list-wire'});
+  local.supervisor.enqueue(turn.turnId);await local.supervisor.waitIdle();
+  assert.equal(local.db.prepare('SELECT state FROM turns WHERE id=?').get(turn.turnId)?.state,'completed');
+  assert.ok(sawSchema&&pages.length>=2&&sends===pages.length+1);
+  assert.ok(pages.every(page=>Array.isArray(page.items)&&Buffer.byteLength(JSON.stringify(page),'utf8')<=24576));
+  const picked=pages.flatMap(page=>page.items.map((item:any)=>({id:item.id,content:item.content})));
+  assert.deepEqual(picked,expected.map(item=>({id:item.id,content:item.content})));
+  assert.equal(new Set(picked.map(item=>item.id)).size,expected.length);
+  await verifyNativeModelList(sBase,picked);
+
+  // Same real projection through the deferred path: changed source makes the
+  // outstanding cursor stale instead of serving cached old text.
+  const {db,root:dbRoot}=makeDb();t.after(()=>{db.close();fs.rmSync(dbRoot,{recursive:true,force:true});});
+  const ws=new WishstarClient({enabled:true,base_url:sBase,web_url:sBase,readonly_token_env:'CROSS_S_RO_TOKEN',jiaming_token_env:'CROSS_S_JM_TOKEN',qiaosheng_token_env:'CROSS_S_QS_TOKEN',upcoming_days:3});
+  const {tools,registry}=assembleTestTools({db,wishstar:ws});
+  const roomId='page-room',windowId='page-deferred';
+  db.prepare("INSERT INTO conversations(id,created_at) VALUES(?,datetime('now'))").run(roomId);
+  db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE','now','now')").run(windowId,roomId);
+  freezeWindowTools(db,windowId,registry.currentCatalog(),'deferred');
+  const ctx={roomId,windowId,turnId:null,requestId:'page-d',toolCallId:'page-d-one',activeReviewId:null,purpose:'chat' as const,seenSequence:0,seenMessages:[]};
+  const first=await tools.execute('tool_invoke',{name:'wishstar_read',arguments:{what:'shared'}},ctx);
+  assert.ok(first.ok&&first.output.next_list_page);
+  const edited=await fetch(sBase+'/api/stars/'+created[0]!.id,{method:'PATCH',headers:auth,body:JSON.stringify({content:'改稿后正文'})});
+  assert.equal(edited.status,200);
+  const stale=await tools.execute('tool_invoke',first.output.next_list_page,ctx);
+  assert.equal(stale.ok,false);assert.equal(stale.output.error_code,'MODEL_LIST_CURSOR_STALE');
+  const target=created[1]!.id;
+  const responses:{id:string;text:string}[]=[];
+  for(let i=0;i<12;i++){
+    const res=await fetch(sBase+'/api/stars/'+target+'/responses',{method:'POST',headers:{...auth,'Idempotency-Key':'model-list-response-'+i},
+      body:JSON.stringify({type:'text',text:'第'+i+'条'+'\u0001'.repeat(980)})});
+    assert.equal(res.status,200,await res.clone().text());responses.push(await res.json());
+  }
+  const received:{id:string;text:string}[]=[];
+  let details=await tools.execute('tool_invoke',{name:'wishstar_read',arguments:{what:'shared',star_id:target}},ctx);
+  let responsePages=0;
+  while(true){
+    assert.ok(details.ok,JSON.stringify(details.output).slice(0,300));
+    received.push(...details.output.responses.map((r:any)=>({id:r.id,text:r.text})));
+    responsePages++;
+    if(!details.output.next_list_page)break;
+    details=await tools.execute('tool_invoke',details.output.next_list_page,ctx);
+  }
+  assert.ok(responsePages>1);
+  assert.deepEqual(received,responses.map(r=>({id:r.id,text:r.text})));
+  console.log("OBS model-list",JSON.stringify({pages:pages.length,source:expected.length,visible:picked.length,explicitCalls:sends-1,
+    stale:stale.output.error_code,responsePages,responseItems:received.length}));
 });
