@@ -416,7 +416,9 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   assert.ok(!starsJson.includes(hiddenStarId), '不得泄露对方隐藏星 ID');
   assert.ok(!starsJson.includes('绝密星星正文'), '不得泄露对方隐藏星正文');
   assert.deepEqual(starsToday.hidden_written, { count: 1, display_text: '这颗星星当前不可见哦' });
-  assert.equal((starsToday.items as Array<{ target: { id: string } }>)[0]!.target.id, mineStarId);
+  // Source pages are ordered by stable star_id; another valid shared star may
+  // precede this private readable target.
+  assert.ok((starsToday.items as Array<{ target: { id: string } }>).some(item=>item.target.id===mineStarId));
 
   const starMineDetail = await getJson(`/api/v1/calendar/stars/mine/${encodeURIComponent(mineStarId)}`);
   assert.equal(starMineDetail.content, '宿主用户自己的星');

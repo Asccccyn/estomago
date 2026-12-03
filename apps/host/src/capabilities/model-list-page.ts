@@ -3,6 +3,7 @@
  * rereads the same source through the owning tool, never a cached body. */
 import type { HostToolSpec } from './contracts.ts';
 import { sha256Hex } from '../util/id.ts';
+import mariposaContract from '../integrations/mariposa/contracts/capabilities.v1.json' with {type:'json'};
 
 export const MODEL_LIST_PAGE_BYTES = 24_576;
 export const MODEL_LIST_CURSOR = 'page_cursor';
@@ -47,7 +48,7 @@ const OWNER_PAGE_NOTES: Record<string,string> = {
   wishstar_notifications:'通知逐页读取；若还有未读，使用回执继续。',
 };
 
-function bytes(value:unknown):number { return Buffer.byteLength(JSON.stringify(value),'utf8'); }
+export function modelListBytes(value:unknown):number { return Buffer.byteLength(JSON.stringify(value),'utf8'); }
 function canonical(value:unknown):unknown {
   if(Array.isArray(value))return value.map(canonical);
   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined)
@@ -65,11 +66,16 @@ export function modelListPageDefinition(spec:HostToolSpec):HostToolSpec {
       ?{...spec,function:{...def,description:def.description+' '+note}}:spec;
   }
   const properties=def.parameters.properties as Args|undefined;
-  if(!properties||MODEL_LIST_CURSOR in properties)return spec;
+  if(!properties)return spec;
+  // Some existing deferred diary windows predate the source's native request
+  // cursor. Import the actual owner contract, only for its read branch.
+  const oldDiary=def.name==='diary_delete'&&(!properties.cursor||!properties.limit);
+  if(MODEL_LIST_CURSOR in properties&&!oldDiary)return spec;
   const compact=def.description==='';
   const description=def.name==='conversation_read'?def.description.replace(/长文自动分页|长文自动分片/g,'列表按完整消息分页，单条消息不拆分'):def.description;
   const cursorField=compact?{type:'string'}:
     {type:'string',minLength:1,maxLength:512,description:'仅使用上页 next_list_page 中的游标；保留原查询参数。'};
+  const native=(oldDiary?mariposaContract.capabilities.find(cap=>cap.canonical_name==='memory.diary.delete.list')?.input_schema.properties:undefined) as Args|undefined;
   // Closed action branches (diary's allOf/then schemas, for example) validate
   // the same top-level object as the root. Do not add the field to nested
   // argument objects, or to predicates/not clauses.
@@ -77,6 +83,11 @@ export function modelListPageDefinition(spec:HostToolSpec):HostToolSpec {
     const result={...schema};
     if(root||schema.additionalProperties===false){
       result.properties={...(schema.properties as Args|undefined),[MODEL_LIST_CURSOR]:cursorField};
+    }
+    const ownProps=schema.properties as Args|undefined;
+    if(native&&(root||(ownProps?.action as Args|undefined)?.const==='requests')){
+      result.properties={...(result.properties as Args|undefined),
+        cursor:ownProps?.cursor??native.cursor,limit:ownProps?.limit??native.limit};
     }
     for(const key of ['allOf','anyOf','oneOf'])if(Array.isArray(schema[key])){
       result[key]=(schema[key] as Args[]).map(branch=>permitCursor(branch));
@@ -86,7 +97,7 @@ export function modelListPageDefinition(spec:HostToolSpec):HostToolSpec {
     }
     return result;
   };
-  return {...spec,function:{...def,description:compact?'':description+' 列表超过当页上限时按完整条目分页；若返回 next_list_page，原样使用其中的工具参数继续。',
+  return {...spec,function:{...def,description:compact?'':MODEL_LIST_CURSOR in properties?description:description+' 列表超过当页上限时按完整条目分页；若返回 next_list_page，原样使用其中的工具参数继续。',
     parameters:permitCursor(def.parameters,true)}};
 }
 
@@ -136,7 +147,7 @@ export function paginateModelList(name:string,output:Args,input:ListPageInput,av
   const offset=input.cursor?.offset??0;
   if(input.cursor&&(input.cursor.h!==fingerprint||offset>=entries.length))return {ok:false,output:{error_code:'MODEL_LIST_CURSOR_STALE',detail:'列表已变化或游标失效，请用原查询重新打开列表。'}};
   const budget=Math.min(MODEL_LIST_PAGE_BYTES,available??MODEL_LIST_PAGE_BYTES);
-  if(!input.cursor&&(entries.length<=1||bytes(output)<=budget))return {ok:true,output};
+  if(!input.cursor&&(entries.length<=1||modelListBytes(output)<=budget))return {ok:true,output};
   const page=(end:number):Args=>{
     const result={...output};for(const key of keys)replaceArray(result,key,[]);
     for(const {key,value} of entries.slice(offset,end))(atPath(result,key) as unknown[]).push(value);
@@ -155,6 +166,6 @@ export function paginateModelList(name:string,output:Args,input:ListPageInput,av
   let end=offset+1;let result=page(end);
   // A large first entry owns the page intact. Only subsequent entries may
   // be deferred; the hard model-context gate remains a separate concern.
-  while(end<entries.length){const next=page(end+1);if(bytes(next)>budget)break;result=next;end++;}
+  while(end<entries.length){const next=page(end+1);if(modelListBytes(next)>budget)break;result=next;end++;}
   return {ok:true,output:result};
 }

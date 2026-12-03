@@ -8,7 +8,7 @@ import { sourceCoverageRange } from '../../memory-surfacing/source-boundary.ts';
 import { projectCoveredText, windowCoverage, type CoverageRange } from '../../memory-surfacing/window-coverage.ts';
 import { effectiveRevisionText } from '../../messages/effective-text.ts';
 import { callRestrictsTools } from '../voice/call-service.ts';
-import { MODEL_LIST_PAGE_BYTES } from '../../capabilities/model-list-page.ts';
+import { MODEL_LIST_PAGE_BYTES, modelListBytes } from '../../capabilities/model-list-page.ts';
 
 /** WP4：conversation_read 的可见消息行（owner 真实消息/已发布 assistant）——原 host-tools 局部类型随迁。 */
 type ReadRow = { id: string; sequence: number; speaker: 'owner' | 'assistant'; revision: number; content: string; content_hash: string; occurred_at: string };
@@ -121,7 +121,7 @@ export class ConversationToolsService {
         ...(item.occurred_at ? { at: this.shortAt(item.occurred_at) } : {}),
         text: item.text,
       };
-      if (entries.length && Buffer.byteLength(JSON.stringify([...entries, entry]), 'utf8') > budget) break;
+      if (entries.length && modelListBytes([...entries, entry]) > budget) break;
       entries.push(entry);
       seenAdditions.push({ id: item.message_id, revision: item.revision });
       index++;
@@ -361,7 +361,7 @@ export class ConversationToolsService {
     const pushEntry = (source: ReadRow): boolean => {
       const row = readableRow(source);
       const whole = entryOf(row);
-      if (entries.length && Buffer.byteLength(JSON.stringify([...entries, whole]), 'utf8') > budget) return false;
+      if (entries.length && modelListBytes([...entries, whole]) > budget) return false;
       entries.push(whole);
       seen.push({ id: row.id, revision: row.revision });
       return true;
