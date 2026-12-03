@@ -1,5 +1,7 @@
 # estómago
 
+**八仓联合生命周期与整条分页生产切换 · 2026-12-02 16:50 PST 已上线**　Host（PID `66103`，`:18787`）与 Content（PID `65749`，`:18788`）均已切至 `estomago-releases/lifecycle-20261202-4e122fb3`（基于 `4e122fb3` 及工作树既有线上客厅等 39 项；不含独立 worktree 的 `feat/companion-poke-20261202`）。聊天库由 v100 升至 **v103**，`chat.sqlite3` / `content.sqlite3` 均通过 `PRAGMA quick_check: ok`。Host `/health/live` 200、`/health/ready` 200（`ready: true, degraded: []`），`/chat-app.js` 200 且 SHA-256（`42c38a75...`）与发布包一致。配套 Mariposa `cf163ec`（v54）、Siren `e7e5908`、oído `bfb91c8`（v7）、Superposition `1ecd61c`、Zashidele `ca4b3dc`、Antinomy `6774f72`；切前一致备份位于 `~/Backups/joint-cutover-20261202-1646/`。切后新增本地提交 `dad60e5d`（16:57 通话接听开场与纯文本发送）尚未打入现役运行包。
+
 **通话提示与接听首句 · 2026-12-02 本地候选**　`dad60e5d` 配套 Siren `d9733e2`。手机语音就绪后，char看到接听回执和就绪提示，可以开口或保持安静。选择开口时，首句通过电话播放一次。普通说话只投递转写正文，同时段的环境观察另附在同一轮。18 个定向测试文件通过，两仓隔离联测核对了有声开场、静默开场和主动挂断。
 
 **模型列表整条分页 · 2026-12-02 本地基线（未发布）**　`51646006`、`233b424a`：模型实际工具注册、冻结定义、直接调用和 `tool_invoke` 共用 UTF-8 JSON 24 KiB 软分页口径；只分隔完整记录，单条超限完整交付，模型用回执显式翻页。正本有交付/已读副作用的列表在原入口分页（记忆召回/详情、星回应/通知、聊天原文）；目录私有游标复查当前数据，不缓存可变正文。配套 Mariposa `564cace`、Superposition `66543ba`。老日记删除申请冻结工具补正本游标；Content 目录使用同一字节计量。原有 N07 后台四源采集的可靠全集合同不改变。独立单篇正文读取及模型上下文硬容量仍沿原合同。纯 Git 模型工具 catalog 与 wire golden 随变更重建；合成会话六份记录及关键业务事实逐字不变。未经授权未迁移、推送或部署。
