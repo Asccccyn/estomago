@@ -69,7 +69,7 @@
 				PRODUCT_NAME = Estomago;
 				PRODUCT_BUNDLE_IDENTIFIER = net.owner.estomago;
 				MARKETING_VERSION = 1.0;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CallInfo.plist;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在聊天中录制语音或与char通话。";
@@ -92,7 +92,7 @@
 				PRODUCT_NAME = Estomago;
 				PRODUCT_BUNDLE_IDENTIFIER = net.owner.estomago;
 				MARKETING_VERSION = 1.0;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = CallInfo.plist;
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在聊天中录制语音或与char通话。";

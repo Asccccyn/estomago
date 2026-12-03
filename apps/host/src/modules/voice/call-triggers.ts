@@ -33,12 +33,8 @@ export function parseCallTrigger(value: unknown): CallTrigger | null {
 
 /** 机会的程序事实（唯一来源）：短、真实、允许不说，并说明通话回复出口语义与安静终止标记 */
 export const CALL_TRIGGER_FACTS: Record<CallTriggerKind, string> = {
-  call_opening: '电话刚接通，她还没有说话。这是你的开场机会：想说的直接放在这轮回复里，她会在同一通电话里实时听到；' +
-    `没有想说的也可以保持安静（只需单独回复 ${CALL_SILENT_SENTINEL} 即可结束本轮，不会发出声音或聊天消息）。简短就好，不要背台词。` +
-    '聊天语音条是另一个动作，通话回复无需另外发送语音条。回复正文只放你要说的话，略去宿主的内部标记。',
-  proactive_opportunity: '电话里安静了一会儿——她没有在说话，也不是在等你回答什么。这是你主动开口的一次机会：' +
-    `有话就说，放在这轮回复里她会在同一通电话里实时听到；没什么要说的就保持安静（只需单独回复 ${CALL_SILENT_SENTINEL} 即可结束本轮，不会发出声音或聊天消息）。不要为了开口而开口。` +
-    '回复正文只放你要说的话，略去宿主的内部标记。',
+  call_opening: `电话通了。想说就说，想安静就回 ${CALL_SILENT_SENTINEL}。`,
+  proactive_opportunity: '有想和乔乔讲的话吗？',
 };
 
 /** 程序事实轮的 kind（program_fact_turns.kind），与 supervisor.admitProgramFact 对齐 */

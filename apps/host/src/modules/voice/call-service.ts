@@ -20,27 +20,6 @@ export function callHotwords(config: Parameters<typeof speakerLabelsFromConfig>[
 
 export type CallControlInput = { action: 'invite' | 'status' | 'end' | 'cancel' | 'accept_call' | 'decline_call'; ttl_seconds?: number };
 
-/** C14：按 Db 登记通话终态回收监听，保证无论走 endCallConfirmed 还是 call-events 都能回收内存级通话元数据 */
-const callEndedListeners = new WeakMap<Db, Set<(callId: string) => void>>();
-
-export function onCallEnded(db: Db, listener: (callId: string) => void): () => void {
-  let listeners = callEndedListeners.get(db);
-  if (!listeners) {
-    listeners = new Set();
-    callEndedListeners.set(db, listeners);
-  }
-  listeners.add(listener);
-  return () => { listeners?.delete(listener); };
-}
-
-export function notifyCallEnded(db: Db, callId: string): void {
-  const listeners = callEndedListeners.get(db);
-  if (!listeners) return;
-  for (const fn of listeners) {
-    try { fn(callId); } catch { /* 单一监听异常不影响终态落库 */ }
-  }
-}
-
 /** 通话**投影**的确认终态（语音升级 2026-11-27，协议 v3）：把 voice_calls 从 active 收口为 ended。
  *  调用方：Siren 的 ended 通话事件（call-events.ts）与宿主对账（正本 ended / 无此通话）。
  *  幂等：只在 active→ended 时更新。
@@ -48,7 +27,6 @@ export function notifyCallEnded(db: Db, callId: string): void {
  *  （见 call-events.ts）；这里不另发事实——是否真实建立过会话以 Siren 的记录为准，est 不再自行推断。 */
 export function endCallConfirmed(db: Db, callId: string): { ended: boolean } {
   const upd = db.prepare("UPDATE voice_calls SET state='ended', ended_at=? WHERE call_id=? AND state='active'").run(new Date().toISOString(), callId);
-  notifyCallEnded(db, callId);
   return { ended: Number(upd.changes) === 1 };
 }
 
@@ -190,7 +168,10 @@ export class VoiceCallService {
         this.db.prepare("INSERT OR REPLACE INTO voice_calls(call_id,conversation_id,state,started_at,reserved_until,analysis_mode) VALUES (?,?,'active',?,?,?)").run(created.callId, ctx.roomId, new Date().toISOString(), created.expiresAt ?? null, req.analysis_mode === 'deep_listen' ? 'deep_listen' : 'ordinary');
         // RB01（复审 20261106）：接听建呼=通话活动事实写入——统一触发 Sol 浮现作业失效
         this.surfacing?.cancelForActiveCall(ctx.roomId);
-        return { ok: true, value: { request_id: req.id, state: 'accepted', call_id: created.callId, note: '已接受来电，正在等她的设备接通。当前回复只会显示在文字聊天。想让她听到的第一句话，请留到接通后的开场回合。' } };
+        return {
+          ok: true, value: { request_id: req.id, state: 'accepted', call_id: created.callId, note: '接通了哦和她说说话吧' },
+          ...(ctx.purpose === 'chat' && ctx.turnId && !ctx.backgroundRunId ? { nextReplyInCall: true } : {}),
+        };
       }
       if (args.action === 'cancel') {
         const st = await this.sirenCall!.listInvites(ctx.roomId);

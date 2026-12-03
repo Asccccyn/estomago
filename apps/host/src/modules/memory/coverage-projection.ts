@@ -45,10 +45,8 @@ export function memoryCoverageProjection(
         }
         apply(row, ['excerpt', 'text']);
         for (const item of evidence) apply(item, ['snippet']);
-        for (const fragment of record(row.fragment)) apply(fragment, ['text']);
-        const parts = [...evidence, ...record(row.fragment)];
-        if (!row.text && !row.excerpt && !row.unread_parts && parts.length > 0
-            && parts.every(item => item.already_in_window === true)) row.already_in_window = true;
+        if (!row.text && !row.excerpt && !row.unread_parts && evidence.length > 0
+            && evidence.every(item => item.already_in_window === true)) row.already_in_window = true;
       }
     }
     if (kind === 'detail') {

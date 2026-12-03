@@ -158,7 +158,7 @@ test('她发起→char收到事实轮并 decline_call：请求 declined+他同�
   const transport: OrTransport = async (p) => {
     prompts.push(JSON.stringify(p.messages));
     const last = (p.messages as Array<{ role: string; content: unknown }>).at(-1);
-    if (last?.role === 'user' && JSON.stringify(last.content).includes('发起语音通话请求')) {
+    if (last?.role === 'user' && JSON.stringify(last.content).includes('乔乔给你打电话啦。')) {
       // 事实轮：他调 decline_call 然后说一句
       return { status: 200, headers: new Map(), body: frameStream(sse({ id: 'd1', choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'call_control', arguments: JSON.stringify({ action: 'decline_call' }) } }] } }] }) + sse({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }) + DONE) };
     }
@@ -180,7 +180,7 @@ test('她发起→char收到事实轮并 decline_call：请求 declined+他同�
     await c.supervisor.waitIdle(); // 事实轮跑完（他拒绝+说话）
     await pause(150);
     // 事实进入模型
-    assert.ok(prompts.some((p) => p.includes('发起语音通话请求') && p.includes('decline_call')));
+    assert.ok(prompts.some((p) => p.includes('乔乔给你打电话啦。')));
     // 请求终态
     const cur = await c.call('/api/v1/calls/dial/current');
     assert.equal(cur.body['state'], 'declined');
@@ -230,7 +230,7 @@ test('F01（v3）：通话结束事件归 /v1/call-events 共同出口（S-first
     assert.equal(replay.body['outcome'], 'duplicate');
     assert.equal(endTurnRows('call-s-first').length, 1, '幂等：同一通话至多调度一次结束回应');
     await c.supervisor.waitIdle();
-    assert.ok(prompts.some((p) => p.includes('刚才的语音通话已经结束（是她挂断的）')), '结束事实作为程序事实轮送达模型');
+    assert.ok(prompts.some((p) => p.includes('她挂电话了')), '结束事实作为程序事实轮送达模型');
 
     // ── 场景 B：前端挂断先到（只收口投影，不另发事实）→ S ended 事件随后送达 ──
     const t2 = new Date(Date.now() + 2000).toISOString();

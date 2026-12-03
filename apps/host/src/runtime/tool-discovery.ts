@@ -8,9 +8,11 @@ import { toolAbility } from './tool-catalog-search.ts';
 import { includesInitialDefinition, recoverInitialGroups, resolveToolGroups, renderToolContext } from './tool-initial-visible.ts';
 // P01.4/P01.1：只依赖叶类型（capabilities/contracts），不再从 host-tools 导入。
 import type { HostToolSpec } from '../capabilities/contracts.ts';
+import { projectActivityTarget } from '../capabilities/activity-target-schema.ts';
+import { modelListPageDefinition } from '../capabilities/model-list-page.ts';
 export const DISCOVERY_NAMES = ['tool_catalog','tool_define','tool_invoke'] as const;
 export function buildDeferredTools(): HostToolSpec[] {
-  return [
+  const definitions: HostToolSpec[] = [
     // 包4发现整改（2026-11-18）：catalog 增可选 query——按意图或准确工具名一次返回
     // 必要完整定义（含预载工具；索引来自本窗冻结 catalog，不另维护手写 map）。
     {type:'function',function:{name:'tool_catalog',description:'按业务意图（如"把这句话保存成原话""生成一张图"）或准确工具名查询工具，一次返回完成调用所需的完整定义（含参数）。不带 query 时列出全部工具的简短目录。查到的能力与当前窗口合同一致；搜索本身不是执行授权之外的新权限。',parameters:{type:'object',properties:{query:{type:'string',minLength:1,maxLength:200,description:'业务意图短语或准确工具名'}},additionalProperties:false}}},
@@ -21,10 +23,12 @@ export function buildDeferredTools(): HostToolSpec[] {
     // 的定义调用、不得猜参数"+必填 definition_id 与直接执行事实矛盾。
     {type:'function',function:{name:'tool_invoke',description:'调用工具。可直接按目录名称和 arguments 调用（参数以 tool_define 读取的完整定义为准）；若此前读过该工具的定义，携带返回的 definition_id 以便版本核对。',parameters:{type:'object',properties:{name:{type:'string'},definition_id:{type:'string',description:'可选：沿已读定义调用时携带（tool_define 返回值）；缺省=直接调用'},arguments:{type:'object',additionalProperties:true}},required:['name','arguments'],additionalProperties:false}}},
   ];
+  return definitions.map(modelListPageDefinition);
 }
 /** Remove the retired binding surface from newly advertised tools. The
  * persisted schema still proves what an earlier request actually delivered. */
 export function modelDefinitionAfterBindingRetirement(spec: HostToolSpec): HostToolSpec | null {
+  spec = modelListPageDefinition(projectActivityTarget(spec));
   const definition = spec.function;
   if (definition.name === 'memory_source_bind') return null;
   const properties = definition.parameters.properties as Record<string, Record<string, unknown>> | undefined;

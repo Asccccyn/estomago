@@ -7,7 +7,9 @@ export type OpenTool = { name: string; arguments: Record<string, unknown> };
 export type Activity = {
   key: string; revision: string; at: string | null; label: string;
   href: string; open: OpenTool | null; detail?: string; checksBeforeDelivery?: boolean;
-  group?: string; remindAgain?: boolean;
+  group?: string; remindAgain?: boolean; sourceOrder?: number;
+  /** Older source timestamps truncated the action to seconds. */
+  legacySecondPrecision?: boolean;
 };
 export type ActivitySource = {
   name: string;
@@ -23,7 +25,11 @@ export class ActivitySourceUnavailable extends Error {}
 const CHECK_PERIOD_MS = 5 * 60_000;
 
 function readyToShow(item: Activity): boolean {
-  return !item.checksBeforeDelivery || item.at !== null && Date.parse(item.at) + CHECK_PERIOD_MS <= Date.now();
+  // For a legacy event the true time lies somewhere in its recorded second.
+  // Wait until the whole second has elapsed; its original history policy is
+  // not guessed or reset when precision is unavailable.
+  return !item.checksBeforeDelivery || item.at !== null
+    && Date.parse(item.at) + CHECK_PERIOD_MS + (item.legacySecondPrecision ? 1000 : 0) <= Date.now();
 }
 
 function withReceipt(item: Activity, state: ReceiptState): ActivityRow {
@@ -60,12 +66,14 @@ export class PartnerActivity {
     const reconcile = this.db.prepare("UPDATE partner_activity_delivery SET revision='created',notice_policy=?,delivered=?,opened=? WHERE viewer=? AND receipt=?");
     const keepDelivery = this.db.prepare("UPDATE partner_activity_delivery SET revision='created' WHERE viewer=? AND receipt=?");
     const recordEvent = this.db.prepare('UPDATE partner_activity_delivery SET group_key=?,event_at=? WHERE viewer=? AND item_key=? AND event_at IS NULL');
+    const recordOrder = this.db.prepare('UPDATE partner_activity_delivery SET source_order=?,remind_again=? WHERE viewer=? AND item_key=?');
     const mergePending = this.db.prepare(`UPDATE partner_activity_delivery SET superseded_by=?
       WHERE viewer=? AND group_key=? AND delivered=0 AND opened=0 AND superseded_by IS NULL
-      AND (event_at<? OR (event_at=? AND item_key<?))`);
+      AND source_order IS NULL AND (event_at<? OR (?=1 AND event_at=? AND item_key<?))`);
     return (item: Activity, expectedReceipt?: string): ActivityRow | null => {
       let state = lookup.get(viewer,item.key) as ReceiptState | undefined;
-      if (state?.superseded_by || expectedReceipt && state?.receipt !== expectedReceipt) return null;
+      const hasOrder = item.sourceOrder !== undefined && Boolean(item.group);
+      if (state?.superseded_by && (expectedReceipt || !hasOrder) || expectedReceipt && state?.receipt !== expectedReceipt) return null;
       const beforeStart = item.at !== null && Date.parse(item.at) < started;
       if (state && item.key.startsWith('diary:') && item.revision === 'created') {
         const edit = state.revision === 'v97-edit' || state.revision === 'v97-unknown';
@@ -90,10 +98,29 @@ export class PartnerActivity {
       }
       if (item.group && item.at) {
         recordEvent.run(item.group,item.at,viewer,item.key);
-        if (item.remindAgain && !beforeStart) mergePending.run(item.key,viewer,item.group,item.at,item.at,item.key);
+        if (hasOrder) recordOrder.run(item.sourceOrder!,Number(item.remindAgain && !beforeStart),viewer,item.key);
+        else if (item.remindAgain && !beforeStart) mergePending.run(item.key,viewer,item.group,item.at,
+          Number(!item.group.startsWith('star-source:')),item.at,item.key);
       }
       return withReceipt(item,state);
     };
+  }
+
+  /** A late/partial source page may be older than a reminder already collected.
+   * Use the source's commit order, including the known newer action on disk.
+   * Reconcile legacy wrong same-second merges only when their order is known;
+   * never touch a delivered or opened receipt. */
+  private reconcileOrderedGroup(viewer: Viewer, group: string): void {
+    const newest = this.db.prepare(`SELECT item_key,source_order FROM partner_activity_delivery
+      WHERE viewer=? AND group_key=? AND remind_again=1 AND source_order IS NOT NULL
+      ORDER BY source_order DESC LIMIT 1`).get(viewer,group);
+    if (!newest) return;
+    this.db.prepare(`UPDATE partner_activity_delivery
+      SET superseded_by=CASE WHEN source_order<? THEN ? ELSE NULL END
+      WHERE viewer=? AND group_key=? AND delivered=0 AND opened=0 AND source_order IS NOT NULL
+        AND (source_order<? OR superseded_by IN (SELECT item_key FROM partner_activity_delivery
+          WHERE viewer=? AND group_key=? AND source_order IS NOT NULL))`)
+      .run(newest.source_order,newest.item_key,viewer,group,newest.source_order,viewer,group);
   }
 
   private async load(viewer: Viewer): Promise<Feed> {
@@ -103,6 +130,7 @@ export class PartnerActivity {
     tx(this.db, () => {
       const project = this.receiptProjection(viewer);
       const seen = new Set<string>();
+      const orderedGroups = new Set<string>();
       for (const [index,group] of groups.entries()) {
         if (group.status === 'rejected') {
           unavailable.push(this.sources[index]!.name);
@@ -114,12 +142,15 @@ export class PartnerActivity {
           if (seen.has(item.key)) continue;
           seen.add(item.key);
           const row = project(item);
+          if (item.group && item.sourceOrder !== undefined) orderedGroups.add(item.group);
           if (row && readyToShow(item)) rows.push(row);
         }
       }
+      for (const group of orderedGroups) this.reconcileOrderedGroup(viewer,group);
     });
     rows.sort((a,b) => (b.at === null ? Infinity : Date.parse(b.at)) - (a.at === null ? Infinity : Date.parse(a.at))
-      || a.key.localeCompare(b.key));
+      || (a.group ?? a.key).localeCompare(b.group ?? b.key)
+      || (b.sourceOrder ?? 0) - (a.sourceOrder ?? 0) || a.key.localeCompare(b.key));
     const merged = new Set(this.db.prepare('SELECT receipt FROM partner_activity_delivery WHERE viewer=? AND superseded_by IS NOT NULL')
       .all(viewer).map(row => String(row.receipt)));
     return {rows: rows.filter(row => !merged.has(row.receipt)), unavailable, legacyReading};
@@ -143,6 +174,10 @@ export class PartnerActivity {
     return tx(this.db, () => {
       const row = this.receiptProjection(viewer)(item,receipt);
       if (!row) return null;
+      if (item.group && item.sourceOrder !== undefined) {
+        this.reconcileOrderedGroup(viewer,item.group);
+        if (this.db.prepare('SELECT superseded_by FROM partner_activity_delivery WHERE viewer=? AND receipt=?').get(viewer,receipt)?.superseded_by) return null;
+      }
       const proof = this.db.prepare(`UPDATE partner_activity_delivery SET detail_receipt=COALESCE(detail_receipt,?)
         WHERE viewer=? AND receipt=? RETURNING detail_receipt`).get(genId('detail'),viewer,receipt)!;
       return {...row, detailReceipt:String(proof.detail_receipt)};

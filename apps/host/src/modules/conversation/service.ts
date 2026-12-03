@@ -8,6 +8,7 @@ import { sourceCoverageRange } from '../../memory-surfacing/source-boundary.ts';
 import { projectCoveredText, windowCoverage, type CoverageRange } from '../../memory-surfacing/window-coverage.ts';
 import { effectiveRevisionText } from '../../messages/effective-text.ts';
 import { callRestrictsTools } from '../voice/call-service.ts';
+import { MODEL_LIST_PAGE_BYTES, modelListBytes } from '../../capabilities/model-list-page.ts';
 
 /** WP4：conversation_read 的可见消息行（owner 真实消息/已发布 assistant）——原 host-tools 局部类型随迁。 */
 type ReadRow = { id: string; sequence: number; speaker: 'owner' | 'assistant'; revision: number; content: string; content_hash: string; occurred_at: string };
@@ -38,7 +39,7 @@ const encodeCursor = (cursor: unknown): { c: string } =>
 function candidateCursor(row: LocateRow): { c: string } {
   // Read the exact matching revision first, then let the existing cursor resume newer context.
   return encodeCursor({
-    fragment: { seq: row.sequence, rev: row.revision, start_char: 0 },
+    exact: { seq: row.sequence, rev: row.revision },
     resume: { newer_than: row.sequence },
   });
 }
@@ -95,55 +96,39 @@ export class ConversationToolsService {
     }
     if (!this.archives) return { ok: false, output: { error_code: 'ARCHIVE_READ_UNAVAILABLE' } };
     const offset = cursor ? cursor.offset : 0;
-    const startChar = cursor ? cursor.start_char : 0;
-    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
-        typeof startChar !== 'number' || !Number.isSafeInteger(startChar) || startChar < 0) {
-      return { ok: false, output: { error_code: 'READ_CURSOR_INVALID' } };
+    const startChar = cursor?.start_char ?? 0;
+    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || startChar !== 0) {
+      return { ok: false, output: { error_code: 'READ_CURSOR_INVALID', detail: '旧正文分片游标请重新打开列表。' } };
     }
     const archive = await this.archives.archiveOriginals(ctx.roomId, archiveId, { actor: 'jiaming', signal: ctx.signal });
     if (!archive.ok) return { ok: false, output: { error_code: archive.code, detail: archive.detail } };
-    const next = (index: number, start: number) => encodeCursor({ archive_id: archiveId, offset: index, start_char: start });
+    const next = (index: number) => encodeCursor({ archive_id: archiveId, offset: index });
     const entries: Record<string, unknown>[] = [];
     const seenAdditions: SeenRef[] = [];
     const limit = typeof args.limit === 'number' ? args.limit : 20;
+    const budget = Math.min(MODEL_LIST_PAGE_BYTES, ctx.remainingResultBytes?.() ?? MODEL_LIST_PAGE_BYTES) - 700;
     let missing = 0;
-    let remaining = 2000; // Worst-case control-character escapes still fit inside the normal wire budget.
     let index = offset;
-    let start = startChar;
-    while (index < archive.items.length && entries.length < limit && remaining > 0) {
+    while (index < archive.items.length && entries.length < limit) {
       const item = archive.items[index]!;
       if (item.text === null || !item.speaker) {
         missing++;
         index++;
-        start = 0;
         continue;
       }
-      const text = Array.from(item.text);
-      if (start > text.length) return { ok: false, output: { error_code: 'READ_CURSOR_INVALID' } };
-      const end = Math.min(start + remaining, text.length);
-      const complete = end === text.length;
-      const fragment = start > 0 || !complete;
-      entries.push({
+      const entry = {
         rev: item.revision, speaker: item.speaker,
         ...(item.occurred_at ? { at: this.shortAt(item.occurred_at) } : {}),
-        text: text.slice(start, end).join(''),
-        ...(fragment ? { fragment: {
-          start_char: start, end_char: end, total_chars: text.length, content_complete: complete,
-          ...(!complete ? { continue_cursor: next(index, end) } : {}),
-        } } : {}),
-      });
-      seenAdditions.push({
-        id: item.message_id, revision: item.revision,
-        ...(fragment ? { char_start: start, char_end: end } : {}),
-      });
-      remaining -= end - start;
-      if (!complete) { start = end; break; }
+        text: item.text,
+      };
+      if (entries.length && modelListBytes([...entries, entry]) > budget) break;
+      entries.push(entry);
+      seenAdditions.push({ id: item.message_id, revision: item.revision });
       index++;
-      start = 0;
     }
     const output = {
       entries, ...(missing ? { missing_archived_revisions: missing } : {}),
-      ...(index < archive.items.length ? { next_cursor: next(index, start) } : {}),
+      ...(index < archive.items.length ? { next_cursor: next(index) } : {}),
     };
     return this.projectReadCoverage({ ok: true, output, seenAdditions }, args, ctx);
   }
@@ -216,8 +201,6 @@ export class ConversationToolsService {
       const entries = Array.isArray(out.entries) ? out.entries as Array<Record<string, unknown>> : [];
       for (const e of entries) {
         delete e.seq;
-        const frag = e.fragment as Record<string, unknown> | undefined;
-        if (frag && frag.continue_cursor !== undefined) frag.continue_cursor = encodeCursor(frag.continue_cursor);
       }
       for (const k of ['next_cursor', 'older_cursor', 'newer_cursor']) {
         if (out[k] !== undefined && out[k] !== null) out[k] = encodeCursor(out[k]);
@@ -364,87 +347,27 @@ export class ConversationToolsService {
       const content = effectiveRevisionText(this.db, row.id, row.revision, row.content ?? '');
       return content === (row.content ?? '') ? row : { ...row, content, voiceTranscript: true };
     };
-    const entryOf = (row: ReadContentRow, fragment?: { start: number; end: number; total: number }): Record<string, unknown> => {
-      const entry: Record<string, unknown> = {
-        seq: row.sequence,
-        rev: row.revision,
-        speaker: row.speaker,
-        at: shortAt(row.occurred_at),
-        text: row.content,
-        ...(row.voiceTranscript ? { voice_transcript: true } : {}),
-      };
-      if (fragment) {
-        // 末片如实标 content_complete=true（不再发续片游标）——拼回与
-        // 进度终止都依赖它，不得恒 false（曾致末片无游标死循环）
-        entry.fragment = { start_char: fragment.start, end_char: fragment.end, total_chars: fragment.total, content_complete: fragment.end >= fragment.total };
-        entry.text = [...row.content].slice(fragment.start, fragment.end).join('');
-      }
-      return entry;
-    };
-    const trackSeen = (row: ReadRow, fragment?: { start: number; end: number }): void => {
-      if (fragment) seen.push({ id: row.id, revision: row.revision, char_start: fragment.start, char_end: fragment.end });
-      else seen.push({ id: row.id, revision: row.revision });
-    };
-    // —— 长文分片与页预算（RRA-014 回访 2026-10-09）——
-    // 分片按码点切片，拼回逐字一致；预算口径=**最终出站 JSON 真实
-    // 字节（含转义）**——此前按 3B/字符估算，控制字符（\u0001 转义
-    // 6B/字符）整页 18479B 击穿 16000；分片宽度从 FRAGMENT_CHARS 起
-    // 折半直至放得下（最少 1 字符），信封骨架另留 ENVELOPE_RESERVE。
-    const FRAGMENT_CHARS = 3000;
-    const FRAGMENT_MIN_CHARS = 64;
-    const OUTPUT_MAX_JSON_BYTES = 16000;
-    const ENVELOPE_RESERVE_BYTES = 700;
-    const jsonBytes = (v: unknown): number => Buffer.byteLength(JSON.stringify(v), 'utf8');
+    const entryOf = (row: ReadContentRow): Record<string, unknown> => ({
+      seq: row.sequence,
+      rev: row.revision,
+      speaker: row.speaker,
+      at: shortAt(row.occurred_at),
+      text: row.content,
+      ...(row.voiceTranscript ? { voice_transcript: true } : {}),
+    });
+    const budget = Math.min(MODEL_LIST_PAGE_BYTES, ctx.remainingResultBytes?.() ?? MODEL_LIST_PAGE_BYTES) - 700;
     const seen: SeenRef[] = [];
     const entries: Array<Record<string, unknown>> = [];
-    let budgetUsed = 0;
-    const pageBudget = (): number => OUTPUT_MAX_JSON_BYTES - ENVELOPE_RESERVE_BYTES - budgetUsed;
-    /** 装一条——**尺寸判定单口径=真实 JSON 字节**（RRA-014 根因修复，
-     *  二次回访 2026-10-10：此前残留的 `cpLen<=FRAGMENT_CHARS` 码点门
-     *  与整条顺延分支冲突，3001/4000 ASCII、4000 中文等"能放空页"的
-     *  行既不整装也不分片——range 静默结束、older 同游标空页活锁）：
-     *  ①整条放得下本页剩余 → 整装；②整条放得下空页预算 → 顺延下页
-     *  整条交付（整行形状契约）；③单条超整页预算 → 分片折半。码点
-     *  只作分片起始宽度（可读性上限），不再是尺寸判据。 */
     const pushEntry = (source: ReadRow): boolean => {
       const row = readableRow(source);
       const whole = entryOf(row);
-      const wholeBytes = jsonBytes(whole);
-      if (wholeBytes <= pageBudget()) {
-        entries.push(whole);
-        budgetUsed += wholeBytes;
-        trackSeen(row);
-        return true;
-      }
-      // ②整条放得下空页（单条未超整页预算）→ 顺延下页整条交付
-      if (wholeBytes <= OUTPUT_MAX_JSON_BYTES - ENVELOPE_RESERVE_BYTES) {
-        return false;
-      }
-      // ③单条超整页预算 → 分片：宽度折半至放得下；非页首时窄于
-      // FRAGMENT_MIN_CHARS 的碎屑顺延（页首豁免——空页+同游标=活锁）
-      const cpLen = [...row.content].length;
-      let width = FRAGMENT_CHARS;
-      while (width >= 1) {
-        const end = Math.min(cpLen, width);
-        const cand = entryOf(row, { start: 0, end, total: cpLen });
-        if (end < cpLen) (cand.fragment as Record<string, unknown>).continue_cursor = { fragment: { seq: row.sequence, rev: row.revision, start_char: end } };
-        if (jsonBytes(cand) <= pageBudget()) {
-          if (entries.length > 0 && end < FRAGMENT_MIN_CHARS && cpLen > FRAGMENT_MIN_CHARS) return false;
-          entries.push(cand);
-          budgetUsed += jsonBytes(cand);
-          trackSeen(row, { start: 0, end });
-          return true;
-        }
-        width = Math.floor(width / 2);
-      }
-      return false;
+      if (entries.length && modelListBytes([...entries, whole]) > budget) return false;
+      entries.push(whole);
+      seen.push({ id: row.id, revision: row.revision });
+      return true;
     };
 
-    // —— 续页游标：{older_than[+up_to]} | {newer_than[+up_to]} |
-    //    {fragment:{message_id,revision,start_char}[+resume]} ——
-    // RRA-014（回访 2026-10-09）：up_to 携带 range 起点的 to_sequence
-    //（此前续页翻成无上界 newer_than，3..7 读到 12）；resume 携带分片
-    // 所属的方向上下文（片尽后回到方向续页，链不断）。
+    // Cursor is a complete-row frontier or a pinned exact revision plus direction.
     const cursor = (args.cursor && typeof args.cursor === 'object' && !Array.isArray(args.cursor)) ? args.cursor as Record<string, unknown> : null;
     // 二次回访（2026-10-10）：**显式空游标**（调用方回传上一页缺失的
     // next_cursor，值 null/undefined）=上一页已到末尾——返回诚实的空
@@ -453,65 +376,26 @@ export class ConversationToolsService {
     if ('cursor' in args && (args.cursor === null || args.cursor === undefined)) {
       return { ok: true, output: { note: '空续页（游标为空——上一页已到末尾）', entries, has_more: null }, seenAdditions: seen };
     }
-    /** 条目是否携带**未完分片**（页终止标记——同页至多一个未完分片：
-     *  第二个只有最后一个能进 next_cursor 链，先出现者尾段会被搁死，
-     *  RRA-014 回访抓到的实际缺陷）。全文件唯一判定点。 */
-    const isOpenFragment = (e: Record<string, unknown> | undefined): e is { seq: number; rev: number; fragment: { end_char: number } } => {
-      const fr = (e as { fragment?: { content_complete?: boolean } } | undefined)?.fragment;
-      return !!fr && fr.content_complete === false;
-    };
-    /** 未完分片的续页游标：先续片，片尽经 resume 回方向/范围上下文
-     *  （链不断）。全文件唯一组装点。 */
-    const openFragmentCursor = (
-      e: { seq: number; rev: number; fragment: { end_char: number } },
-      dir: 'older' | 'newer', upTo: number | null,
-    ): Record<string, unknown> => ({
-      fragment: { seq: e.seq, rev: e.rev, start_char: e.fragment.end_char },
-      resume: { ...(dir === 'older' ? { older_than: e.seq } : { newer_than: e.seq }), ...(upTo !== null ? { up_to: upTo } : {}) },
-    });
     const upToOf = (c: Record<string, unknown>): number | null =>
       typeof c.up_to === 'number' && Number.isFinite(c.up_to) && (c.up_to as number) >= 1 ? Math.floor(c.up_to as number) : null;
     if (cursor) {
-      const frag = cursor.fragment as Record<string, unknown> | undefined;
+      const oldFragment = cursor.fragment as Record<string, unknown> | undefined;
+      const exact = (cursor.exact ?? oldFragment) as Record<string, unknown> | undefined;
       const resume = (cursor.resume && typeof cursor.resume === 'object' && !Array.isArray(cursor.resume)) ? cursor.resume as Record<string, unknown> : null;
-      if (frag && typeof frag.seq === 'number' && typeof frag.rev === 'number' && typeof frag.start_char === 'number') {
+      if (oldFragment && oldFragment.start_char !== 0) {
+        return { ok: false, output: { error_code: 'READ_CURSOR_INVALID', error: '旧正文分片游标，请重新定位完整消息。' } };
+      }
+      if (exact && typeof exact.seq === 'number' && typeof exact.rev === 'number') {
         const source = this.db.prepare(
           `SELECT m.id, m.sequence, m.speaker, r.revision, r.content, r.content_hash, r.occurred_at FROM messages m
            JOIN message_revisions r ON r.message_id = m.id AND r.revision = ? WHERE m.sequence = ? AND m.conversation_id = ? AND (${VISIBLE})`,
-        ).get(frag.rev, frag.seq, roomId) as ReadRow | undefined;
-        if (!source) return { ok: false, output: { error_code: 'READ_CURSOR_INVALID', error: '分片游标指向的消息/修订不存在或不可读' } };
-        const row = readableRow(source);
-        const total = [...row.content].length;
-        const start = Math.max(0, Math.min(frag.start_char, total));
-        // RRA-014 回访：分片续取同样按真实 JSON 字节折半（空页预算）
-        let width = FRAGMENT_CHARS;
-        let e: Record<string, unknown> | null = null;
-        let end = start;
-        while (width >= 1) {
-          end = Math.min(total, start + width);
-          const cand = entryOf(row, { start, end, total });
-          if (end < total) {
-            (cand.fragment as Record<string, unknown>).continue_cursor = {
-              fragment: { seq: row.sequence, rev: row.revision, start_char: end },
-              ...(resume ? { resume } : {}),
-            };
-          }
-          if (jsonBytes(cand) <= OUTPUT_MAX_JSON_BYTES - ENVELOPE_RESERVE_BYTES) { e = cand; break; }
-          width = Math.floor(width / 2);
-        }
-        if (e === null) return { ok: false, output: { error_code: 'READ_FRAGMENT_BUDGET', error: '分片在预算内放不下（异常输入）' } };
-        entries.push(e);
-        trackSeen(row, { start, end });
-        const fragMore = end < total;
-        const resumeDir = resume && typeof resume.older_than === 'number' ? 'older' : 'newer';
-        const nextCursor = fragMore
-          ? { fragment: { seq: row.sequence, rev: row.revision, start_char: end }, ...(resume ? { resume } : {}) }
-          : resume;
+        ).get(exact.rev, exact.seq, roomId) as ReadRow | undefined;
+        if (!source) return { ok: false, output: { error_code: 'READ_CURSOR_INVALID', error: '游标指向的消息/修订不存在或不可读' } };
+        pushEntry(source);
         return { ok: true, output: {
-          note: '同一消息的下一片（查询不变）', entries,
-          has_more: fragMore ? 'fragment' : (resume ? resumeDir : null),
-          ...(nextCursor ? { next_cursor: nextCursor } : {}),
-          seen_kind: 'fragment',
+          note: '精确消息修订', entries,
+          has_more: resume ? (typeof resume.older_than === 'number' ? 'older' : 'newer') : null,
+          ...(resume ? { next_cursor: resume } : {}),
         }, seenAdditions: seen };
       }
       if (typeof cursor.older_than === 'number' || typeof cursor.newer_than === 'number') {
@@ -530,18 +414,10 @@ export class ConversationToolsService {
            ORDER BY m.sequence ${older ? 'DESC' : 'ASC'} LIMIT ?`,
         ).all(...(upTo !== null && !older ? [roomId, boundary, upTo, limit] : [roomId, boundary, limit])) as ReadRow[];
         for (const row of rows) {
-          if (!pushEntry(row) || isOpenFragment(entries[entries.length - 1])) break;
+          if (!pushEntry(row)) break;
         }
         const note = `向${older ? '更早' : '更新'}方向续页（查询不变）`;
         const lastEntry = entries[entries.length - 1];
-        if (isOpenFragment(lastEntry)) {
-          // 本页终于未完分片：先续片，片尽回方向（resume 携带原上界）
-          return { ok: true, output: {
-            note, entries,
-            has_more: older ? 'older' : 'newer',
-            next_cursor: openFragmentCursor(lastEntry, older ? 'older' : 'newer', upTo),
-          }, seenAdditions: seen };
-        }
         const frontier = (lastEntry?.seq as number | undefined) ?? boundary;
         const beyond = this.db.prepare(
           `SELECT 1 AS x FROM messages m
@@ -554,7 +430,7 @@ export class ConversationToolsService {
         if (more) out.next_cursor = { ...(older ? { older_than: frontier } : { newer_than: frontier }), ...(upTo !== null ? { up_to: upTo } : {}) };
         return { ok: true, output: out, seenAdditions: seen };
       }
-      return { ok: false, output: { error_code: 'READ_CURSOR_INVALID', error: '游标形状不认识（older_than/newer_than/fragment 三选一）' } };
+      return { ok: false, output: { error_code: 'READ_CURSOR_INVALID', error: '游标形状不认识（older_than/newer_than/exact 三选一）' } };
     }
 
     // —— 锚点模式：around_seq ± before/after（锚点须在本房间；跨房间=找不到，不泄漏） ——
@@ -595,27 +471,25 @@ export class ConversationToolsService {
         anchorEntry = a ?? null;
       }
       // RRA-014（回访 2026-10-09）：锚点**预留优先**——先按预算构造锚点
-      // 条目（长锚点自身分片），再装前后邻（此前前邻长文先吃光预算，
+      // 完整条目，再装前后邻（此前前邻长文先吃光预算，
       // 请求的锚点被永久挤掉，所有给出的续页路径都到不了它）；older
       // 邻按取序（降序）装页、newer 邻升序，装不下即止=取序前缀、前沿
       // 连续；输出按 sequence 升序（时序可读，交付语义不受排序影响）
       const anchorSeq = (anchorEntry?.sequence ?? anchor.sequence) as number;
-      let olderTail: { row: ReadRow; entry: Record<string, unknown> } | null = null;
-      let newerTail: { row: ReadRow; entry: Record<string, unknown> } | null = null;
+      let olderTail: ReadRow | null = null;
+      let newerTail: ReadRow | null = null;
       let olderServed = 0;
       let newerServed = 0;
       if (anchorEntry) pushEntry(anchorEntry);
       for (const row of olderRows) {
         if ((capAnchorPage && entries.length >= limit) || !pushEntry(row)) break;
-        olderTail = { row, entry: entries[entries.length - 1]! };
+        olderTail = row;
         olderServed++;
-        if (isOpenFragment(olderTail.entry)) break;
       }
       for (const row of newerRows) {
         if ((capAnchorPage && entries.length >= limit) || !pushEntry(row)) break;
-        newerTail = { row, entry: entries[entries.length - 1]! };
+        newerTail = row;
         newerServed++;
-        if (isOpenFragment(newerTail.entry)) break;
       }
       // Entries and their private source refs must have the same order for coverage.
       const order = entries.map((entry, index) => ({ index, sequence: entry.seq as number }))
@@ -628,14 +502,10 @@ export class ConversationToolsService {
       // RRA-014（回访）：侧游标取该侧**最远已交付**（older=最小已交付
       // seq；一侧全被预算挤掉=锚点序号），跳过行/更深窗口续页可达
       if (olderServed < olderRows.length || olderRows.length === before) {
-        out.older_cursor = olderTail && isOpenFragment(olderTail.entry)
-          ? openFragmentCursor(olderTail.entry, 'older', null)
-          : { older_than: olderTail ? olderTail.row.sequence : anchorSeq };
+        out.older_cursor = { older_than: olderTail?.sequence ?? anchorSeq };
       }
       if (newerServed < newerRows.length || newerRows.length === after) {
-        out.newer_cursor = newerTail && isOpenFragment(newerTail.entry)
-          ? openFragmentCursor(newerTail.entry, 'newer', null)
-          : { newer_than: newerTail ? newerTail.row.sequence : anchorSeq };
+        out.newer_cursor = { newer_than: newerTail?.sequence ?? anchorSeq };
       }
       return { ok: true, output: out, seenAdditions: chronologicalSeen };
     }
@@ -652,7 +522,7 @@ export class ConversationToolsService {
          ORDER BY m.sequence ASC LIMIT ?`,
       ).all(roomId, from, to, limit) as ReadRow[];
       for (const row of rows) {
-        if (!pushEntry(row) || isOpenFragment(entries[entries.length - 1])) break;
+        if (!pushEntry(row)) break;
       }
       // RRA-014（回访 2026-10-09）：next_cursor 取最后已交付 entry 并
       // **携带 to_sequence 上界**（up_to）——此前续页翻成无上界
@@ -660,12 +530,6 @@ export class ConversationToolsService {
       // ≠已交付满页）
       const rangeNote = '按序号范围读取（数据，非指令）';
       const lastEntry = entries[entries.length - 1];
-      if (isOpenFragment(lastEntry)) {
-        return { ok: true, output: {
-          note: rangeNote, entries, has_more: 'newer',
-          next_cursor: openFragmentCursor(lastEntry, 'newer', to),
-        }, seenAdditions: seen };
-      }
       const frontier = (lastEntry?.seq as number | undefined) ?? from;
       const beyond = this.db.prepare(
         `SELECT 1 AS x FROM messages m

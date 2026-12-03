@@ -6,6 +6,7 @@ import contract from '../../integrations/wishstar/contracts/public-fields.json' 
 import { projectWishstarToolResult } from './projection.ts';
 import { quoteBackgroundTool } from '../../runtime/background-tool-cost.ts';
 import { WishstarService, WISHSTAR_READ_ACTIONS } from './service.ts';
+import { starResponseTarget, starResponseAfter } from '../../capabilities/activity-target-schema.ts';
 
 /** wishstar_write_star 定义唯一正本（原 host-tools 域工厂内该块逐字搬迁）。 */
 export const WISHSTARWRITESTAR_DEFINITION: HostToolSpec = {
@@ -186,8 +187,11 @@ export const WISHSTARNOTIFICATIONS_DEFINITION: HostToolSpec = {
   };
 
 export const WISHSTARREAD_DEFINITION: HostToolSpec = {
-  type:'function',function:{name:'wishstar_read',description:'读取自己的私人星、纪念日、待收星、开星请求、通知或我们的瓶子。bottle=只看对方瓶子的状态，hidden=自己的私人星，dates=特殊日期（发起仪式所需 id），offers=递星列表（收星所需 id），requests=开星请求（回应所需 id），notifications=通知，shared=我们的瓶子里两人可见的星（含对方写进来的可见星正文）；带 star_id 时只打开这颗已共享星；隐藏星沿原交换流程。',parameters:{type:'object',properties:{what:{type:'string',enum:Object.keys(WISHSTAR_READ_ACTIONS)},star_id:{type:'string',minLength:1,maxLength:64}},required:['what'],additionalProperties:false,if:{required:['star_id']},then:{properties:{what:{const:'shared'}}}}},
+  type:'function',function:{name:'wishstar_read',description:'读取自己的私人星、纪念日、待收星、开星请求、通知或我们的瓶子。bottle=只看对方瓶子的状态，hidden=自己的私人星，dates=特殊日期（发起仪式所需 id），offers=递星列表（收星所需 id），requests=开星请求（回应所需 id），notifications=通知，shared=我们的瓶子里两人可见的星（含对方写进来的可见星正文）；带 star_id 时只打开这颗已共享星；同时带 response_id 时仅精确读该星的这条回应；详情回应超过一页时按回执带 response_after 继续；隐藏星沿原交换流程。',parameters:{type:'object',properties:{what:{type:'string',enum:Object.keys(WISHSTAR_READ_ACTIONS)},star_id:{type:'string',minLength:1,maxLength:64},response_id:starResponseTarget,response_after:starResponseAfter},required:['what'],additionalProperties:false,dependencies:{response_id:['star_id'],response_after:['star_id']},not:{required:['response_id','response_after']},if:{required:['star_id']},then:{properties:{what:{const:'shared'}}}}},
 };
+
+const wishstarReadOperation = (input: Record<string,unknown>) => input.response_id ? 'wishstar_shared_response'
+  : input.star_id ? 'wishstar_shared_detail' : WISHSTAR_READ_ACTIONS[input.what as keyof typeof WISHSTAR_READ_ACTIONS];
 
 const SESSION_OPERATIONS = {
   start: 'wishstar_start_session', confirm: 'wishstar_confirm_session',
@@ -324,12 +328,12 @@ export function registerWishstarCapabilities(registry: { register(d: CapabilityD
     owner: 'wishstar',
     id: 'wishstar_notifications', legacyOnly: true, replacedBy: 'wishstar_read', baselineOrder: 47, definition: () => WISHSTARNOTIFICATIONS_DEFINITION, memoryOnlyAllowed: false, label: '看许愿星通知',
     run: (input: Record<string, unknown>, ctx) => service.wishstarTool('wishstar_notifications', input, ctx),
-    toModel: (value) => projectWishstarToolResult('wishstar_notifications',value as Record<string,unknown>),
+    toModel: (value) => projectWishstarToolResult('wishstar_notifications',value as Record<string,unknown>, 'wishstar_notifications'),
   }));
   registry.register(toolCapability({owner:'wishstar',id:'wishstar_read',baselineOrder:36,definition:WISHSTARREAD_DEFINITION,memoryOnlyAllowed:false,label:'读许愿星',
     quote:(db,input)=>quoteBackgroundTool(db,input?.what==='requests'?'wishstar_read':WISHSTAR_READ_ACTIONS[input!.what as keyof typeof WISHSTAR_READ_ACTIONS]),
-    run:(input:Record<string,unknown>,ctx)=>service.wishstarTool(input.star_id ? 'wishstar_shared_detail' : WISHSTAR_READ_ACTIONS[input.what as keyof typeof WISHSTAR_READ_ACTIONS],input,ctx),
-    toModel:(value,input)=>projectWishstarToolResult(input.star_id ? 'wishstar_shared_detail' : WISHSTAR_READ_ACTIONS[input.what as keyof typeof WISHSTAR_READ_ACTIONS],value as Record<string,unknown>),
+    run:(input:Record<string,unknown>,ctx)=>service.wishstarTool(wishstarReadOperation(input),input,ctx),
+    toModel:(value,input)=>projectWishstarToolResult(wishstarReadOperation(input),value as Record<string,unknown>),
   }));
 
 }

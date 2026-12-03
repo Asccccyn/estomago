@@ -116,7 +116,6 @@ export function candidates(v: any[], labels?: SpeakerLabels): Obj[] {
     if(c.resource_ref)out.resource_ref=c.resource_ref;
     if(c.content_complete !== undefined)out.content_complete=c.content_complete;
     Object.assign(out,select(c,['start_char','end_char']));
-    if(c.fragment)out.fragment=select(c.fragment,['start_char','end_char','total_chars','text','content_complete','unread_parts','already_in_window','included_in_this_request']);
     if(c.truncated===true || (Array.isArray(c.budget_flags) && c.budget_flags.length))out.truncated=true;
     if(c.judge && c.judge.evaluation_status!=='evaluated')out.judgement='unconfirmed';
     return out;

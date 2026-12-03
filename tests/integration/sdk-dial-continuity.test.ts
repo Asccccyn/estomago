@@ -20,6 +20,8 @@ import { tempRoot, writeApprovedIdentity, readyRuntimePatch, fullToolCatalog } f
 test('SDK dial in an old deferred window can accept after voice tools are explicitly enabled without rotating history', async () => {
   const root = tempRoot('sdk-dial-continuity-');
   const oldHome = process.env.ESTOMAGO_HOME;
+  const oldIngress = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
+  process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'synthetic-dial-ingress';
   const credentialName = 'ESTOMAGO_TEST_SIREN_TOKEN';
   const oldCredential = process.env[credentialName];
   process.env.ESTOMAGO_HOME = root;
@@ -42,12 +44,13 @@ test('SDK dial in an old deferred window can accept after voice tools are explic
     provider: 'claude-agent-sdk', model: 'claude-opus-4-6', tool_schema_mode: 'deferred', subscription_proxy_url: 'http://127.0.0.1:1' },
     integrations: { siren: { base_url: `http://127.0.0.1:${(siren.address() as any).port}`, credential_ref: credentialName, contract_version: '1.1.1' } }, deployment: { port: 0 } });
   const host = await Host.create({ stateRoot: root, config, logDir: null, bind: '127.0.0.1', port: 0 });
-  let mode: 'seed' | 'missing' | 'enabled' = 'seed';
+  let mode: 'seed' | 'missing' | 'enabled' | 'ready' = 'seed';
   const toolResults: Array<{ mode: string; name: string; value: any }> = [];
   const query = (input: any) => {
     const session = input.options.resume ?? randomUUID();
     seenTurns.push({ resume: input.options.resume ?? null, session });
     const iterator = (async function* () {
+      let stopAfterBatch = false;
       if (!(yield* scriptedSdkInput(input, session, () => {}))) return;
       if (mode === 'missing' || mode === 'enabled') {
         const client = new Client({ name: 'synthetic-sdk', version: '1' });
@@ -56,14 +59,23 @@ test('SDK dial in an old deferred window can accept after voice tools are explic
         const tool = async function* (name: string, args: Record<string, unknown>): AsyncGenerator<any, any> {
           const id = randomUUID(); const sdkName = `mcp__est__${name}`;
           yield { type: 'stream_event', session_id: session, event: { type: 'message_start', message: { id, model: input.options.model } } };
-          yield { type: 'assistant', session_id: session, message: { id, content: [{ type: 'tool_use', id, name: sdkName, input: args }] } };
+          const declaration = { type: 'assistant', session_id: session, message: { id, content: [{ type: 'tool_use', id, name: sdkName, input: args }] } };
+          const earlyMcp = name === 'tool_invoke' && mode === 'enabled';
+          if (!earlyMcp) yield declaration;
           await input.options.hooks.PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', tool_name: sdkName, tool_input: args, tool_use_id: id });
           const permission = await input.options.canUseTool(sdkName, args, { mcpServer: { source: 'sdk', name: 'est' } });
           assert.equal(permission.behavior, 'allow');
-          const result: any = await client.callTool({ name, arguments: args });
+          const response = client.callTool({ name, arguments: args });
+          if (earlyMcp) {
+            await new Promise(resolve => setImmediate(resolve));
+            yield declaration;
+          }
+          const result: any = await response;
           const value = JSON.parse(result.content[0].text);
           toolResults.push({ mode, name, value });
-          await input.options.hooks.PostToolBatch[0].hooks[0]({ hook_event_name: 'PostToolBatch' });
+          const post = await input.options.hooks.PostToolBatch[0].hooks[0]({ hook_event_name: 'PostToolBatch',
+            tool_calls: [{tool_use_id:id, tool_name:sdkName}] });
+          stopAfterBatch = post.continue === false;
           return value;
         };
         try {
@@ -73,13 +85,15 @@ test('SDK dial in an old deferred window can accept after voice tools are explic
             assert.equal(definition.name, 'call_control');
             const result = yield* tool('tool_invoke', { name: 'call_control', definition_id: definition.definition_id, arguments: { action: 'accept_call' } });
             assert.equal(result.state, 'accepted');
-            assert.match(result.note, /文字聊天.*接通后的开场回合/);
+            assert.equal(result.note, '接通了哦和她说说话吧');
+            assert.equal(stopAfterBatch, true);
           }
         } finally { await client.close(); }
       }
+      if (stopAfterBatch) return;
       const id = randomUUID();
       yield { type: 'stream_event', session_id: session, event: { type: 'message_start', message: { id, model: input.options.model } } };
-      yield { type: 'assistant', session_id: session, message: { id, content: [{ type: 'text', text: 'SYNTHETIC_REPLY' }] } };
+      yield { type: 'assistant', session_id: session, message: { id, content: [{ type: 'text', text: mode === 'ready' ? '喂，乔乔。' : 'SYNTHETIC_REPLY' }] } };
       yield { type: 'result', subtype: 'success', session_id: session };
     })();
     return Object.assign(iterator, { close() {}, accountInfo: async () => ({ apiProvider: 'firstParty' }), usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => null });
@@ -116,6 +130,26 @@ test('SDK dial in an old deferred window can accept after voice tools are explic
     assert.equal(host.db.prepare('SELECT count(*) n FROM context_selections').get()?.n, 0);
     assert.equal(host.db.prepare("SELECT count(*) n FROM messages WHERE speaker='owner'").get()?.n, 1);
     assert.equal(toolResults.filter(r => r.name === 'tool_invoke').length, 1);
+    const dialTurn = host.db.prepare('SELECT turn_id FROM program_fact_turns WHERE dedupe_key=?').get('dial:' + second.request_id)!.turn_id;
+    assert.equal(host.db.prepare("SELECT count(*) n FROM messages WHERE turn_id=? AND speaker='assistant'").get(dialTurn)?.n, 0);
+    mode = 'ready';
+    const opening = { conversation_id: 'primary', call_id: 'synthetic-call', turn_id: 'sdk-opening', modality: 'voice_call', text: '',
+      trigger: {kind:'call_opening', event_id:'media-connected', opportunity_id:'opening-once'} };
+    const phone = () => fetch(base + '/v1/chat/stream', { method:'POST', headers: {
+      authorization:'Bearer synthetic-dial-ingress', 'content-type':'application/x-ndjson'}, body:JSON.stringify(opening) });
+    const audio = await phone();
+    assert.equal(audio.status, 200);
+    const frames = (await audio.text()).trim().split('\n').map(line => JSON.parse(line));
+    assert.equal(frames.filter(f => f.type==='delta').map(f => f.text).join(''), '喂，乔乔。');
+    assert.equal(frames.at(-1)?.type,'done');
+    const record = host.db.prepare('SELECT payload_json FROM provider_requests WHERE turn_id=? AND sent_at IS NOT NULL ORDER BY rowid LIMIT 1')
+      .get(frames[0].est_turn_id) as {payload_json:string};
+    const carried = JSON.parse(record.payload_json).messages;
+    assert.ok(carried.some((msg:any) => msg.role==='tool' && JSON.parse(msg.content).note==='接通了哦和她说说话吧'));
+    assert.match(JSON.stringify(carried.at(-1)), /想说就说，想安静就回 \[SILENT\]/);
+    const replay = await phone();
+    assert.equal((await replay.text()).includes('"type":"delta"'), false);
+
     // B3：接听工具轮结束后，下一轮文字请求的 resume 锚连续（拨号轮 → 第一句不重建会话）
     mode = 'seed';
     const after = await fetch(base + '/api/v1/conversations/primary/messages', { method: 'POST', headers, body: JSON.stringify({ content: 'SYNTHETIC_AFTER_CALL', client_message_id: randomUUID() }) });
@@ -127,6 +161,7 @@ test('SDK dial in an old deferred window can accept after voice tools are explic
     await fetch(base + '/api/v1/calls/synthetic-call', { method: 'DELETE', headers });
   } finally {
     await host.stop(); await new Promise<void>(resolve => siren.close(() => resolve()));
+    if (oldIngress === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldIngress;
     if (oldHome === undefined) delete process.env.ESTOMAGO_HOME; else process.env.ESTOMAGO_HOME = oldHome;
     if (oldCredential === undefined) delete process.env[credentialName]; else process.env[credentialName] = oldCredential;
     fs.rmSync(root, { recursive: true, force: true });

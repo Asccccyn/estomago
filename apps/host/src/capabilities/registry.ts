@@ -6,6 +6,7 @@
 import type { Db } from '../db/connection.ts';
 import type { HeartbeatActionKind } from '../../../../packages/contracts/src/heartbeat.ts';
 import type { BackgroundToolQuote, CapabilityOutcome, HostToolSpec, ToolExecContext } from './contracts.ts';
+import { modelListPageDefinition } from './model-list-page.ts';
 
 export type ToolGroup = 'C' | 'D' | 'T';
 
@@ -92,7 +93,9 @@ export class CapabilityRegistry {
     if (typeof descriptor.memoryOnlyAllowed !== 'boolean' || typeof descriptor.silent !== 'boolean') {
       throw new Error(`CAPABILITY_FLAG_INVALID:${id}`);
     }
-    this.caps.set(id, descriptor);
+    // The registry's actual definition factory is also the model-facing list
+    // definition. Old frozen windows apply the same idempotent projection.
+    this.caps.set(id, {...descriptor, definition: () => modelListPageDefinition(descriptor.definition())});
   }
 
   has(id: string): boolean {

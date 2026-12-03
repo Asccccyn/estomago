@@ -3,7 +3,7 @@
 // 验证跨仓真实 HTTP 链：来源元数据透传、月/日聚合、退出来源 400、完整桶直读、Plan DDL/终态、
 // 匿名隐藏星占位与只读防误计数、特殊日期按月查询与深链、独立日记按作者读取。
 import { test, before, after } from 'node:test';
-import { verifyNativeDiaryBatch } from '../helpers/diary-native-provider.ts';
+import { verifyNativeDiaryBatch, verifyNativeModelList } from '../helpers/diary-native-provider.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -28,6 +28,8 @@ import { HeartbeatCards, type HeartbeatSource } from '../../apps/host/src/module
 import { windowCoverage, windowDiaryIds } from '../../apps/host/src/memory-surfacing/window-coverage.ts';
 
 import { HeartbeatRuntime, heartbeatBusinessDate } from '../../apps/host/src/modules/heartbeat/runtime.ts';
+import { PartnerActivity } from '../../apps/host/src/modules/partner-activity/service.ts';
+import { activitySources } from '../../apps/host/src/modules/partner-activity/sources.ts';
 import { MessageService } from '../../apps/host/src/messages/service.ts';
 import { EventService } from '../../apps/host/src/events/service.ts';
 
@@ -204,6 +206,44 @@ after(async () => {
   }
 });
 
+test('较早的星回应提醒从正本原动作经旧窗口工具合同精确读取', {skip:!CAN_RUN_CROSS_REPO}, async t=>{
+  const {db,root}=makeDb();t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  const owner=async(path:string,body:object,key:string)=>{
+    const out=await fetch(sBase+path,{method:'POST',headers:{Authorization:'Bearer '+S_QS_TOKEN,'Content-Type':'application/json','Idempotency-Key':key},body:JSON.stringify(body)});
+    assert.ok(out.ok,await out.clone().text());return out.json() as Promise<any>;
+  };
+  const star=await owner('/api/stars',{content:'合成提醒定位',visibility:'visible'},'exact-star');
+  const ids:string[]=[];
+  for(let i=0;i<13;i++) ids.push((await owner('/api/stars/'+star.id+'/responses',{type:'text',text:'合成独立回复 '+i},'exact-star-reply-'+i)).id);
+  const ws=new WishstarClient({enabled:true,base_url:sBase,web_url:sBase,readonly_token_env:'CROSS_S_RO_TOKEN',jiaming_token_env:'CROSS_S_JM_TOKEN',qiaosheng_token_env:'CROSS_S_QS_TOKEN',upcoming_days:3});
+  db.prepare("UPDATE partner_activity_start SET started_at='2000-01-01'").run();
+  t.mock.timers.enable({apis:['Date'],now:Date.now()+301000});
+  const feed=new PartnerActivity(db,activitySources(db,{stars:ws}));
+  const rows=(await feed.read('jiaming')).rows.filter(r=>r.open?.arguments.star_id===star.id && typeof r.open.arguments.response_id==='string');
+  assert.equal(rows.length,13);assert.equal(new Set(rows.map(r=>r.href)).size,13);
+  const old=rows.find(r=>r.open?.arguments.response_id===ids[0])!;
+  const opened=await feed.open('jiaming',old.receipt);
+  assert.deepEqual(opened?.open?.arguments,{what:'shared',star_id:star.id,response_id:ids[0]});
+  const {tools,registry}=assembleTestTools({db,wishstar:ws});
+  const roomId='star-exact-room',windowId='star-exact-old-window';
+  db.prepare("INSERT INTO conversations(id,created_at) VALUES(?,datetime('now'))").run(roomId);
+  db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE','now','now')").run(windowId,roomId);
+  const historic=registry.currentCatalog().map(spec=>{
+    if(spec.function.name!=='wishstar_read') return spec;
+    const {response_id:_,...properties}=spec.function.parameters.properties as Record<string,unknown>;
+    const {dependencies:__,...params}=spec.function.parameters;
+    return {...spec,function:{...spec.function,description:'读取共享星。',parameters:{...params,properties}}};
+  });
+  freezeWindowTools(db,windowId,historic,'deferred');
+  const ctx={roomId,windowId,turnId:null,requestId:'exact-star-request',toolCallId:'exact-star-tool',activeReviewId:null,purpose:'chat' as const,seenSequence:0,seenMessages:[]};
+  const def=await tools.execute('tool_define',{name:'wishstar_read'},ctx);
+  assert.ok(def.ok&&JSON.stringify(def.output).includes('response_id'));
+  const read=await tools.execute('tool_invoke',{name:'wishstar_read',arguments:opened!.open!.arguments},ctx);
+  assert.ok(read.ok,JSON.stringify(read.output));
+  assert.deepEqual({id:read.output.response.id,text:read.output.response.text},{id:ids[0],text:'合成独立回复 0'});
+  assert.equal(read.output.responses,undefined);
+});
+
 test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/计划操作、隐藏星匿名占位与独立日记', { skip: !CAN_RUN_CROSS_REPO }, async () => {
   const mChat = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' }).withOriginTrigger('chat');
   const mHb = new MariposaClient({ baseUrl: mBase, credentialEnv: 'CROSS_M_TOKEN' }).withOriginTrigger('heartbeat');
@@ -376,7 +416,9 @@ test('E+M+S 真实适配层全链路：日历聚合、来源过滤、完整桶/�
   assert.ok(!starsJson.includes(hiddenStarId), '不得泄露对方隐藏星 ID');
   assert.ok(!starsJson.includes('绝密星星正文'), '不得泄露对方隐藏星正文');
   assert.deepEqual(starsToday.hidden_written, { count: 1, display_text: '这颗星星当前不可见哦' });
-  assert.equal((starsToday.items as Array<{ target: { id: string } }>)[0]!.target.id, mineStarId);
+  // Source pages are ordered by stable star_id; another valid shared star may
+  // precede this private readable target.
+  assert.ok((starsToday.items as Array<{ target: { id: string } }>).some(item=>item.target.id===mineStarId));
 
   const starMineDetail = await getJson(`/api/v1/calendar/stars/mine/${encodeURIComponent(mineStarId)}`);
   assert.equal(starMineDetail.content, '宿主用户自己的星');
@@ -1153,4 +1195,194 @@ test('历史 hold 归因贯通真实工具分发、M 领域回执及关联纠错
     assert.equal(origin.get(id)!.origin_trigger, expected, scenario);
   }
   assert.equal(auditAndBackfillOriginTriggers({ ...opts, apply: true }).mariposa_plans!.applied, 0);
+});
+
+test('同一 HTTP 回合后续卡面按当前源许可投影，真实交付账本不重复结算', {skip:!CAN_RUN_CROSS_REPO}, async()=>{
+  const reader=new MariposaClient({baseUrl:mBase,credentialEnv:'CROSS_M_TOKEN'});
+  const sources=new Map<string,{revision:number;body:string}>();
+  for(let i=0;i<12;i++) {
+    const body='合成同回合正文 '+i;
+    const created=await reader.diaryWrite('create',{original_title:'同回合验证',text:body},'same-round-seed-'+i,true);
+    assert.ok(created.ok);sources.set(String(created.result.memory_id),{revision:1,body});
+  }
+  for(const change of ['unchanged','edit','delete','late-edit'] as const) {
+    const root=tempRoot('card-replay-dispatch-');writeApprovedIdentity(root);
+    const originalFetch=globalThis.fetch;
+    let local:Host|undefined,target='',marker='',firstRequest='',released=false,modified=false,lateRead=false,acquires=0;
+    const id='draw-replay-'+change,other='read-replay-'+change;
+    const wire:Array<{card:string;other:boolean}>=[];
+    const edit=async()=>{
+      const entry=sources.get(target)!;const replacement='修订合成正文 '+change;
+      const out=await reader.diaryWrite('update',{memory_id:target,expected_version:entry.revision,text:replacement},id+'-edit',true);
+      assert.ok(out.ok);sources.set(target,{revision:entry.revision+1,body:replacement});modified=true;
+    };
+    try {
+      const runner=new OpenRouterRunner({providerOnly:['anthropic'],allowFallbacks:false,requireParameters:true,retryMax:0},async payload=>{
+        const messages=payload.messages as Array<any>;
+        const frame=messages.find(m=>m.tool_call_id===id),more=messages.some(m=>m.tool_call_id===other);
+        wire.push({card:JSON.stringify(frame?.content??''),other:more});
+        if(!frame) {
+          // Fix the isolated deck from real published objects; the production
+          // claim/read/acquire/dispatch chain remains intact.
+          const active=local!.db.prepare("SELECT id FROM turns WHERE state='running' ORDER BY rowid DESC LIMIT 1").get();
+          const refs=[...sources].slice(0,10).map(([memoryId,value]):HeartbeatSource=>({kind:'diary',namespace:'mariposa',id:memoryId,
+            identity:'mariposa:diary:'+memoryId,revision:value.revision,permissionScope:'primary'}));
+          assert.equal(new HeartbeatCards(local!.db).beginChat({turnId:String(active?.id),conversationId:'primary',
+            businessDate:heartbeatBusinessDate(),candidates:refs})?.mode,'draw');
+        }
+        const tool=(callId:string,name:string,args:object)=>({tool_calls:[{index:0,id:callId,type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+        const delta=more?{content:'合成验证完成'}:frame?tool(other,'diary_read',{action:'list',author:'qiaosheng',include_read:true}):tool(id,'heartbeat_draw',{card_number:1});
+        return {status:200,headers:new Headers(),body:Readable.from([
+          'data: '+JSON.stringify({id:'card-replay-'+wire.length,choices:[{delta}]})+'\n\n',
+          'data: '+JSON.stringify({choices:[{delta:{},finish_reason:more?'stop':'tool_calls'}],usage:{prompt_tokens:20,completion_tokens:3}})+'\n\n','data: [DONE]\n\n'])};
+      });
+      const ready=readyRuntimePatch();local=await Host.create({stateRoot:root,bind:'127.0.0.1',port:0,logDir:null,runnerOverride:runner,
+        config:buildConfig({...ready,runtime:{...ready.runtime,provider:'mock',tool_schema_mode:'direct'},openrouter:{model:'anthropic/claude-fixture'},integrations:{mariposa:{base_url:mBase,credential_ref:'CROSS_M_TOKEN'}}})});
+      makeFixtureToolsResident(local.db,['heartbeat_draw','diary_read']);await local.start();
+      globalThis.fetch=async(input,options)=>{
+        const response=await originalFetch(input,options),url=String(input);
+        if(url.startsWith(mBase)&&url.includes('diary_dispatch=1')&&response.ok) {
+          const args=JSON.parse(String(options?.body??'{}')).arguments;
+          if(args?.action==='acquire')acquires++;
+          if(!released&&args?.action==='release'&&local!.db.prepare('SELECT state FROM heartbeat_draw_operations WHERE operation_id=?').get(id)?.state==='delivered') {
+            assert.equal((await response.clone().json()).data?.phase,'released');released=true;
+            target=args.memory_id;marker=sources.get(target)!.body;
+            firstRequest=String(local!.db.prepare('SELECT provider_request_id FROM heartbeat_draw_operations WHERE operation_id=?').get(id)?.provider_request_id);
+            if(change==='edit')await edit();
+            if(change==='delete') {assert.ok((await reader.diaryWrite('delete',{memory_id:target},id+'-delete',true)).ok);sources.delete(target);modified=true;}
+          }
+        }
+        if(change==='late-edit'&&released&&!lateRead&&url.startsWith(mBase)&&url.includes('/memory.diary.get')&&!url.includes('diary_dispatch=1')&&response.ok) {
+          const args=JSON.parse(String(options?.body??'{}')).arguments;
+          if(args?.memory_id===target&&!args.mark_read) {lateRead=true;await edit();}
+        }
+        return response;
+      };
+      const input=local.messages.submitUserMessageWithTurn({conversationId:'primary',content:'抽卡后读日记目录',clientMessageId:id});
+      local.supervisor.enqueue(input.turnId);await local.supervisor.waitIdle();
+      assert.ok(released&&marker&&firstRequest);
+      const stored=local.db.prepare('SELECT state,provider_request_id,delivered_at FROM heartbeat_draw_operations WHERE operation_id=?').get(id);
+      assert.equal(stored?.state,'delivered');assert.equal(stored?.provider_request_id,firstRequest);assert.ok(stored?.delivered_at);
+      assert.ok(wire[1]?.card.includes(marker));
+      if(change==='late-edit') {assert.ok(lateRead&&modified);assert.equal(wire.length,2);}
+      else {
+        assert.equal(wire.length,3);assert.ok(wire[2]?.other);
+        if(change==='unchanged') {assert.ok(wire[2]?.card.includes(marker));assert.equal(acquires,2);}
+        else {assert.ok(modified);assert.ok(wire[2]?.card.includes('heartbeat_card_reference'));assert.ok(!wire[2]?.card.includes(marker));}
+      }
+    } finally {globalThis.fetch=originalFetch;await local?.stop();fs.rmSync(root,{recursive:true,force:true});}
+  }
+});
+
+test('公开星启用后的精确动作时间与五分钟门槛', {skip:!CAN_RUN_CROSS_REPO},async t=>{
+  const {db,root}=makeDb();t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  const ws=new WishstarClient({enabled:true,base_url:sBase,web_url:sBase,readonly_token_env:'CROSS_S_RO_TOKEN',jiaming_token_env:'CROSS_S_JM_TOKEN',qiaosheng_token_env:'CROSS_S_QS_TOKEN',upcoming_days:3});
+  const started=Date.parse(String(db.prepare('SELECT started_at FROM partner_activity_start').get()?.started_at));
+  await new Promise(r=>setTimeout(r,3));const before=Date.now();
+  const result=await ws.forward('POST','/api/stars',{content:'合成时钟',visibility:'visible'},'precise-clock-create');
+  assert.equal(result.status,200);
+  const event=(await ws.partnerActivity(true,null,AbortSignal.timeout(2000))).body.items.find((row:any)=>row.star_id===result.body.id);
+  const stamp=Date.parse(event.created_at);assert.ok(before>=started&&stamp>=before);
+  const store=new PartnerActivity(db,activitySources(db,{stars:ws}));const key='star:'+event.id;
+  t.mock.timers.enable({apis:['Date'],now:stamp+299999});
+  assert.equal((await store.read('qiaosheng')).rows.some(r=>r.key===key),false);
+  t.mock.timers.setTime(stamp+300000);
+  const eligible=(await store.read('qiaosheng')).rows.find(r=>r.key===key);
+  assert.ok(eligible?.hintPending);
+  assert.equal(db.prepare('SELECT notice_policy FROM partner_activity_delivery WHERE viewer=? AND item_key=?').get('qiaosheng',key)?.notice_policy,'normal');
+});
+
+test('实际模型请求：共享星目录仅按整条显式翻页，原工具和 tool_invoke 共用合同', {skip:!CAN_RUN_CROSS_REPO},async t=>{
+  const auth={Authorization:'Bearer '+S_QS_TOKEN,'Content-Type':'application/json'};
+  const make=async(i:number)=>{
+    const res=await fetch(sBase+'/api/stars',{method:'POST',headers:{...auth,'Idempotency-Key':'model-list-star-'+i},
+      body:JSON.stringify({content:'分页实测 '+i+' '+'星'.repeat(1850),visibility:'visible'})});
+    assert.equal(res.status,200,await res.clone().text());return await res.json() as {id:string;content:string};
+  };
+  const created=await Promise.all(Array.from({length:7},(_,i)=>make(i)));
+  const all=await fetch(sBase+'/api/stars/shared',{headers:{Authorization:'Bearer '+S_JM_TOKEN}});
+  const expected=(await all.json()).items as {id:string;content:string}[];
+  const root=tempRoot('model-list-real-wire-');writeApprovedIdentity(root);
+  type Wire = {role:string;tool_call_id?:string;content:unknown};
+  const pages:Record<string,any>[]=[];const accepted=new Set<string>();
+  let sawSchema=false;let sends=0;
+  const runner=new OpenRouterRunner({providerOnly:['anthropic'],allowFallbacks:false,requireParameters:true,retryMax:0},async payload=>{
+    sends++;
+    const wire=payload.messages as Wire[];
+    const catalog=payload.tools as Array<{function:{name:string;parameters:{properties?:Record<string,unknown>}}}>;
+    sawSchema ||= catalog.some(spec=>spec.function.name==='wishstar_read'&&!!spec.function.parameters.properties?.page_cursor);
+    for(const row of wire) if(row.tool_call_id?.startsWith('page-wire-')&&!accepted.has(row.tool_call_id)){
+      accepted.add(row.tool_call_id);pages.push(JSON.parse(String(row.content)));
+    }
+    let call:{name:string;args:object}|null;
+    if(!pages.length)call={name:'wishstar_read',args:{what:'shared'}};
+    else if(pages.at(-1)!.next_list_page){
+      const next=pages.at(-1)!.next_list_page;
+      // Pure delivered direct windows may activate a native name; concurrent
+      // fixed-direct work exposes tool_invoke. Both use the same continuation.
+      call=catalog.some(spec=>spec.function.name==='tool_invoke')
+        ? {name:'tool_invoke',args:next}:{name:next.name,args:next.arguments};
+    }else call=null;
+    assert.ok(sends<=9,'explicit page iteration converged');
+    const delta=call?{tool_calls:[{index:0,id:'page-wire-'+sends,type:'function',
+      function:{name:call.name,arguments:JSON.stringify(call.args)}}]}:{content:'分页验证完毕'};
+    return {status:200,headers:new Headers(),body:Readable.from([
+      'data: '+JSON.stringify({id:'page-fixture-'+sends,choices:[{delta}]})+'\n\n',
+      'data: '+JSON.stringify({choices:[{delta:{},finish_reason:call?'tool_calls':'stop'}],usage:{prompt_tokens:100,completion_tokens:5,total_tokens:105}})+'\n\n',
+      'data: [DONE]\n\n',
+    ])};
+  });
+  const ready=readyRuntimePatch();
+  const local=await Host.create({stateRoot:root,logDir:null,bind:'127.0.0.1',port:0,runnerOverride:runner,
+    config:buildConfig({...ready,runtime:{...ready.runtime,provider:'mock',tool_schema_mode:'direct'},openrouter:{model:'anthropic/claude-fixture'},
+      wishstar:{enabled:true,base_url:sBase,web_url:sBase,readonly_token_env:'CROSS_S_RO_TOKEN',jiaming_token_env:'CROSS_S_JM_TOKEN',qiaosheng_token_env:'CROSS_S_QS_TOKEN',upcoming_days:3}})});
+  t.after(async()=>{await local.stop();fs.rmSync(root,{recursive:true,force:true});});
+  makeFixtureToolsResident(local.db,['wishstar_read']);
+  const turn=local.messages.submitUserMessageWithTurn({conversationId:'primary',content:'分页读取合成共享星',clientMessageId:'model-list-wire'});
+  local.supervisor.enqueue(turn.turnId);await local.supervisor.waitIdle();
+  assert.equal(local.db.prepare('SELECT state FROM turns WHERE id=?').get(turn.turnId)?.state,'completed');
+  assert.ok(sawSchema&&pages.length>=2&&sends===pages.length+1);
+  assert.ok(pages.every(page=>Array.isArray(page.items)&&Buffer.byteLength(JSON.stringify(page),'utf8')<=24576));
+  const picked=pages.flatMap(page=>page.items.map((item:any)=>({id:item.id,content:item.content})));
+  assert.deepEqual(picked,expected.map(item=>({id:item.id,content:item.content})));
+  assert.equal(new Set(picked.map(item=>item.id)).size,expected.length);
+  await verifyNativeModelList(sBase,picked);
+
+  // Same real projection through the deferred path: changed source makes the
+  // outstanding cursor stale instead of serving cached old text.
+  const {db,root:dbRoot}=makeDb();t.after(()=>{db.close();fs.rmSync(dbRoot,{recursive:true,force:true});});
+  const ws=new WishstarClient({enabled:true,base_url:sBase,web_url:sBase,readonly_token_env:'CROSS_S_RO_TOKEN',jiaming_token_env:'CROSS_S_JM_TOKEN',qiaosheng_token_env:'CROSS_S_QS_TOKEN',upcoming_days:3});
+  const {tools,registry}=assembleTestTools({db,wishstar:ws});
+  const roomId='page-room',windowId='page-deferred';
+  db.prepare("INSERT INTO conversations(id,created_at) VALUES(?,datetime('now'))").run(roomId);
+  db.prepare("INSERT INTO windows(id,conversation_id,status,created_at,updated_at) VALUES(?,?,'ACTIVE','now','now')").run(windowId,roomId);
+  freezeWindowTools(db,windowId,registry.currentCatalog(),'deferred');
+  const ctx={roomId,windowId,turnId:null,requestId:'page-d',toolCallId:'page-d-one',activeReviewId:null,purpose:'chat' as const,seenSequence:0,seenMessages:[]};
+  const first=await tools.execute('tool_invoke',{name:'wishstar_read',arguments:{what:'shared'}},ctx);
+  assert.ok(first.ok&&first.output.next_list_page);
+  const edited=await fetch(sBase+'/api/stars/'+created[0]!.id,{method:'PATCH',headers:auth,body:JSON.stringify({content:'改稿后正文'})});
+  assert.equal(edited.status,200);
+  const stale=await tools.execute('tool_invoke',first.output.next_list_page,ctx);
+  assert.equal(stale.ok,false);assert.equal(stale.output.error_code,'MODEL_LIST_CURSOR_STALE');
+  const target=created[1]!.id;
+  const responses:{id:string;text:string}[]=[];
+  for(let i=0;i<12;i++){
+    const res=await fetch(sBase+'/api/stars/'+target+'/responses',{method:'POST',headers:{...auth,'Idempotency-Key':'model-list-response-'+i},
+      body:JSON.stringify({type:'text',text:'第'+i+'条'+'\u0001'.repeat(980)})});
+    assert.equal(res.status,200,await res.clone().text());responses.push(await res.json());
+  }
+  const received:{id:string;text:string}[]=[];
+  let details=await tools.execute('tool_invoke',{name:'wishstar_read',arguments:{what:'shared',star_id:target}},ctx);
+  let responsePages=0;
+  while(true){
+    assert.ok(details.ok,JSON.stringify(details.output).slice(0,300));
+    received.push(...details.output.responses.map((r:any)=>({id:r.id,text:r.text})));
+    responsePages++;
+    if(!details.output.next_list_page)break;
+    details=await tools.execute('tool_invoke',details.output.next_list_page,ctx);
+  }
+  assert.ok(responsePages>1);
+  assert.deepEqual(received,responses.map(r=>({id:r.id,text:r.text})));
+  console.log("OBS model-list",JSON.stringify({pages:pages.length,source:expected.length,visible:picked.length,explicitCalls:sends-1,
+    stale:stale.output.error_code,responsePages,responseItems:received.length}));
 });

@@ -4,6 +4,7 @@ import { toolCapability } from '../../capabilities/domain-factory.ts';
 import type { CapabilityRegistry } from '../../capabilities/registry.ts';
 import type { AntinomyClient } from '../../integrations/antinomy/client.ts';
 import { select } from '../../runtime/model-results.ts';
+import { readingMessageTarget } from '../../capabilities/activity-target-schema.ts';
 
 type Data = Record<string, unknown>;
 type ReadingTool = {
@@ -101,8 +102,8 @@ const TOOLS: ReadingTool[] = [
   },
   {
     name: 'reading_get_thread', remote: 'get_thread_messages', label: '读一条共读讨论',
-    description: '读一条划线讨论的最近消息。要继续读更早的消息，用本页第一条消息的 ID。要正式回复乔乔时，找出那条待回复消息的 ID。',
-    fields: { thread_id, before_message_id: id('可选，读取此消息之前的消息。') },
+    description: '读一条划线讨论或读后感的最近消息。带 message_id 时精确读那条消息（例如动态回执的目标）；翻更早的消息用 before_message_id，两者不要同时填。要正式回复乔乔时，找出那条待回复消息的 ID。',
+    fields: { thread_id, before_message_id: id('可选，读取此消息之前的消息。'), message_id: readingMessageTarget },
     required: ['thread_id'], defaults: { limit: 10 },
     view: messageView,
   },

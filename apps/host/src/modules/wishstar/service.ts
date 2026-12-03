@@ -101,7 +101,9 @@ export class WishstarService {
       wishstar_notifications: { method: 'POST', path: '/api/notifications/consume', write: true },
       wishstar_requests: { method: 'GET', path: '/api/requests', write: false },
       wishstar_bottle: {method:'GET',path:'/api/bottles/counts',write:false},
-      wishstar_shared_detail: { method: 'GET', path: '/api/stars/shared/' + encodeURIComponent(String(args.star_id)), write: false },
+      wishstar_shared_detail: { method: 'GET', path: '/api/stars/shared/' + encodeURIComponent(String(args.star_id)) + '?model_page=true'
+        + (args.response_after ? '&response_after=' + encodeURIComponent(String(args.response_after)) : ''), write: false },
+      wishstar_shared_response: { method: 'GET', path: '/api/stars/shared/' + encodeURIComponent(String(args.star_id)) + '/responses/' + encodeURIComponent(String(args.response_id)), write: false },
       wishstar_shared_stars: { method: 'GET', path: '/api/stars/shared', write: false },
     };
     const call = calls[name];
@@ -142,6 +144,14 @@ export class WishstarService {
     }
     if (r.status === 0 || r.status === 503) return { ok: false, output: { error_code: 'WISHSTAR_UNAVAILABLE', detail: String((r.body as { detail?: string }).detail ?? '许愿星服务不可用') } };
     if (r.status >= 400) return { ok: false, output: { error_code: `WISHSTAR_${r.status}`, detail: JSON.stringify(r.body).slice(0, 300) } };
+    if (name === 'wishstar_shared_response' && (r.body.star_id !== args.star_id
+      || (r.body.response as {id?:unknown} | undefined)?.id !== args.response_id)) {
+      return { ok: false, output: { error_code: 'WISHSTAR_RESPONSE_CONTRACT_MISMATCH' } };
+    }
+    if (name === 'wishstar_shared_detail' && (r.body.model_page !== true
+      || (args.response_after ? r.body.star_id : r.body.id) !== args.star_id
+      || !Array.isArray(r.body.responses))) return { ok: false, output: { error_code: 'WISHSTAR_RESPONSE_CONTRACT_MISMATCH',
+        detail: '星星正本未确认当前分页合同，请稍后重读。' } };
     if (name === 'wishstar_request_star' && ctx.recordHeartbeatReceipt && ctx.toolCallId) {
       const { id, requester_id, owner_id, status, requested_at } = r.body;
       if (r.status < 200 || r.status >= 300 || typeof id !== 'string' || !id || id.length > 128

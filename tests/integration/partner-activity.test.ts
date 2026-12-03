@@ -14,6 +14,49 @@ import {migrate} from '../../apps/host/src/db/migrations.ts';
 import {sha256Hex} from '../../apps/host/src/util/id.ts';
 import {ActivitySourceUnavailable,PartnerActivity} from '../../apps/host/src/modules/partner-activity/service.ts';
 
+test('legacy second-only star actions wait out the full uncertainty and preserve historical policy',async t=>{
+  const root=tempRoot('activity-legacy-clock-');const db=openDatabase(root);migrate(db,sha256Hex);
+  t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  db.prepare('UPDATE partner_activity_start SET started_at=?').run('2001-01-01T00:00:00.250Z');
+  const action=(key:string,at:string)=>({key:'star:'+key,revision:'created',label:key,href:'/',open:null,
+    at,checksBeforeDelivery:true,legacySecondPrecision:true});
+  const before=action('ambiguous','2001-01-01T00:00:00Z'),after=action('after','2001-01-01T00:00:01Z');
+  const store=new PartnerActivity(db,[{name:'stars',namespaces:['star'],async list(){return [before,after]}}]);
+  t.mock.timers.enable({apis:['Date'],now:Date.parse(after.at)+300000});
+  const early=(await store.read('jiaming')).rows;
+  assert.equal(early.some(r=>r.key===after.key),false);
+  assert.equal(early.find(r=>r.key===before.key)?.hintPending,false);
+  t.mock.timers.setTime(Date.parse(after.at)+301000);
+  assert.equal((await store.read('jiaming')).rows.find(r=>r.key===after.key)?.hintPending,true);
+  assert.equal(db.prepare('SELECT notice_policy FROM partner_activity_delivery WHERE viewer=? AND item_key=?').get('jiaming',before.key)?.notice_policy,'historical');
+});
+
+test('star pending reminders reconcile by source order even when an older page arrives late',async t=>{
+  const root=tempRoot('activity-source-order-'); const db=openDatabase(root); migrate(db,sha256Hex);
+  t.after(()=>{db.close();fs.rmSync(root,{recursive:true,force:true});});
+  db.prepare('UPDATE partner_activity_start SET started_at=?').run('2000-01-01');
+  const at='2001-01-01T00:00:00Z';
+  const action=(key:string,sourceOrder:number,remindAgain:boolean)=>({key:'star:'+key,revision:'created',label:key,href:'/',open:null,
+    at,checksBeforeDelivery:true,group:'star-source:one',sourceOrder,remindAgain});
+  const first=action('z-first',1,false), again=action('a-again',2,true), later=action('b-later',3,true);
+  let source=[again];
+  const store=new PartnerActivity(db,[{name:'stars',namespaces:['star'],async list(){return source}}]);
+  const fresh=(await store.read('jiaming')).rows[0]!;
+  assert.equal(fresh.key,again.key);
+  source=[first]; // old pages do not recreate an already coalesced pending action
+  assert.equal((await store.read('jiaming')).rows.length,0);
+  source=[first,again];
+  assert.deepEqual((await store.read('jiaming')).rows.map(r=>r.receipt),[fresh.receipt]);
+  store.confirmHints('jiaming',[fresh.receipt]);
+  const opened=await store.open('jiaming',fresh.receipt);
+  assert.ok(opened); store.confirmOpen('jiaming',fresh.receipt,opened.detailReceipt);
+  source=[later,first,again];
+  const final=(await store.read('jiaming')).rows;
+  assert.equal(final.find(r=>r.key===again.key)?.receipt,fresh.receipt);
+  assert.equal(final.find(r=>r.key===again.key)?.pending,false);
+  assert.deepEqual(final.filter(r=>r.hintPending).map(r=>r.key),[later.key]);
+});
+
 test('双方原保存入口遵循五分钟等待，普通修订保留提醒回执，网页与模型分别确认',async t => {
   const root=tempRoot('partner-activity-');
   writeApprovedIdentity(root);

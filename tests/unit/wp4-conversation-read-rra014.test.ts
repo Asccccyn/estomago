@@ -109,28 +109,17 @@ test('RRA014 RED→FIX：预算受限锚点页——锚点可达（不再被前�
   } finally { c.db.close(); }
 });
 
-test('RRA014 RED→FIX：分片预算按转义后真实 JSON 字节（≤16000）', async () => {
+test('RRA014 RED→FIX：真实 JSON 字节超过软预算时整条顺延', async () => {
   const c = makeExecutor(tempRoot('rra14-bytes-'));
   try {
-    seed(c, 'm1', '\u0001'.repeat(4000), 1);
-    const r = await c.executor.execute('conversation_read', { from_sequence: 1, to_sequence: 1 }, CTX);
-    assert.equal(r.ok, true);
-    const bytes = Buffer.byteLength(JSON.stringify(r.output), 'utf8');
-    assert.ok(bytes <= 16000, `完整输出 JSON ${bytes}B 超 16000（转义后真实字节口径）`);
-    // 翻尽分片链，拼回逐字一致
-    const pieces: string[] = [(r.output.entries[0] as { text: string }).text];
-    let cur = (r.output as Page).next_cursor;
-    let guard = 0;
-    while (cur && guard < 40) {
-      guard++;
-      const p = await c.executor.execute('conversation_read', { cursor: cur }, CTX);
-      assert.equal(p.ok, true);
-      const out2 = p.output as Page;
-      if (!out2.entries?.length) break; // 分片链尽后的方向终止空页（无 next_cursor）
-      pieces.push((out2.entries[0] as { text: string }).text);
-      cur = out2.next_cursor;
-    }
-    assert.equal(pieces.join(''), '\u0001'.repeat(4000), '控制字符分片拼回逐字一致');
+    const control = '\u0001'.repeat(4000);
+    seed(c, 'm1', '头'.repeat(2000), 1);
+    seed(c, 'm2', control, 2);
+    const r = await allPages(c, { from_sequence: 1, to_sequence: 2 });
+    const rows = r.rows as Array<{seq:number;text:string;fragment?:unknown}>;
+    assert.deepEqual(rows.map(x=>x.text), ['头'.repeat(2000),control]);
+    assert.equal(r.pages.length, 2);
+    assert.ok(rows.every(x=>x.fragment===undefined));
   } finally { c.db.close(); }
 });
 
@@ -172,39 +161,24 @@ test('RRA014-2 字节单口径：older 在 4000 ASCII 行上必须前进（不�
   } finally { c.db.close(); }
 });
 
-test('RRA014-2 超限控制字符：全部页 ≤16000、片区间首尾相接、逐字拼回', async () => {
+test('RRA014-2 超限控制字符单条完整，下一条顺延', async () => {
   const c = makeExecutor(tempRoot('rra14b2e-'));
   try {
     const expected = '\u0001'.repeat(10000);
     seed(c, 'm1', expected, 1);
-    const rows: Array<{ text: string; fragment: { start_char: number; end_char: number } }> = [];
-    const bytes: number[] = [];
-    let args: Record<string, unknown> = { from_sequence: 1, to_sequence: 1 };
-    for (let i = 0; i < 30; i++) {
-      const r = await c.executor.execute('conversation_read', args, CTX);
-      assert.equal(r.ok, true);
-      const b = Buffer.byteLength(JSON.stringify(r.output), 'utf8');
-      bytes.push(b);
-      assert.ok(b <= 16000, `第 ${i + 1} 页 ${b}B 超 16000`);
-      rows.push(...(r.output.entries as typeof rows));
-      if (!r.output.next_cursor) break;
-      args = { cursor: r.output.next_cursor };
-      assert.ok(i < 29, '必须收敛');
-    }
-    assert.equal(rows.map((x) => x.text).join(''), expected, '逐字拼回');
-    let pos = 0;
-    for (const x of rows) {
-      assert.equal(x.fragment.start_char, pos, '片区间首尾相接');
-      pos = x.fragment.end_char;
-    }
-    assert.equal(pos, 10000);
+    seed(c, 'm2', '尾条', 2);
+    const r = await allPages(c, {from_sequence:1,to_sequence:2});
+    assert.deepEqual((r.rows as Array<{seq:number;text:string}>).map(r=>r.text),[expected,'尾条']);
+    assert.equal(r.pages.length,2);
+    assert.ok(Buffer.byteLength(JSON.stringify(r.pages[0]),'utf8')>24_576);
+    assert.ok((r.rows as Array<{fragment?:unknown}>).every(r=>r.fragment===undefined));
   } finally { c.db.close(); }
 });
 
-test('RRA014-2 对照：两条 2995 中文整行分页各自整条交付（顺延不碎片化）', async () => {
+test('RRA014-2 对照：两条 5005 中文整行分页各自整条交付（顺延不碎片化）', async () => {
   const c = makeExecutor(tempRoot('rra14b2d-'));
   try {
-    const bodies = ['row1:' + '中'.repeat(2990), 'row2:' + '中'.repeat(2990)];
+    const bodies = ['row1:' + '中'.repeat(5000), 'row2:' + '中'.repeat(5000)];
     bodies.forEach((v, i) => seed(c, `m${i + 1}`, v, i + 1));
     const r = await c.executor.execute('conversation_read', { from_sequence: 1, to_sequence: 2 }, CTX);
     const r2 = await c.executor.execute('conversation_read', { cursor: r.output.next_cursor }, CTX);

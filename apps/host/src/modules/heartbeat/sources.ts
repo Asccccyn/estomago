@@ -35,6 +35,8 @@ export function resolveHeartbeatSpeech(messages: Pick<MessageService, 'getMessag
 export type SourceStatus = 'deleted' | 'not_found' | 'forbidden' | 'revision_unavailable' | 'unavailable';
 export type CardPayload = {
   status: 'available'; text: string; assetIds: string[]; imageIds: string[]; voiceTranscriptRevision?: string;
+  /** A first-response candidate gains its current nested source revision at bind. */
+  boundRevision?: string;
 } | { status: SourceStatus };
 type ContentItem = {
   id: string;
@@ -51,6 +53,7 @@ type ContentItem = {
   messages?: Array<{ message_id: string; revision: number }>;
   reference?: unknown;
 };
+type ContentRead = { status: 'available'; item: ContentItem } | { status: SourceStatus };
 type LocalSource = Extract<HeartbeatSource['kind'], 'album' | 'archive' | 'moments' | 'reserved_note'>;
 type MemorySource = { memory_id: string; version: number; text: string; original_title?: string };
 type SharedStar = { id: string; content: string; author_name?: string; note?: string; state: 'SHARED' };
@@ -203,9 +206,10 @@ export class HeartbeatSources {
       const maxBytes = heartbeatCardByteLimit(source.kind);
       if (payload?.status === 'available' && (payload.text.trim() || payload.imageIds.length)
         && Buffer.byteLength(payload.text) <= maxBytes && payload.imageIds.length <= 4) {
-        chosen.push(payload.voiceTranscriptRevision
-          ? { ...source, selection: { ...source.selection, voiceTranscriptRevision: payload.voiceTranscriptRevision } }
-          : source);
+        chosen.push({ ...source,
+          ...(payload.boundRevision ? { revision: payload.boundRevision } : {}),
+          ...(payload.voiceTranscriptRevision ? { selection: { ...source.selection, voiceTranscriptRevision: payload.voiceTranscriptRevision } } : {}),
+        });
       }
     }
     return chosen;
@@ -307,18 +311,10 @@ export class HeartbeatSources {
     }
     if (source.namespace !== 'content' || source.kind === 'wishstar' || source.kind === 'memory' || source.kind === 'diary') return { status: 'unavailable' };
     if (!this.content) return { status: 'unavailable' };
-    const base = ROUTES[source.kind] + '/' + encodeURIComponent(source.id);
     try {
-      const response = await contentForward(this.content, { method: 'GET', path: base, actor, signal });
-      if (response.status === 401 || response.status === 403) return { status: 'forbidden' };
-      if (response.status === 410) return { status: 'deleted' };
-      if (response.status === 404 && !response.bodyFailed) {
-        const code = (response.body as { error?: { code?: string } }).error?.code;
-        return { status: code === 'revision_unavailable' ? 'revision_unavailable' : 'not_found' };
-      }
-      if (response.status !== 200 || response.bodyFailed) return { status: 'unavailable' };
-      const item = response.body as ContentItem;
-      if (item.deleted) return { status: 'deleted' };
+      const read = await this.readContent(source.kind, source.id, actor, signal);
+      if (read.status !== 'available') return read;
+      const item = read.item;
       // A photo and a sticker can refer to the same asset but membership
       // grants are distinct. Only the two admitted photo collections qualify.
       if (source.kind === 'album' && item.kind !== 'important_photos' && item.kind !== 'chat_screenshots') return { status: 'forbidden' };
@@ -326,15 +322,40 @@ export class HeartbeatSources {
       if (source.kind === 'moments' && source.replay) {
         const projection = readHeartbeatProjection(item.reference);
         const replay = projection?.conversationId === conversationId ? this.firstReservedReplay(projection) : null;
-        if (item.id !== source.id || !replay || !projection
-          || (typeof source.revision === 'number' ? projection.version !== source.revision || !replay.legacyExact : replay.revision !== source.revision)) {
+        if (item.id !== source.id || !replay || !projection || replay.original.namespace !== 'content'
+          || replay.original.permissionScope !== conversationId) return { status: 'revision_unavailable' };
+        const legacy = typeof source.revision === 'number' ? projection.version === source.revision && replay.legacyExact : replay.revision === source.revision;
+        const prefix = `${replay.revision}:v2:`;
+        const bound = typeof source.revision === 'string' && source.revision.startsWith(prefix)
+          && /^[a-f0-9]{64}$/.test(source.revision.slice(prefix.length));
+        if (!legacy && !bound) {
           return { status: 'revision_unavailable' };
         }
         await lockRelatedSource?.(replay.original);
-        const letter = await this.resolve(replay.original, conversationId, signal, actor, phase);
+        let letter: CardPayload;
+        let boundRevision: string | undefined;
+        if (bound || phase === 'bind' && source.revision === replay.revision) {
+          // The projection fixes which letter and which independent response
+          // were published, not the letter revision for every future deck.
+          // On new bind read the current letter once; at dispatch the very
+          // same read (under the existing related-source lock) must still
+          // match the bound revision, including a verified voice projection.
+          const current = await this.readContent('reserved_note', replay.original.id, actor, signal);
+          if (current.status !== 'available') return current;
+          if (current.item.id !== replay.original.id || !Number.isSafeInteger(current.item.revision)) return { status: 'revision_unavailable' };
+          letter = this.contentPayload(replay.original, current.item, actor, 'bind');
+          if (letter.status !== 'available') return letter;
+          boundRevision = prefix + sha256Hex(JSON.stringify([current.item.revision, letter.voiceTranscriptRevision ?? null]));
+          if (bound && phase !== 'history' && source.revision !== boundRevision) return { status: 'revision_unavailable' };
+        } else {
+          // Existing prepared cards keep their original exact-version check;
+          // only a newly enumerated candidate may bind a newer revision.
+          letter = await this.resolve(replay.original, conversationId, signal, actor, phase);
+        }
         if (letter.status !== 'available') return letter;
-        return this.payload(['先前留下的话', letter.text, ...replay.replies.map(reply => 'char：' + reply.text)].join('\n\n'),
+        const result = this.payload(['先前留下的话', letter.text, ...replay.replies.map(reply => 'char：' + reply.text)].join('\n\n'),
           [...letter.assetIds, ...replay.replies.flatMap(reply => reply.assetIds)]);
+        return result.status === 'available' && phase === 'bind' && boundRevision ? { ...result, boundRevision } : result;
       }
       if (item.id !== source.id || phase !== 'history' && item.revision !== source.revision) return { status: 'revision_unavailable' };
       if (source.kind === 'archive') {
@@ -351,15 +372,33 @@ export class HeartbeatSources {
         }).join('\n');
         return this.payload(text, rows.flatMap(row => row.attachments?.map(attachment => attachment.asset_id) ?? []));
       }
-      const text = [item.title, item.body ?? item.caption].filter(Boolean).join('\n\n');
-      // Content's own read authorizes the fixed attachment relationship.
-      // Only the model path also needs a frozen, verified voice projection.
-      const voice = actor === 'jiaming' && (source.kind === 'moments' || source.kind === 'reserved_note')
-        ? { conversationId, expectedRevision: source.selection?.voiceTranscriptRevision, phase: phase === 'bind' ? 'bind' as const : 'resolve' as const } : undefined;
-      return this.payload(text, item.asset_id ? [item.asset_id] : item.asset_ids ?? [], voice);
+      return this.contentPayload(source, item, actor, phase);
     } catch {
       return { status: 'unavailable' };
     }
+  }
+
+  private async readContent(kind: LocalSource, id: string, actor: SourceActor, signal: AbortSignal): Promise<ContentRead> {
+    if (!this.content) return { status: 'unavailable' };
+    const response = await contentForward(this.content, { method: 'GET', path: ROUTES[kind] + '/' + encodeURIComponent(id), actor, signal });
+    if (response.status === 401 || response.status === 403) return { status: 'forbidden' };
+    if (response.status === 410) return { status: 'deleted' };
+    if (response.status === 404 && !response.bodyFailed) {
+      const code = (response.body as { error?: { code?: string } }).error?.code;
+      return { status: code === 'revision_unavailable' ? 'revision_unavailable' : 'not_found' };
+    }
+    if (response.status !== 200 || response.bodyFailed) return { status: 'unavailable' };
+    const item = response.body as ContentItem;
+    return item.deleted ? { status: 'deleted' } : { status: 'available', item };
+  }
+
+  private contentPayload(source: HeartbeatSource, item: ContentItem, actor: SourceActor, phase: 'bind' | 'resolve' | 'history'): CardPayload {
+    const text = [item.title, item.body ?? item.caption].filter(Boolean).join('\n\n');
+    // Content's own read authorizes the attachment relationship. Only the
+    // model path also needs a frozen, verified voice projection.
+    const voice = actor === 'jiaming' && (source.kind === 'moments' || source.kind === 'reserved_note')
+      ? { conversationId: source.permissionScope, expectedRevision: source.selection?.voiceTranscriptRevision, phase: phase === 'bind' ? 'bind' as const : 'resolve' as const } : undefined;
+    return this.payload(text, item.asset_id ? [item.asset_id] : item.asset_ids ?? [], voice);
   }
 
   private activeMemory(value: unknown): MemorySource | null {

@@ -317,9 +317,14 @@ test('F07：编辑成功后原样重放=同结果不增版本；同键异请求�
   // 原样重放（响应丢失重试）：同结果、不增版本（旧实现：加载 rev2 计算指纹≠首次→409）
   const e2 = await fetch(`${base}/api/v1/content/posts/${post.id}`, { method: 'PUT', headers: editHeaders, body: editBody });
   assert.equal(e2.status, 200, `原样重放成功（实际 ${e2.status}）`);
-  const r2 = (await e2.json()) as { revision: number; body: string };
+  const r2 = (await e2.json()) as { id:string; revision: number; body?: string; operation_status:string };
   assert.equal(r2.revision, 2, '重放不增版本');
-  assert.equal(r2.body, '第二版', '重放返回原结果');
+  assert.equal(r2.id,post.id);
+  assert.equal(r2.operation_status,'committed','原操作回执确认同一提交');
+  assert.equal(r2.body,undefined,'生命周期现合同：原键只回历史身份，不重放可变正文');
+  const current = await fetch(`${base}/api/v1/content/posts/${post.id}`,{headers:auth()});
+  assert.equal(current.status,200);
+  assert.equal((await current.json()).body,'第二版','当前正文走正本读取');
   // 同键异请求=冲突保持
   const e3 = await fetch(`${base}/api/v1/content/posts/${post.id}`, { method: 'PUT', headers: editHeaders, body: JSON.stringify({ body: '另一个请求' }) });
   assert.equal(e3.status, 409);
@@ -369,6 +374,34 @@ async function toolHarness() {
   const ctx: ToolExecContext = { roomId: 'primary', windowId: 'w-r5', turnId: 'turn-r5', purpose: 'chat', activeReviewId: null, seenSequence: 0, seenMessages: [], requestId: 'prq-r5' };
   return { db, tools, registry, ctx, media, client };
 }
+
+test('真实 Content 目录按统一字节上限整条分页；单条超过当页余量也完整返回',async t=>{
+  const {db,tools,ctx,client}=await toolHarness();
+  t.after(()=>db.close());
+  for(let i=0;i<18;i++){
+    const created=await contentForward(client,{method:'POST',path:'/api/v1/content/posts',actor:'qiaosheng',
+      headers:{'Idempotency-Key':'list-page-post-'+i},body:{body:'合成帖'+i+'\u0001'.repeat(300)}});
+    assert.equal(created.status,201);
+  }
+  const source=await contentForward(client,{method:'GET',path:'/api/v1/content/posts?body_preview=1&limit=100',actor:'jiaming'});
+  assert.equal(source.status,200);
+  const expected=(source.body as {items:Array<{id:string;body:string}>}).items.map(x=>({id:x.id,body:x.body}));
+  let page=await tools.execute('content_posts_list',{limit:100},ctx);
+  const received:Array<{id:string;body:string}>=[];let pages=0;
+  while(true){
+    assert.ok(page.ok,JSON.stringify(page.output).slice(0,300));pages++;
+    const items=page.output.items as Array<{id:string;body:string}>;
+    received.push(...items.map(x=>({id:x.id,body:x.body})));
+    if(items.length>1)assert.ok(Buffer.byteLength(JSON.stringify(page.output),'utf8')<=24576);
+    if(!page.output.next_cursor)break;
+    assert.ok(pages<10);
+    page=await tools.execute('content_posts_list',{limit:100,cursor:page.output.next_cursor},ctx);
+  }
+  assert.ok(pages>1);assert.deepEqual(received,expected);
+  const single=await tools.execute('content_posts_list',{limit:100},{...ctx,remainingResultBytes:()=>100});
+  assert.ok(single.ok);assert.equal(single.output.items.length,1);
+  assert.deepEqual({id:single.output.items[0].id,body:single.output.items[0].body},expected[0]);
+});
 
 test('R5-工具：content_album_entry_write（收藏+携带模式一体；同键幂等重放）', async () => {
   const { tools, ctx, media } = await toolHarness();

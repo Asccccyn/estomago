@@ -104,39 +104,22 @@ test('O02：仅 owner 与已发布 assistant——system/草稿/思考 canary �
   db.close();
 });
 
-test('O03：长中文分片——码点拼回逐字一致、hash 对齐、进度严格前进', async () => {
+test('O03：长中文消息整条读取，不拆条；旧正文游标明确拒绝', async () => {
   const root = tempRoot('wp4-o03-');
   const { executor, db } = makeExecutor(root);
-  const long = `开头段。${'很长的中文正文内容。'.repeat(600)}结尾段。`;
+  const long = `开头段。${'很长的中文正文内容。'.repeat(1600)}结尾段。`;
   seedMsg(db, 'c1', 'big1', 1, 'owner', long);
   const first = await executor.execute('conversation_read', { around_seq: 1 }, CTX);
   assert.equal(first.ok, true);
-  const e0 = (first.output.entries as Array<Record<string, unknown>>)[0]!;
-  assert.ok(e0.fragment, '长文必须分片');
-  const frag0 = e0.fragment as { start_char: number; end_char: number; total_chars: number; content_complete: boolean; continue_cursor?: Record<string, unknown> };
-  assert.equal(frag0.start_char, 0);
-  assert.ok(frag0.end_char > 0 && frag0.end_char < frag0.total_chars);
-  assert.equal(frag0.content_complete, false);
-  assert.ok(frag0.continue_cursor, '有续片游标');
-  const pieces: string[] = [e0.text as string];
-  const hashes = new Set<string>([e0.content_hash as string]);
-  let cursor = frag0.continue_cursor!;
-  let prevEnd = frag0.end_char;
-  for (let i = 0; i < 20; i++) {
-    const page = await executor.execute('conversation_read', { cursor }, CTX);
-    assert.equal(page.ok, true, JSON.stringify(page.output).slice(0, 200));
-    const entry = (page.output.entries as Array<Record<string, unknown>>)[0]!;
-    const fr = entry.fragment as { start_char: number; end_char: number; content_complete: boolean; continue_cursor?: Record<string, unknown> };
-    assert.equal(fr.start_char, prevEnd, '进度严格前进（片段首尾相接）');
-    assert.ok(fr.end_char > fr.start_char, '不空页');
-    pieces.push(entry.text as string);
-    hashes.add(entry.content_hash as string);
-    prevEnd = fr.end_char;
-    if (fr.content_complete) break;
-    cursor = fr.continue_cursor!;
-  }
-  assert.equal(pieces.join(''), long, '拼回逐字一致');
-  assert.equal(hashes.size, 1, '版本/hash 全程对齐');
+  const entries = first.output.entries as Array<Record<string, unknown>>;
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0]!.text, long);
+  assert.equal(entries[0]!.fragment, undefined);
+  assert.equal(first.output.next_cursor, undefined);
+  assert.deepEqual(first.seenAdditions, [{id:'big1',revision:1}]);
+  const old = await executor.execute('conversation_read', {cursor:{fragment:{seq:1,rev:1,start_char:3000}}}, CTX);
+  assert.equal(old.ok, false);
+  assert.equal(old.output.error_code, 'READ_CURSOR_INVALID');
   db.close();
 });
 

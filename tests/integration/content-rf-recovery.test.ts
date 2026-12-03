@@ -46,10 +46,16 @@ test('RF01: 启动空批后，周期恢复消费者仍收口运行中的未知�
     assert.equal((f.content.db.prepare('SELECT COUNT(*) n FROM feed_posts').get() as { n: number }).n, 1);
     assert.equal((f.host.db.prepare("SELECT state FROM outbox WHERE target='content.operation'").get() as { state: string }).state, 'unknown_outcome');
     globalThis.fetch = realFetch;
-    // 真实宿主 15 秒 timer——不是手动另造协调器的 recoverOnce
+    // 真实宿主 15 秒 timer，失败项仍有既定 60 秒退避；不能将第一次
+    // tick 的等待误判成恢复消费者卡死。
     await new Promise(r => setTimeout(r, 15_100));
-    const row = f.host.db.prepare("SELECT state,attempt FROM outbox WHERE target='content.operation'").get() as { state: string; attempt: number };
+    const get = () => f.host.db.prepare("SELECT state,attempt FROM outbox WHERE target='content.operation'").get() as { state: string; attempt: number };
+    assert.equal(get()?.state,'unknown_outcome','尚未到 60 秒退避线');
+    const deadline = Date.now() + 75_000;
+    while (get()?.state !== 'acked' && Date.now() < deadline) await new Promise(r=>setTimeout(r,250));
+    const row = get();
     assert.equal(row?.state, 'acked', '生产周期消费者必须能收口启动空批之后发生的未知提交');
+    assert.equal((f.content.db.prepare('SELECT COUNT(*) n FROM feed_posts').get() as {n:number}).n,1);
   } finally { await f.close(); }
 });
 

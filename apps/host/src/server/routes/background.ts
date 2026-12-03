@@ -159,6 +159,7 @@ if (route === 'PUT /api/v1/background/settings') {
     return json(res, 200, { revision: r.revision, applied: true, duplicate: r.duplicate ?? false });
   } catch (err) {
     const msg = String((err as Error).message ?? '');
+    if (msg === 'HEARTBEAT_SOURCE_DISPATCH_PENDING') return json(res,409,{error:{code:'heartbeat_source_dispatch_pending',message:'该来源仍有模型请求正在收口，请沿原设置键重试。'}});
     if (msg.startsWith('REVISION_CONFLICT')) return json(res, 409, { error: { code: 'revision_conflict', message: `设置版本已变化（当前 ${msg.split(':')[1] ?? '?'}），请刷新重试` } });
     if (msg.startsWith('IDEMPOTENCY_CONFLICT')) return json(res, 409, { error: { code: 'idempotency_conflict', message: '该操作键已用于不同的设置，请核对原操作' } });
     if (msg.startsWith('BACKGROUND_BUDGET_INVALID') || msg.startsWith('SETTINGS_OPERATION_ID_INVALID')) return json(res, 422, { error: { code: 'invalid_background_settings', message: '设置操作或费用上限无效' } });

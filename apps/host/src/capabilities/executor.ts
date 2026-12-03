@@ -13,6 +13,7 @@ import { checkTurnCompletion, TURN_COMPLETION_TOOL, type TurnCompletion } from '
 import type { CapabilityOutcome, ToolExecContext, ToolExecResult } from './contracts.ts';
 import type { CapabilityDescriptor } from './registry.ts';
 import { startHeartbeatAction } from '../modules/heartbeat/actions.ts';
+import { listPageInput, modelListPageDefinition, paginateModelList } from './model-list-page.ts';
 
 export type CapabilityExecutorHost = {
   db: Db;
@@ -36,23 +37,28 @@ export async function executeRegisteredCapability<I, O>(
   // 审计 A051：参数完整校验后才执行（§8.2）——schema 拒绝不产生副作用。
   // 正本=请求窗口冻结 spec；模型调用恒有窗（discovery 提供）。无窗的宿主内部直调
   // 沿旧行为等价回退=条目定义（与当前目录同一 JSON；validateToolArgs 旧回退同源）。
-  const spec = frozenSpec ?? descriptor.definition();
+  const spec = modelListPageDefinition(frozenSpec ?? descriptor.definition());
   const checked = descriptor.parse(rawArgs, spec);
   if (!checked.ok) return { ok: false, output: { error_code: checked.code, error: checked.detail } };
+  const pageInput=listPageInput(descriptor.id,checked.value as Record<string,unknown>,ctx);
+  if(!pageInput)return {ok:false,output:{error_code:'MODEL_LIST_CURSOR_INVALID'}};
+  // Pagination is a model projection concern. The underlying capability
+  // receives its original business arguments, not the host's page cursor.
+  const input=pageInput.args as I;
   if (completion) {
-    const result = checkTurnCompletion(host.db, ctx, (checked.value as { outcome: TurnCompletion }).outcome);
+    const result = checkTurnCompletion(host.db, ctx, (input as { outcome: TurnCompletion }).outcome);
     if (result) return result;
     if (ctx.signal?.aborted) return { ok: false, output: { error_code: 'CANCELLED' } };
     if (callBlocked()) return callDenied;
   }
   // 背景工具准入记账（照搬 admitBackgroundTool：背景 run 缺准入=合同错误；非背景不查价——D40）
   if (ctx.backgroundRunId && !ctx.beforeBackgroundTool) throw new ContractError('BACKGROUND_TOOL_ADMISSION_MISSING');
-  if (ctx.beforeBackgroundTool) ctx.beforeBackgroundTool(descriptor.quote(host.db, checked.value));
-  const action = typeof descriptor.heartbeatAction === 'function' ? descriptor.heartbeatAction(checked.value) : descriptor.heartbeatAction;
-  const recordHeartbeatAction = startHeartbeatAction(host.db, ctx, action, checked.value);
+  if (ctx.beforeBackgroundTool) ctx.beforeBackgroundTool(descriptor.quote(host.db, input));
+  const action = typeof descriptor.heartbeatAction === 'function' ? descriptor.heartbeatAction(input) : descriptor.heartbeatAction;
+  const recordHeartbeatAction = startHeartbeatAction(host.db, ctx, action, input);
   let outcome: CapabilityOutcome<O>;
   try {
-    outcome = await descriptor.run(checked.value, recordHeartbeatAction ? {
+    outcome = await descriptor.run(input, recordHeartbeatAction ? {
       ...ctx, recordHeartbeatReceipt: receipt => recordHeartbeatAction({ ok: true, value: {}, heartbeatReceipt: receipt }),
     } : ctx);
   } catch (err) {
@@ -61,14 +67,23 @@ export async function executeRegisteredCapability<I, O>(
   }
   recordHeartbeatAction?.(outcome);
   if (outcome.ok) {
+    const projected=descriptor.toModel(outcome.value,input);
+    const page=paginateModelList(descriptor.id,projected,pageInput,ctx.remainingResultBytes?.());
+    if(!page.ok)return page;
+    if(page.output!==projected&&(outcome.coverageProjection||outcome.coverageAdditions?.length||outcome.seenAdditions?.length||outcome.imageRefs?.length)) {
+      // Owners that account actual source visibility must build their page
+      // before those facts, never mark a withheld suffix as seen here.
+      return {ok:false,output:{error_code:'MODEL_LIST_OWNER_PAGE_REQUIRED'}};
+    }
     return {
       ok: true,
-      output: descriptor.toModel(outcome.value, checked.value),
+      output: page.output,
+      ...(outcome.nextReplyInCall ? { nextReplyInCall: true } : {}),
       ...(outcome.seenAdditions !== undefined ? { seenAdditions: outcome.seenAdditions } : {}),
       ...(outcome.coverageAdditions ? { coverageAdditions: outcome.coverageAdditions } : {}),
       ...(outcome.coverageProjection ? { coverageProjection: pending => {
         const projected = outcome.coverageProjection!(pending);
-        return { ...projected, output: descriptor.toModel(projected.output as O, checked.value) };
+        return { ...projected, output: descriptor.toModel(projected.output as O, input) };
       } } : {}),
       ...(outcome.imageRefs !== undefined ? { imageRefs: outcome.imageRefs } : {}),
     };

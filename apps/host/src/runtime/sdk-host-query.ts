@@ -11,6 +11,7 @@ import type { OrMessage } from './or-payload.ts';
 import { sha256Hex } from '../util/id.ts';
 import { proxyOnlySdkSpawn } from './sdk-network.ts';
 import { effectiveToolName } from './tool-discovery.ts';
+import { unwrapToolInvocation } from '../capabilities/model-arguments.ts';
 import { TURN_COMPLETION_TOOL } from './turn-completion.ts';
 import { materializeImage, toolResultContent, type ModelImageBlock } from '../media/model-input.ts';
 import { SdkHistoryReplay } from './sdk-history.ts';
@@ -145,6 +146,7 @@ export async function runSdkHostQuery(
   let toolAdmissionFailure: string | null = null;
   let sdkDetailError: string | null = null; // P1-10（Codex 审计）：归一化结果携带的具体错误原因（result.errors/error），最终回执不再只剩稳定码
   let businessCompleted = false;
+  let nextReplyInCall = false;
   // Resolved SDK receipts prove native retention, separately from provider input.
   let retainedCompletionCalls: Set<string> | null = null;
   let errorEvidence: Record<string, unknown> | null = null; // B3：错误事件脱敏安全字段（白名单键）
@@ -230,10 +232,14 @@ export async function runSdkHostQuery(
       const pending = { error_code: 'REVIEW_COMPLETION_PENDING', detail: '本批工具结束后由宿主核验；尚未完成检查。' };
       return { ok: false, output: pending, recordDelivery: result => { messages.push({role:'tool',tool_call_id:id,content:toolResultContent(result)}); } };
     }
-    const terminal = host.captureCompletionBatch && effectiveToolName(name, args) === TURN_COMPLETION_TOOL;
-    if ((terminal || host.captureHeartbeatBatch) && !await observedAssistantBatch(id)) {
+    const invocation = unwrapToolInvocation(name, args);
+    const terminal = host.captureCompletionBatch && invocation.name === TURN_COMPLETION_TOOL;
+    // A successful acceptance ends this batch. Keep the assistant tool declaration ahead of its receipt on SDK replay.
+    const acceptingCall = host.purpose === 'chat' && invocation.name === 'call_control'
+      && (invocation.arguments as { action?: string } | null)?.action === 'accept_call';
+    if ((terminal || acceptingCall || host.captureHeartbeatBatch) && !await observedAssistantBatch(id)) {
       return {
-        ok: false, output: { error_code: terminal ? 'TURN_COMPLETION_BATCH_UNOBSERVED' : 'HEARTBEAT_BATCH_UNOBSERVED' },
+        ok: false, output: { error_code: acceptingCall ? 'CALL_ACCEPT_BATCH_UNOBSERVED' : terminal ? 'TURN_COMPLETION_BATCH_UNOBSERVED' : 'HEARTBEAT_BATCH_UNOBSERVED' },
         recordDelivery: receipt => { messages.push({ role: 'tool', tool_call_id: id, content: toolResultContent(receipt) }); },
       };
     }
@@ -255,6 +261,7 @@ export async function runSdkHostQuery(
       failure ??= error.code;
       result = { ok: false, output: { error_code: error.code, executed: false } };
     }
+    nextReplyInCall ||= result.nextReplyInCall === true;
     const card = result.output.heartbeat_card as {source_kind?:string} | undefined;
     if (host.diaryDrawReceipt && result.ok && card?.source_kind === 'diary') {
       const complete = await observedAssistantBatch(id,true);
@@ -324,11 +331,11 @@ export async function runSdkHostQuery(
             results.push(result.output); completed ||= result.ok;
           }
           if (completed) return { continue: false, stopReason: 'EST_REVIEW_COMPLETED' };
-          if (host.completionRequested?.()) {
+          if (nextReplyInCall || host.completionRequested?.()) {
             businessCompleted = true;
             retainedCompletionCalls = new Set(input.hook_event_name === 'PostToolBatch'
               ? (input.tool_calls ?? []).map(call => call.tool_use_id) : []);
-            return { continue: false, stopReason: 'EST_TURN_COMPLETED' };
+            return { continue: false, stopReason: nextReplyInCall ? 'EST_CALL_ACCEPTED' : 'EST_TURN_COMPLETED' };
           }
           // The native terminal list uses outer MCP names. Only arm it for a
           // confirmed save batch with main-channel text already sent to publication.

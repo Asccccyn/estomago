@@ -126,7 +126,7 @@ test('P5-1：/v1/chat/stream 支持 call_opening 触发话轮（空 text + admit
     assert.equal(openFrames[0]?.['replayed'], false);
     assert.ok(openFrames.some((f) => f['type'] === 'delta' && String(f['text']).includes('喂，听到我吗？')));
     assert.equal(openFrames.at(-1)?.['type'], 'done');
-    assert.ok(prompts[0]!.includes('电话刚接通，她还没有说话'), '开场机会程序事实进入模型请求');
+    assert.ok(prompts[0]!.includes('想说就说，想安静就回 [SILENT]。'), '开场机会程序事实进入模型请求');
     assert.ok(!prompts[0]!.includes('接下来是她刚在这通电话里对你说的话'), '开场机会不混入“她刚说的话”冲突提示');
     assert.equal((c.db.prepare("SELECT COUNT(*) n FROM messages WHERE speaker='owner'").get() as { n: number }).n, 0, '开场话轮不伪造用户消息');
 
@@ -273,7 +273,9 @@ test('P6：environment_observation 带 TTL 快照注入通话上下文，过期/
     }, auth);
     await turn.done;
     assert.equal(prompts.length, 1);
-    assert.ok(prompts[0]!.includes('通话环境观察（oído run_1'), prompts[0]);
+    const received = JSON.parse(prompts[0]!);
+    assert.deepEqual(received.at(-1), {role:'user',content:'刚才外面好像响了一下'});
+    assert.match(JSON.stringify(received.at(-2)), /通话环境观察（oído run_1/);
     assert.ok(prompts[0]!.includes('short_transient_sound'));
     assert.ok(prompts[0]!.includes('可能受自身播放声音污染'));
     assert.ok(prompts[0]!.includes('不得据此断言具体地址'));
