@@ -1,5 +1,7 @@
 # estómago
 
+**通话提示与接听首句生产切换 · 2026-12-02 17:16 PST 已上线**　Host（PID `34410`，`:18787`）已切至 `estomago-releases/call-opening-20261202-dad60e5d`（代码 `dad60e5d`，配套 Siren `call-quiet-20261202-d9733e2`；不含独立 worktree 的 `feat/companion-poke-20261202`），Content（PID `65749`，`:18788`）无改动沿用 `lifecycle-20261202-4e122fb3`。Host `/health/live` 200、`/health/ready` 200（`ready: true, degraded: []`），`/chat-app.js` 200 且 SHA-256（`42c38a75...`）与发布包一致。
+
 **八仓联合生命周期与整条分页生产切换 · 2026-12-02 16:50 PST 已上线**　Host（PID `66103`，`:18787`）与 Content（PID `65749`，`:18788`）均已切至 `estomago-releases/lifecycle-20261202-4e122fb3`（基于 `4e122fb3` 及工作树既有线上客厅等 39 项；不含独立 worktree 的 `feat/companion-poke-20261202`）。聊天库由 v100 升至 **v103**，`chat.sqlite3` / `content.sqlite3` 均通过 `PRAGMA quick_check: ok`。Host `/health/live` 200、`/health/ready` 200（`ready: true, degraded: []`），`/chat-app.js` 200 且 SHA-256（`42c38a75...`）与发布包一致。配套 Mariposa `cf163ec`（v54）、Siren `e7e5908`、oído `bfb91c8`（v7）、Superposition `1ecd61c`、Zashidele `ca4b3dc`、Antinomy `6774f72`；切前一致备份位于 `~/Backups/joint-cutover-20261202-1646/`。切后新增本地提交 `dad60e5d`（16:57 通话接听开场与纯文本发送）尚未打入现役运行包。
 
 **通话提示与接听首句 · 2026-12-02 本地候选**　`dad60e5d` 配套 Siren `d9733e2`。手机语音就绪后，char看到接听回执和就绪提示，可以开口或保持安静。选择开口时，首句通过电话播放一次。普通说话只投递转写正文，同时段的环境观察另附在同一轮。18 个定向测试文件通过，两仓隔离联测核对了有声开场、静默开场和主动挂断。
