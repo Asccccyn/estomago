@@ -52,7 +52,7 @@ if (route === 'POST /api/v1/calls/dial') {
   try {
     // B5（联合审计 2026-10-27，A08）：提示去掉无依据的强制说明——拒绝后说与否由他自主决定
     d.supervisor.submitProgramFactTurn('primary', 'incoming_dial',
-      `她刚刚发起语音通话请求（等你接听，约 45 秒内有效）。接听：调用 call_control，action=accept_call。拒绝：调用 call_control，action=decline_call（通话不会开始；你的回复正文她会看到，想说什么自己决定）。超时不选即过期。`,
+      `乔乔给你打电话啦。`,
       `dial:${id}`);
   } catch { /* 事实轮失败=请求保持 pending 到期（如实降级） */ }
   return json(res, 200, { request_id: id, state: 'pending', note: '正在等char接听' });
@@ -189,7 +189,6 @@ if (estCallEnd) {
     }
     d.db.prepare("UPDATE voice_calls SET state='ended', ended_at=? WHERE call_id=?").run(new Date().toISOString(), callId);
     d.callEnvironment?.clear(callId);
-    d.supervisor.releaseCallRuleState(callId);
     // 复审 D04：权威硬挂断立即定向取消本通电话运行中与排队中的模型/工具（绝不调用全局 stopAll）
     d.supervisor.cancelCallTurns(callId);
     // 结束回应机会由 Siren 的 ended 通话事件统一送达 /v1/call-events（幂等、防迟到），此处只收口投影。

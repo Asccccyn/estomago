@@ -78,6 +78,7 @@ export async function executeRegisteredCapability<I, O>(
     return {
       ok: true,
       output: page.output,
+      ...(outcome.nextReplyInCall ? { nextReplyInCall: true } : {}),
       ...(outcome.seenAdditions !== undefined ? { seenAdditions: outcome.seenAdditions } : {}),
       ...(outcome.coverageAdditions ? { coverageAdditions: outcome.coverageAdditions } : {}),
       ...(outcome.coverageProjection ? { coverageProjection: pending => {

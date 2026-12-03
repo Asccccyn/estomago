@@ -201,23 +201,15 @@ test('C04：延迟 E 的 fetchVoiceAssetAudio(A) 时，B 并行取音但落库 s
   }
 });
 
-test('C07：通话降级原因按实情渲染（不臆测超时），正常通话轮不再重复原声/深听尾注', () => {
+test('C07：通话外读取语音时保留真实降级原因和原声引用', () => {
   const baseAtt = (derived_source: string) => [{
     asset_id: 'ast_1', presentation: 'voice', caption: null, derived_text: '测试一句', derived_source,
   }];
   const durs = new Map<string, number | null>([['ast_1', 1200]]);
 
-  // 正常通话轮（compactCallVoice=true）：无重复原声/深听尾注
-  const normal = projectRevisionBlocks('', baseAtt('siren:call'), {
-    isCurrentInput: true, hearing: { available: true }, voiceDurations: durs, voiceRefUnique: true, compactCallVoice: true,
-  });
-  const normalText = normal.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
-  assert.ok(normalText.includes('1200ms'));
-  assert.ok(!normalText.includes('须用 oido_analyze 查询'));
-
   // 断线降级：明确说明终稿前断开，不臆测超时
   const disc = projectRevisionBlocks('', baseAtt('siren:call:degraded:stream_closed_without_final'), {
-    isCurrentInput: true, hearing: { available: true }, voiceDurations: durs, voiceRefUnique: false, compactCallVoice: true,
+    isCurrentInput: true, hearing: { available: true }, voiceDurations: durs, voiceRefUnique: false,
   });
   const discText = disc.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
   assert.ok(discText.includes('终稿前断开'));
@@ -226,7 +218,7 @@ test('C07：通话降级原因按实情渲染（不臆测超时），正常通�
 
   // 未标明原因的降级：中性「未获完整终稿」，不臆测超时
   const generic = projectRevisionBlocks('', baseAtt('siren:call:degraded'), {
-    isCurrentInput: true, hearing: { available: true }, voiceDurations: durs, voiceRefUnique: true, compactCallVoice: true,
+    isCurrentInput: true, hearing: { available: true }, voiceDurations: durs, voiceRefUnique: true,
   });
   const genericText = generic.blocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
   assert.ok(genericText.includes('未获完整终稿'));
@@ -302,14 +294,13 @@ test('C13（宿主投影）：窗口 B 沿用窗口 A 的短事件时，模型�
   assert.ok(note.includes('可能受自身播放声音污染'), note);
 });
 
-test('C14：三通独立电话经 voice-stream 完成并走 endCallConfirmed 后，宿主首轮规则键全部回收归零', async () => {
+test('新电话首轮与续轮均只投递当次发言，挂断后下一通从自己的输入开始', async () => {
   const wav = makeWav(500, 16000);
   const prompts: string[] = [];
   const h = buildVoiceHostHarness({
     fetchVoiceAssetAudio: async () => ({ bytes: wav, mime: 'audio/wav', durationMs: 500 }),
     onModelPrompt: (p) => prompts.push(p),
   });
-  const ruleKeys = (h.supervisor as unknown as { callRuleDelivered: Set<string> }).callRuleDelivered;
   const oldTok = process.env.ESTOMAGO_VOICE_INGRESS_TOKEN;
   process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = 'test-r3-tok';
   try {
@@ -319,22 +310,16 @@ test('C14：三通独立电话经 voice-stream 完成并走 endCallConfirmed 后
         conversation_id: 'primary', call_id: cid, turn_id: `t-${i}-1`, modality: 'voice_call',
         text: `第${i}通第一句`, audio_ref: `siren:va_${i}_1`,
       });
-      assert.equal(ruleKeys.size, 1, `第 ${i} 通进行中应持有 1 个规则键`);
       // 同通第二轮不重复完整规则
       await h.postStream({
         conversation_id: 'primary', call_id: cid, turn_id: `t-${i}-2`, modality: 'voice_call',
         text: `第${i}通第二句`, audio_ref: `siren:va_${i}_2`,
       });
-      assert.equal(ruleKeys.size, 1);
       endCallConfirmed(h.db, cid);
-      assert.equal(ruleKeys.size, 0, `第 ${i} 通结束后首轮规则键必须释放归零`);
     }
-    // 核实每通首轮发完整规则、次轮用短标记
-    assert.ok(prompts[0]!.includes('通话回复无需另外发送语音条'));
-    assert.ok(!prompts[1]!.includes('通话回复无需另外发送语音条'));
-    assert.ok(prompts[2]!.includes('通话回复无需另外发送语音条'));
-    assert.ok(!prompts[3]!.includes('通话回复无需另外发送语音条'));
-    assert.ok(prompts[4]!.includes('通话回复无需另外发送语音条'));
+    assert.deepEqual(prompts.map(prompt => JSON.parse(prompt).content), [
+      '第1通第一句', '第1通第二句', '第2通第一句', '第2通第二句', '第3通第一句', '第3通第二句',
+    ]);
   } finally {
     if (oldTok === undefined) delete process.env.ESTOMAGO_VOICE_INGRESS_TOKEN; else process.env.ESTOMAGO_VOICE_INGRESS_TOKEN = oldTok;
     await h.supervisor.stopAll();

@@ -135,6 +135,32 @@ const ctx = (over: Partial<ToolExecContext> = {}): ToolExecContext => ({ roomId:
 
 const quietTransport: OrTransport = async () => ({ status: 200, headers: new Map(), body: frameStream(sse({ id: 'g', choices: [{ delta: { content: '好' } }] }) + sse({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 1 } }) + DONE) });
 
+test('电话接听成功后 API 工具批以真实回执收口，下句正文交给就绪的电话', async () => {
+  const stub = await startSirenStub();
+  let requests = 0;
+  const transport: OrTransport = async (payload, signal) => {
+    requests++;
+    if (requests !== 1) return quietTransport(payload, signal);
+    const frames = sse({id:'dial',choices:[{delta:{tool_calls:[{index:0,id:'accept-test',type:'function',
+      function:{name:'call_control',arguments:JSON.stringify({action:'accept_call'})}}]}}]}) +
+      sse({id:'dial',choices:[{delta:{},finish_reason:'tool_calls'}],usage:{prompt_tokens:8,completion_tokens:2}}) + DONE;
+    return {status:200,headers:new Map(),body:frameStream(frames)};
+  };
+  const c = compose(tempRoot('phone-accept-handoff-'), transport, stub.url);
+  try {
+    const dial = await c.call('/api/v1/calls/dial','POST',{});
+    assert.equal(dial.status,200);
+    await c.supervisor.waitIdle();
+    assert.equal((await c.call('/api/v1/calls/dial/current')).body.state,'accepted');
+    assert.equal(requests,1);
+    assert.equal(c.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE speaker='assistant'").get()?.n,0);
+    const stored = c.db.prepare('SELECT messages_json FROM window_trajectories LIMIT 1').get() as {messages_json:string};
+    const receipt = JSON.parse(stored.messages_json).at(-1);
+    assert.equal(receipt.role,'tool');
+    assert.equal(JSON.parse(receipt.content).note,'接通了哦和她说说话吧');
+  } finally { await c.supervisor.stopAll(); c.close(); stub.stop(); }
+});
+
 test('网页更换声音经登录宿主的正式入口取得 Siren 默认档案回执', async () => {
   const stub = await startSirenStub();
   const c = compose(tempRoot('voice-default-route-'), quietTransport, stub.url);

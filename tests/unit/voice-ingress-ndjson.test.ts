@@ -154,10 +154,7 @@ test('同窗电话轮：NDJSON delta…done；正文进主聊天留存；同窗�
     const phoneFact = '这一轮是你和宿主用户在通电话。';
     const firstInput = dispatched[0]!.at(-1)!;
     assert.equal(firstInput.role, 'user');
-    assert.match(firstInput.content, /\[program_fact\]\n这一轮是你和宿主用户在通电话。/);
-    assert.match(firstInput.content, /她会在同一通电话里实时听到/);
-    assert.match(firstInput.content, /通话回复无需另外发送语音条/);
-    assert.ok(firstInput.content.endsWith('[user_input]\n电话里说的话'));
+    assert.equal(firstInput.content, '电话里说的话');
 
     const sendTyped = async (content: string, clientMessageId: string) => {
       const typed = ctx.messages.submitUserMessageWithTurn({ conversationId: 'c1', content, clientMessageId });
@@ -174,7 +171,7 @@ test('同窗电话轮：NDJSON delta…done；正文进主聊天留存；同窗�
     await handleVoiceChatStream(REQ({ conversation_id: 'c1', call_id: 'call-1', turn_id: 'st-2', text: '电话里说的第二句' },
       { authorization: 'Bearer tok' }), second as never, ctx.deps);
     await secondFinished;
-    assert.ok(dispatched.at(-1)!.at(-1)!.content.includes(phoneFact));
+    assert.equal(dispatched.at(-1)!.at(-1)!.content, '电话里说的第二句');
     assert.ok(second.lines.some((line) => JSON.parse(line).type === 'delta'));
     assert.ok(second.lines.some((line) => JSON.parse(line).type === 'done'));
 
