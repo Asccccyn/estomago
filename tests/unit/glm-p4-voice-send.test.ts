@@ -37,16 +37,18 @@ assert.equal(process.env.ESTOMAGO_TEST_MODE, '1');
 /** Siren stub：/v1/voice/synthesize 返回真实 MP3 头字节；计数与失败开关。
  *  A01 恢复场景：drop-persisted=已生成并登记操作资产但响应丢失（socket 摧毁）；
  *  conflict=同键异参 409。资产按 operation_id 可查/可取回字节。 */
-function startSirenStub(): { url: string; stop(): void; synthCalls: number; directions: (string | undefined)[]; failSynthesis: boolean; mode: 'normal' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict'; clientClosed: Promise<void>; entered: Promise<void> } {
+function startSirenStub(): { url: string; stop(): void; synthCalls: number; directions: (string | undefined)[]; failSynthesis: boolean; mode: 'normal' | 'wav' | 'raw-pcm' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict'; clientClosed: Promise<void>; entered: Promise<void> } {
   let synthCalls = 0;
   const directions: (string | undefined)[] = [];
   let failSynthesis = false;
-  let mode: 'normal' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict' = 'normal';
+  let mode: 'normal' | 'wav' | 'raw-pcm' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict' = 'normal';
   let markClosed!: () => void;
   const clientClosed = new Promise<void>((resolve) => { markClosed = resolve; });
   let markEntered!: () => void;
   const entered = new Promise<void>((resolve) => { markEntered = resolve; });
   const mp3 = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 0x04]), Buffer.alloc(400)]); // ID3 头
+  const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x2c, 0x00, 0x00, 0x00]), Buffer.from('WAVE'), Buffer.alloc(36)]);
+  const rawPcm = Buffer.alloc(400, 0x11); // 裸 PCM（无容器魔数）
   const opAssets = new Map<string, { id: string }>(); // operation_id → 资产（生成即持久面）
   const server = http.createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/v1/voice/synthesize') {
@@ -71,6 +73,16 @@ function startSirenStub(): { url: string; stop(): void; synthCalls: number; dire
         }
         if (mode === 'drop') { req.socket.destroy(); return; } // 服务端中途断连：结果不明
         if (failSynthesis) { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'provider_failed' })); return; }
+        if (mode === 'wav') {
+          res.writeHead(200, { 'Content-Type': 'audio/wav', 'x-siren-format': 'wav', 'x-siren-duration-ms': '1200', 'x-siren-voice-profile': 'local_main' });
+          res.end(wav);
+          return;
+        }
+        if (mode === 'raw-pcm') {
+          res.writeHead(200, { 'Content-Type': 'audio/pcm', 'x-siren-format': 'pcm', 'x-siren-duration-ms': '1200', 'x-siren-voice-profile': 'local_main' });
+          res.end(rawPcm);
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'x-siren-format': 'mp3', 'x-siren-duration-ms': '1200', 'x-siren-voice-profile': 'main' });
         res.end(mp3);
       });
@@ -92,7 +104,7 @@ function startSirenStub(): { url: string; stop(): void; synthCalls: number; dire
     res.writeHead(404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'not_found' }));
   });
   server.listen(0, '127.0.0.1');
-  return new Promise((resolve) => { server.on('listening', () => resolve({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, stop: () => { (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.(); server.close(); }, directions, get synthCalls() { return synthCalls; }, set failSynthesis(v: boolean) { failSynthesis = v; }, set mode(v: 'normal' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict') { mode = v; }, clientClosed, entered })); }) as never;
+  return new Promise((resolve) => { server.on('listening', () => resolve({ url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, stop: () => { (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.(); server.close(); }, directions, get synthCalls() { return synthCalls; }, set failSynthesis(v: boolean) { failSynthesis = v; }, set mode(v: 'normal' | 'wav' | 'raw-pcm' | 'hang' | 'drop' | 'drop-persisted' | 'drop-body-persisted' | 'conflict') { mode = v; }, clientClosed, entered })); }) as never;
 }
 
 function compose(root: string, transport: OrTransport, sirenUrl: string) {
@@ -277,4 +289,29 @@ test('P6 追加（11-02 生产根因）：emotion 越界在 est 边界拒绝并�
     assert.equal(good.ok, true, '合法枚举照常合成');
     assert.ok(stub.synthCalls >= 1);
   } finally { await c.supervisor.stopAll(); await c.close(); stub.stop(); }
+});
+
+test('2026-12-02 生产根因回归：Siren 返回 WAV 正常发布；返回无法识别字节时返回结构化 MediaError 而不抛未捕获异常', async () => {
+  const stub = await startSirenStub();
+  const c = compose(tempRoot('glm-wav-media-err-'), quietTransport, stub.url);
+  try {
+    // 1) Siren 返回裸 PCM → 魔数校验失败，返回结构化 ASSET_TYPE_UNSUPPORTED，不抛异常熔断整轮
+    stub.mode = 'raw-pcm';
+    const bad = await c.tools.execute('chat_send_voice', { text: '我也想你。', emotion: 'warm' }, ctx({ toolCallId: 'tc-bad' }));
+    assert.equal(bad.ok, false);
+    const badOut = bad.output as Record<string, unknown>;
+    assert.equal(badOut['error_code'], 'ASSET_TYPE_UNSUPPORTED');
+    assert.match(String(badOut['detail']), /魔数校验失败/);
+    assert.match(String(badOut['detail']), /文字消息未受影响/);
+    assert.equal((c.db.prepare("SELECT COUNT(*) n FROM messages WHERE speaker='assistant' AND kind='voice'").get() as { n: number }).n, 0);
+
+    // 2) Siren 返回标准 WAV → 正常落盘并发布 audio/wav 语音消息
+    stub.mode = 'wav';
+    const ok = await c.tools.execute('chat_send_voice', { text: '我也想你。', emotion: 'warm' }, ctx({ toolCallId: 'tc-wav' }));
+    assert.equal(ok.ok, true, JSON.stringify(ok.output));
+    const okOut = ok.output as Record<string, unknown>;
+    assert.equal(okOut['state'], 'published');
+    const att = c.db.prepare("SELECT a.mime_type FROM message_attachments ma JOIN media_assets a ON a.id=ma.asset_id WHERE ma.presentation='voice'").get() as { mime_type: string };
+    assert.equal(att.mime_type, 'audio/wav');
+  } finally { await c.supervisor.stopAll(); c.close(); stub.stop(); }
 });

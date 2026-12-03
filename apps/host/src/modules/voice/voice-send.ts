@@ -10,6 +10,7 @@
 import type { Db } from '../../db/connection.ts';
 import type { SirenAdapter } from '../../integrations/siren/adapter.ts';
 import type { CapabilityOutcome, ToolExecContext } from '../../capabilities/contracts.ts';
+import { MediaError } from '../../media/assets.ts';
 import { sha256Hex } from '../../util/id.ts';
 
 export type ChatSendVoiceInput = { text: string; tts_script?: string; emotion?: string; direction?: string; speed?: number };
@@ -84,6 +85,17 @@ export class VoiceSendService {
       if (code.startsWith('SIREN_')) {
         const sirenClass = (err as { detail?: string }).detail;
         return { ok: false, error: { error_code: code.slice(0, 40), detail: '语音合成失败——可重试；文字消息未受影响' + (sirenClass ? `（服务分类：${sirenClass}）` : '') } };
+      }
+      // 媒体校验/落盘明确拒绝（如魔数校验失败、超限、幂等冲突）：如实回报工具错误，
+      // 绝不把未捕获异常甩给 SDK 执行器触发 TOOL_EXECUTION_OUTCOME_UNKNOWN 熔断整轮文字对话。
+      if (err instanceof MediaError) {
+        return {
+          ok: false,
+          error: {
+            error_code: err.code.slice(0, 40),
+            detail: `语音保存失败（${err.message}）；语音未发布，文字消息未受影响，可直接改用文字回复。`,
+          },
+        };
       }
       throw err;
     }
